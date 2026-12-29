@@ -4,6 +4,7 @@ import {
   Amount,
   CheckStateEnum,
   OutputData,
+  StaleKeysetError,
   hashToCurve,
   type Proof,
   type ProofState,
@@ -461,6 +462,29 @@ test('wallet mint duplicate-output recovery requires an exact ISSUED quote', asy
   assert.equal(harness.calls.restores, 1)
   assert.equal(harness.calls.persists, 1)
   assert.equal(harness.restoredOutputs![0]!.secret, operation.preview.outputData[0]!.secret)
+})
+
+test('stale mint outputs restore only during recovery of an ISSUED quote', async () => {
+  const operation = mintOperation('stale')
+  const quoteResponse = { quote: operation.preview.payload.quote, state: 'PAID' }
+  const harness = mintHarness({
+    operation,
+    result: mintResult(operation),
+    completeError: new StaleKeysetError(true),
+    quoteResponse,
+  })
+  const run = (mode: 'execute' | 'recover') =>
+    runDurableWalletMintOperation({ ...harness, mode, operationId: operation.operationId })
+
+  await assert.rejects(run('execute'), StaleKeysetError)
+  assert.equal(harness.calls.quoteChecks, 0)
+  assert.equal((await run('recover')).state, 'nonterminal')
+  assert.equal(harness.calls.restores, 0)
+  assert.equal(harness.calls.persists, 0)
+  quoteResponse.state = 'ISSUED'
+  assert.equal((await run('recover')).state, 'completed')
+  assert.deepEqual(harness.restoredOutputs, operation.preview.outputData)
+  assert.equal(harness.calls.persists, 1)
 })
 
 test('wallet mint duplicate-output recovery keeps the exact plan for unresolved quote evidence', async () => {
@@ -1412,6 +1436,81 @@ test('wallet receive mixed, pending, and unknown states remain nonterminal', asy
     })
     assert.equal(pending.state, 'nonterminal')
     assert.equal(harness.calls.persists, 0)
+  }
+})
+
+test('partly spent evidence requires opt-in, exact known states and an empty restore', async () => {
+  const operation = receiveOperation('partial', 3, 3)
+  const states = ['SPENT', 'PENDING', 'UNSPENT', 'UNKNOWN']
+  for (const a of states)
+    for (const b of states)
+      for (const c of states) {
+        const values = [a, b, c]
+        if (
+          values.every((value) => value === 'SPENT') ||
+          values.every((value) => value === 'UNSPENT')
+        )
+          continue
+        for (const allowPartlySpent of [undefined, false, true]) {
+          const harness = receiveHarness({
+            operation,
+            states: values.map((state, index) => inputState(operation, index, state)).reverse(),
+          })
+          const result = await runDurableWalletReceiveOperation({
+            ...harness,
+            operationId: operation.operationId,
+            mode: 'recover',
+            ...(allowPartlySpent === undefined ? {} : { allowPartlySpent }),
+          })
+          const proved =
+            allowPartlySpent === true && values.includes('SPENT') && !values.includes('UNKNOWN')
+          assert.deepEqual(
+            result,
+            { state: proved ? 'partly-spent' : 'nonterminal', proofs: [] },
+            values.join(','),
+          )
+          assert.deepEqual(harness.calls, {
+            loads: 1,
+            checks: 1,
+            restores: Number(proved),
+            swaps: 0,
+            persists: 0,
+          })
+          if (proved) assert.deepEqual(harness.restoredPreview, operation.preview.keepOutputs)
+        }
+      }
+})
+
+test('partly spent recovery retains incomplete readings and signed restores', async () => {
+  const operation = receiveOperation('partial', 3, 3)
+  const signed = receiveResult(operation)
+  for (const other of ['PENDING', 'UNSPENT']) {
+    const exact = ['SPENT', other, other].map((state, index) => inputState(operation, index, state))
+    for (const states of [exact.slice(0, 2), [exact[0]!, exact[0]!, exact[2]!]]) {
+      const harness = receiveHarness({ operation, states })
+      await assert.rejects(
+        runDurableWalletReceiveOperation({
+          ...harness,
+          operationId: operation.operationId,
+          mode: 'recover',
+          allowPartlySpent: true,
+        }),
+        /foreign or incomplete/,
+      )
+      assert.equal(harness.calls.restores, 0)
+    }
+    for (const restore of [signed, signed.slice(0, 1), signed.slice(0, 2)]) {
+      const harness = receiveHarness({ operation, states: exact, restore })
+      const result = await runDurableWalletReceiveOperation({
+        ...harness,
+        mode: 'recover',
+        operationId: operation.operationId,
+        allowPartlySpent: true,
+      })
+      assert.equal(result.state, 'nonterminal')
+      assert.equal(harness.calls.restores, 1)
+      assert.equal(harness.calls.persists, 0)
+    }
   }
 })
 

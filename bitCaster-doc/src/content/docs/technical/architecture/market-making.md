@@ -28,9 +28,10 @@ that provides liquidity so early users can trade and discover a price.
 For creators, this matters because it makes a newly-created market more ready for
 early trading. A funded market is more likely to receive early trading interest
 than a completely empty book. The tradeoff is that the funding is risk capital:
-it can be spent paying informed traders, and it is not a withdrawable balance or
-LP share. The funding depositor receives no probability-bearing position or
-special payout.
+it can be spent paying informed traders, and it is not a withdrawable balance.
+The funding depositor receives no probability-bearing position. In return for
+the risk, funders earn a
+[share of the bot's fees](/technical/reference/market-funding/#share-of-the-bots-fees).
 
 AMM liquidity is meant to bootstrap trading, not dominate the market forever. In
 a healthy mature market, human and professional market makers should gradually
@@ -87,8 +88,9 @@ fields remain part of the protocol, but the current product admits only `sat` an
 `msat`, respectively.
 
 The funding deposit is committed to market-making for that market. It does not
-create a depositor withdrawal claim, residual claim, probability-bearing
-position, or profit-share claim. Market cards and detail pages display confirmed
+create a depositor withdrawal claim, residual claim, or probability-bearing
+position. The funder share is calculated from the fees of the bot, not from its
+remaining funds or its profit. Market cards and detail pages display confirmed
 bot funding after receive fees as **Total funding**. New confirmed payments
 increase this total. Trades do not reduce it. Total funding is not live
 order-book liquidity or remaining bot inventory.
@@ -114,9 +116,9 @@ its LMSR bid prices: at each price level, its LMSR price less its spread. A
 sale larger than one level fills level by level at falling prices.
 
 Some limits remain. The bot's custody can refuse a trade that needs too many
-proofs, whose proof input fees exceed the bot's spread on the trade, or whose
-split tokens exceed the custody limit of the market. One public FOK order has a
-limited number of matches, so a large sale can need several orders. The
+proofs, or whose proof input fees exceed the bot's spread on the trade. One
+public FOK order has a limited number of matches, so a large sale can need
+several orders. The
 preview reports `request_too_large` for an order above that limit. The bot
 does not use the expected proceeds of a trade that is still settling. While an
 earlier bot trade of the same market settles, the bot can buy less.

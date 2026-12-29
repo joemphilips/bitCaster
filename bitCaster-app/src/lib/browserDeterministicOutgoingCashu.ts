@@ -21,7 +21,9 @@ import {
 } from "./walletOperationRefusal";
 import { bindBrowserOutgoingCounterPreparation } from "./browserOutgoingCounterPreparation";
 
-export type BrowserDeterministicOutgoingCashuWallet = DeterministicOutgoingCashuWallet;
+export type BrowserDeterministicOutgoingCashuWallet = DeterministicOutgoingCashuWallet & {
+  ensureOperableKeysets?(ids: string[]): Promise<void>;
+};
 
 /** Prepare one V2 deterministic send plan and retain only exact keep-output locators. */
 export async function prepareBrowserDeterministicOutgoingCashuSend(input: {
@@ -80,6 +82,7 @@ export async function prepareBrowserDeterministicOutgoingCashuSend(input: {
   }).catch((error: unknown) => {
     throw localizedWalletOperationRefusal(error, input.tooLargeAdvice);
   });
+  await input.wallet.ensureOperableKeysets?.(prepared.preview.inputs.map((p) => p.id));
   const allocation = transcript.allocations();
   if (
     allocation.length !== 1 ||

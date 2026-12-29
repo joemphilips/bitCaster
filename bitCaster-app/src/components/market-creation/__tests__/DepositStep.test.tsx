@@ -16,6 +16,8 @@ vi.mock("@/hooks/useOrderHub", () => ({
 
 const executeBrowserMarketFundingDelivery = vi.fn();
 const readBrowserMarketFundingHeadId = vi.fn();
+const readBrowserFundingRefusal = vi.fn();
+let storeChanged = async () => {};
 const CONDITION_ID = "a".repeat(64);
 const mockWalletState = { activeMintUrl: "https://mint.example", mnemonic: "test mnemonic" };
 
@@ -24,6 +26,30 @@ vi.mock("@/lib/browserMarketFundingDelivery", () => ({
   executeBrowserMarketFundingDelivery: (...args: unknown[]) =>
     executeBrowserMarketFundingDelivery(...args),
   readBrowserMarketFundingHeadId: (...args: unknown[]) => readBrowserMarketFundingHeadId(...args),
+  readBrowserFundingRefusal: (...args: unknown[]) => readBrowserFundingRefusal(...args),
+}));
+vi.mock("dexie-react-hooks", async () => {
+  const { useEffect, useState } = await import("react");
+  return {
+    // Reads again when the test calls `storeChanged`, as Dexie does after a write of another tab.
+    useLiveQuery: (query: () => unknown, deps: unknown[]) => {
+      const [value, setValue] = useState<unknown>();
+      useEffect(() => {
+        storeChanged = async () => setValue(await query());
+        void storeChanged();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, deps);
+      return value;
+    },
+  };
+});
+
+const getMarketFunderShare = vi.fn();
+vi.mock("@bitcaster/client-sdk/engineClient", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  BitcasterEngineClient: class {
+    getMarketFunderShare = getMarketFunderShare;
+  },
 }));
 
 vi.mock("@/lib/identityOps", () => ({ resolveCreatorPubkey: () => "subject-1" }));
@@ -37,6 +63,7 @@ vi.mock("@/stores/wallet", () => ({
 }));
 
 type DepositStepOptions = {
+  conditionId?: string;
   presentation?: "creation" | "detail";
   divisibility?: 1_000 | 1_000_000;
   onRequireWallet?: () => void;
@@ -98,7 +125,9 @@ describe("DepositStep", () => {
     mockWalletState.mnemonic = "test mnemonic";
     executeBrowserMarketFundingDelivery.mockReset();
     readBrowserMarketFundingHeadId.mockReset();
+    getMarketFunderShare.mockReset().mockRejectedValue(new Error("unavailable"));
     readBrowserMarketFundingHeadId.mockResolvedValue(null);
+    readBrowserFundingRefusal.mockReset().mockResolvedValue(null);
     executeBrowserMarketFundingDelivery.mockResolvedValue({
       progress: "received",
       transfer: { transferId: "payment-1", requestedAmount: "100000000" },
@@ -197,6 +226,89 @@ describe("DepositStep", () => {
       newAttemptId: expect.any(String),
       requestedAmount: "50000",
     });
+  });
+
+  const openPayment = (refusal: { closed: boolean } | null) => {
+    const transfer = { transferId: "payment-1", requestedAmount: "100000" };
+    const progress = refusal === null ? "pending" : "rejected";
+    readBrowserMarketFundingHeadId.mockResolvedValue(transfer.transferId);
+    readBrowserFundingRefusal.mockResolvedValue(refusal && { ...transfer, ...refusal });
+    executeBrowserMarketFundingDelivery.mockResolvedValue({ progress, transfer });
+  };
+
+  it.each([
+    ["creation", "en", "This payment was refused.", "Portfolio"],
+    ["detail", "ja", "この支払いは受け付けられませんでした。", "ポートフォリオ"],
+  ] as const)("shows one line and one link for a refused payment (%s, %s)", async (...texts) => {
+    const [presentation, language, line, link] = texts;
+    await i18n.changeLanguage(language);
+    openPayment({ closed: false });
+    renderStep({ presentation });
+    if (presentation === "creation")
+      await userEvent.click(screen.getByRole("button", { name: "Attract Traders" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(line);
+    const portfolio = screen.getByRole("link", { name: link });
+    expect(portfolio).toHaveAttribute("href", "/portfolio?tab=closed");
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("button")).toHaveLength(presentation === "creation" ? 1 : 0);
+  });
+
+  it.each([
+    { name: "at start", isMounted: false },
+    { name: "while another tab changes the payment", isMounted: true },
+  ])("offers a new payment when the ecash is back $name", async ({ isMounted }) => {
+    openPayment(isMounted ? null : { closed: true });
+    const view = renderStep({ presentation: "detail" });
+    if (isMounted) {
+      await screen.findByText("Awaiting payment…");
+      openPayment({ closed: false });
+      await act(storeChanged);
+      expect(screen.getByRole("status")).toHaveTextContent("This payment was refused.");
+      openPayment({ closed: true });
+      await act(storeChanged);
+    }
+    const input = screen.getByTestId("amm-funding-custom-budget");
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(input).toHaveValue("");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Awaiting payment…")).not.toBeInTheDocument();
+
+    await userEvent.type(input, "50");
+    await userEvent.click(screen.getByTestId("confirm-amm-funding"));
+    await waitFor(() => expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(2));
+    const { attempt } = executeBrowserMarketFundingDelivery.mock.calls[1]![0];
+    expect(attempt).toMatchObject({ kind: "begin", expectedPreviousTransferId: "payment-1" });
+
+    // The payment of another market is not complete because this one was.
+    readBrowserMarketFundingHeadId.mockResolvedValue("payment-2");
+    executeBrowserMarketFundingDelivery.mockRejectedValue(new Error("offline"));
+    view.rerender(stepTree({ presentation: "detail", conditionId: "b".repeat(64) }));
+    expect(await screen.findByText("offline")).toBeInTheDocument();
+    expect(input).toBeDisabled();
+  });
+
+  it("keeps a returned payment closed when an old pending answer arrives", async () => {
+    openPayment(null);
+    renderStep({ presentation: "detail" });
+    await screen.findByText("Awaiting payment…");
+    let arrive!: (result: unknown) => void;
+    const late = new Promise((resolve) => (arrive = resolve));
+    executeBrowserMarketFundingDelivery.mockReturnValueOnce(late);
+    await act(async () => hub!.onConnected!());
+
+    // Another tab stores the refusal and takes the ecash back. Only then the answer arrives.
+    readBrowserFundingRefusal.mockResolvedValue({ transferId: "payment-1", closed: true });
+    await act(storeChanged);
+    const transfer = { transferId: "payment-1", requestedAmount: "100000" };
+    await act(async () => arrive({ progress: "pending", transfer }));
+    expect(screen.getByTestId("amm-funding-custom-budget")).toBeEnabled();
+    expect(screen.getByTestId("amm-funding-custom-budget")).toHaveValue("");
+    const button = screen.getByTestId("confirm-amm-funding");
+    expect(button).toHaveTextContent("Fund with 0 sats");
+    expect(hub).toBeUndefined();
+    await userEvent.click(button);
+    expect(executeBrowserMarketFundingDelivery).toHaveBeenCalledTimes(2);
   });
 
   it("clears the funded amount after a credit so the same payment is not offered again", async () => {
@@ -376,6 +488,41 @@ describe("DepositStep", () => {
     renderStep({ presentation: "detail" });
 
     expect(screen.getByText(disclosure)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["creation", "en", "You can cash out a share of the bot's fees after the market ends."],
+    ["detail", "ja", "マーケット終了後、ボットの手数料の一部を受け取れます。"],
+  ] as const)(
+    "adds one line about the share to %s funding in %s when the market has a rate",
+    async (presentation, language, line) => {
+      getMarketFunderShare.mockResolvedValue({ conditionId: CONDITION_ID, rateBps: 5_000 });
+      renderStep({ presentation });
+      if (presentation === "creation") await openFunding();
+      await act(async () => {
+        await i18n.changeLanguage(language);
+      });
+
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      expect(getMarketFunderShare.mock.calls.map(([conditionId]) => conditionId)).toEqual([
+        CONDITION_ID,
+      ]);
+      expect(document.body.textContent).not.toMatch(/50\s*%|5[,.]?000/);
+    },
+  );
+
+  it.each([
+    ["a zero rate", async () => ({ rateBps: 0 })],
+    ["no rate", async () => ({ rateBps: null })],
+    ["a failed read", async () => Promise.reject(new Error("unavailable"))],
+  ])("promises no share with %s", async (_case, answer) => {
+    getMarketFunderShare.mockImplementation(answer);
+    renderStep({ presentation: "detail" });
+    await waitFor(() => expect(getMarketFunderShare).toHaveBeenCalledOnce());
+    await act(async () => {});
+
+    expect(screen.queryByText(/share of the bot's fees/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it.each([

@@ -3,6 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useToastStore } from "@/stores/toast";
 
 const mocks = vi.hoisted(() => ({
+  mint: vi.fn(async (_quoteRecordId: string) => ({
+    kind: "outcome",
+    outcome: { mintedMsat: "0" },
+  })),
   check: vi.fn(async (_runtime: unknown) => ({ mintedMsat: "0" })),
   capture: vi.fn(() => ({ runtime: true })),
 }));
@@ -10,11 +14,13 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/browserOnchainDeposit", () => ({
   captureBrowserOnchainDepositRuntime: mocks.capture,
   checkBrowserOnchainDeposits: mocks.check,
+  browserOnchainDepositController: { mint: mocks.mint },
 }));
 vi.mock("@/lib/browserWalletProfile", () => ({
   browserWalletScopeIdFromMnemonic: (mnemonic: string) => (mnemonic ? `scope:${mnemonic}` : null),
 }));
 
+import { markDepositWait } from "@/lib/onchainDepositMarks";
 import { useOnchainDepositStartCheck } from "../useOnchainDepositStartCheck";
 
 const START_MS = 1_800_000_000_000;
@@ -44,6 +50,8 @@ beforeEach(() => {
   vi.setSystemTime(START_MS);
   mocks.check.mockReset();
   mocks.check.mockResolvedValue({ mintedMsat: "0" });
+  mocks.mint.mockClear();
+  localStorage.clear();
   useToastStore.setState({ toasts: [] });
   visibility = "visible";
   Object.defineProperty(document, "visibilityState", {
@@ -156,5 +164,35 @@ describe("useOnchainDepositStartCheck", () => {
     window.dispatchEvent(new Event("online"));
     await settle();
     expect(mocks.check).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a quote that waited before the reload, also after a failed check, until the wallet closes", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: START_MS });
+    markDepositWait("record-1", START_MS - 60_000);
+    mocks.check.mockRejectedValueOnce(new Error("the mint is unavailable"));
+    const { unmount } = renderHook(() => useOnchainDepositStartCheck("wallet words", true));
+    await settle();
+    await act(() => vi.advanceTimersByTimeAsync(GAP_MS));
+    expect(mocks.mint.mock.calls).toEqual([["record-1"]]);
+
+    mocks.mint.mockResolvedValueOnce({ kind: "outcome", outcome: { mintedMsat: "5000" } });
+    await act(() => vi.advanceTimersByTimeAsync(GAP_MS));
+    expect(useToastStore.getState().toasts).toMatchObject([{ message: "Payment received!" }]);
+
+    unmount();
+    await act(() => vi.advanceTimersByTimeAsync(4 * GAP_MS));
+    expect(mocks.mint).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts no reads when the wallet closes during the check", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: START_MS });
+    markDepositWait("record-1", START_MS);
+    let finish!: (summary: { mintedMsat: string }) => void;
+    mocks.check.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const { unmount } = renderHook(() => useOnchainDepositStartCheck("wallet words", true));
+    unmount();
+    await act(async () => finish({ mintedMsat: "0" }));
+    await act(() => vi.advanceTimersByTimeAsync(4 * GAP_MS));
+    expect(mocks.mint).not.toHaveBeenCalled();
   });
 });

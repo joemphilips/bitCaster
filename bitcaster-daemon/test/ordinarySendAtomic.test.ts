@@ -1,11 +1,23 @@
+import { dispatch } from '../src/server.ts'
 import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
-import { CheckStateEnum } from '@cashu/cashu-ts'
+import { DurableOutgoingCashuSqliteStore } from '../src/durableOutgoingCashuSqlite.ts'
+import { predecessorProfile } from './support/predecessorProfile.ts'
+import { upgradeDaemonProfileSchema } from '../src/profileSchemaUpgrade.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { DAEMON_PROFILE_DATABASE } from '../src/profileSchema.ts'
+import { CheckStateEnum, hashToCurve } from '@cashu/cashu-ts'
 import {
+  MarketFundingRejectedError,
   decodeDurableRecipientDeliveryStatus,
   deriveDurableRecipientTupleFingerprint,
   type DurableRecipientDeliverySubmission,
 } from '@bitcaster-market/client-sdk/durableRecipientDelivery'
-import { createWallet } from '../src/walletOps.ts'
+import {
+  createWallet,
+  reclaimDurableOutgoingCashuTransfer,
+  recoverDurableOutgoingCashuTransfers,
+} from '../src/walletOps.ts'
 import { reserveDaemonKeysetCounter } from '../src/state.ts'
 import { DaemonDurableOutgoingCashuCoordinator } from '../src/durableOutgoingCashuCoordinator.ts'
 import { deliverMarketFundingCashu, deliverParticipationScoreCashu } from '../src/walletOps.ts'
@@ -18,8 +30,8 @@ import { sendWalletToken } from '../src/walletOps.ts'
 import { serviceFixture, SEED, MINT } from './nativePaymentRequestServiceFixture.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
 
-async function funded(amount = 2) {
-  const f = await serviceFixture({ defaultWallet: true, largeDenominations: true })
+async function funded(amount = 2, inputFeePpk = 0) {
+  const f = await serviceFixture({ defaultWallet: true, largeDenominations: true, inputFeePpk })
   try {
     await f.ops.create({ requestId: 'request', nprofile: f.nprofile })
     const prepared = await prepareRegularWalletReceive({
@@ -618,3 +630,650 @@ test(
     }
   },
 )
+
+const rejectedId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const nextId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const competingId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+async function fundingFixture(fee = 1) {
+  const f = await funded(16384, fee)
+  const coordinator = new DaemonDurableOutgoingCashuCoordinator(f.directory, () => f.fence, f.deps)
+  const submissions = new Map<string, DurableRecipientDeliverySubmission>()
+  const secrets = { walletSeedHex: SEED }
+  const answer = { reject: true, wrongId: false }
+  const status = (submission: DurableRecipientDeliverySubmission) => {
+    if (answer.reject && submission.deliveryId === rejectedId)
+      throw new MarketFundingRejectedError(answer.wrongId ? nextId : rejectedId)
+    return credited(submission)
+  }
+  const client = {
+    getDurableRecipientDeliveryStatus: async (id: string) => {
+      const saved = submissions.get(id)
+      return saved ? status(saved) : null
+    },
+    submitDurableRecipientDelivery: async (submission: DurableRecipientDeliverySubmission) => {
+      submissions.set(submission.deliveryId, submission)
+      return status(submission)
+    },
+  }
+  const fund = (id = rejectedId) =>
+    deliverMarketFundingCashu({
+      accountSubject: 'subject-1',
+      conditionId: 'b'.repeat(64),
+      divisibility: 1000,
+      outcomeCount: 2,
+      profile: {
+        mintUrl: MINT,
+        engineBaseUrl: 'https://engine.example',
+        initializedAt: new Date().toISOString(),
+      },
+      deps: f.deps,
+      secrets,
+      client,
+      maxWalletDebitMsat: 8001,
+      attempt: {
+        kind: 'begin',
+        expectedPreviousTransferId: id === rejectedId ? null : rejectedId,
+        newAttemptId: id,
+        requestedAmount: id === rejectedId ? '8000' : '1000',
+      },
+    })
+  return {
+    ...f,
+    answer,
+    client,
+    coordinator,
+    fund,
+    saved: () => coordinator.loadTransfer(rejectedId),
+    reclaim: (fee?: number) =>
+      reclaimDurableOutgoingCashuTransfer(rejectedId, secrets, f.deps, fee),
+    recover: () =>
+      recoverDurableOutgoingCashuTransfers(secrets, f.deps, {
+        client,
+        accountSubject: 'subject-1',
+      }),
+  }
+}
+
+test('wallet reclaim dispatch quotes again on a different fee and accepts the quoted fee', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  await f.fund()
+  const reclaim = async (feeMsat?: number) => {
+    const response = await dispatch(
+      { method: 'wallet.reclaim', params: { transferId: rejectedId, feeMsat } },
+      f.deps,
+    )
+    assert.equal(response.ok, true, response.error)
+    return response.result as Awaited<ReturnType<typeof f.reclaim>>
+  }
+  const quote = await reclaim()
+  assert.equal(quote.deliveryState, 'reclaim-quote')
+  assert.equal(quote.receiveFee, '1')
+  assert.deepEqual(await reclaim(2), quote)
+  assert.equal((await reclaim(Number(quote.receiveFee))).deliveryState, 'reclaimed')
+})
+
+async function pendingFunding(t: import('node:test').TestContext) {
+  const f = await fundingFixture()
+  t.after(f.close)
+  f.answer.wrongId = true
+  await assert.rejects(f.fund(), MarketFundingRejectedError)
+  f.answer.wrongId = false
+  return f
+}
+
+test('a rejection during mint load still returns a funding quote', async (t) => {
+  const f = await pendingFunding(t)
+  const wallet = createWallet(MINT, { walletSeedHex: SEED }, f.deps, 'sat', 'msat')
+  const load = wallet.loadMint.bind(wallet)
+  f.deps.createCashuWallet = () => wallet
+  wallet.loadMint = async () => {
+    delete f.deps.createCashuWallet
+    await f.fund()
+    return load()
+  }
+  const quote = await f.reclaim()
+  assert.equal(quote.deliveryState, 'reclaim-quote')
+  assert.equal(quote.receiveFee, '1')
+  assert.equal(quote.returnedAmount, '7999')
+  assert.equal(quote.recipientRejection, 'market-funding-rejected')
+})
+
+for (const creditFirst of [true, false])
+  test(`concurrent received and credited preserve the credit (credit first: ${creditFirst})`, async (t) => {
+    const f = await pendingFunding(t)
+    f.answer.reject = false
+    const get = f.client.getDurableRecipientDeliveryStatus
+    const credit = (await get(rejectedId))!
+    assert.ok(credit.result)
+    const { businessEventId: _id, businessEventAt, ...result } = credit.result
+    const received = decodeDurableRecipientDeliveryStatus({ ...credit, state: 'received', result })
+    f.client.getDurableRecipientDeliveryStatus = async () => {
+      f.client.getDurableRecipientDeliveryStatus = async () => (creditFirst ? credit : received)
+      await f.fund()
+      return creditFirst ? received : credit
+    }
+    assert.deepEqual((await f.recover()).recovered, [rejectedId])
+    const saved = await f.saved()
+    assert.ok(saved?.recipientReceipt?.receivedResultFingerprint)
+    f.client.getDurableRecipientDeliveryStatus = async () => ({
+      ...credit,
+      state: 'credited',
+      result: { ...result, businessEventId: 'different', businessEventAt: businessEventAt! },
+    })
+    await assert.rejects(f.fund(), /integrity conflict/)
+    assert.deepEqual(await f.saved(), saved)
+  })
+
+test('a late credit cannot schedule a retry of a prepared reclaim', async (t) => {
+  const f = await pendingFunding(t)
+  const get = f.client.getDurableRecipientDeliveryStatus
+  let before
+  f.client.getDurableRecipientDeliveryStatus = async (id) => {
+    f.client.getDurableRecipientDeliveryStatus = get
+    await f.fund()
+    f.control.failAfterMintEffect = true
+    await assert.rejects(f.reclaim(1))
+    before = await f.saved()
+    f.answer.reject = false
+    return get(id)
+  }
+  assert.match((await f.recover()).pending[0].error, /integrity conflict/)
+  assert.deepEqual(await f.saved(), before)
+})
+
+test('a failed status read cannot reschedule a newer revision', async (t) => {
+  const f = await pendingFunding(t)
+  let before
+  f.client.getDurableRecipientDeliveryStatus = async () => {
+    f.client.getDurableRecipientDeliveryStatus = async () => {
+      throw new Error('offline')
+    }
+    await f.recover()
+    before = await f.saved()
+    throw new Error('late')
+  }
+  assert.equal((await f.recover()).pending[0].error, 'late')
+  assert.deepEqual(await f.saved(), before)
+})
+
+test('rejected funding quotes the exact fee before dispatch and serializes reclaim and next payment', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  assert.equal((await f.fund()).state, 'rejected')
+  const saved = await f.saved()
+  assert.equal(saved?.deliveryState, 'recipient-rejected')
+  assert.equal(saved?.recipientRejection, 'market-funding-rejected')
+  await withDaemonStateSqliteTransaction(f.directory, (db) => {
+    const store = new DurableOutgoingCashuSqliteStore(db)
+    const scopeId = f.fence.scopeId
+    const product = store.readMarketFundingProductForTransfer({ scopeId, transferId: rejectedId })!
+    const { recipientRejection: _, ...original } = saved!
+    assert.throws(
+      () =>
+        store.putMarketFunding({
+          scopeId,
+          product,
+          custodyOperationId: 'unused',
+          transfer: {
+            ...original,
+            token: null,
+            deliveryState: 'prepared',
+            transferId: nextId,
+            recipientSequence: { predecessorTransferId: rejectedId },
+          },
+          expectedPreviousTransferId: rejectedId,
+          nowMs: Date.now(),
+        }),
+      /requires reclaim/,
+    )
+  })
+  const before = await rows(f.directory)
+  const swaps = f.counts.swaps
+  const checks = f.proofStateRequests.length
+  await f.recover()
+  assert.equal(f.proofStateRequests.length, checks)
+  await assert.rejects(f.fund(nextId), /requires reclaim/)
+  assert.deepEqual(await rows(f.directory), before)
+  for (const fee of [undefined, 0, 2]) {
+    const quote = await f.reclaim(fee)
+    assert.equal(quote.recipientRejection, 'market-funding-rejected')
+    assert.equal(quote.deliveryState, 'reclaim-quote')
+    assert.equal(quote.receiveFee, '1')
+    assert.equal(quote.returnedAmount, '7999')
+    assert.equal(f.counts.swaps, swaps)
+    assert.deepEqual((await rows(f.directory)).counters, before.counters)
+    assert.equal((await f.saved())?.reclaim, null)
+  }
+  const [a, b] = await Promise.all([f.reclaim(1), f.reclaim(1)])
+  assert.deepEqual(a, b)
+  assert.equal(a.deliveryState, 'reclaimed')
+  assert.equal(a.returnedAmount, '7999')
+  assert.equal(a.receiveFee, '1')
+  assert.equal(f.counts.swaps, swaps + 1)
+  const completed = await f.saved()
+  assert.ok(completed?.reclaim?.completionEvidence)
+  assert.equal(completed.token?.encodedToken, saved?.token?.encodedToken)
+  assert.equal(completed.recipientRejection, saved?.recipientRejection)
+  const results = await Promise.all([f.fund(nextId), f.fund(competingId)])
+  assert.equal(results[0].state, 'credited')
+  assert.deepEqual(results[0], results[1])
+  assert.equal((await rows(f.directory)).transfers, 2)
+  assert.equal(f.counts.swaps, swaps + 2)
+})
+
+for (const rejected of [true, false])
+  test(`rejected funding integrity conflict after ${rejected ? 'rejection' : 'credit'} preserves all authority`, async (t) => {
+    const f = await fundingFixture()
+    t.after(f.close)
+    f.answer.reject = rejected
+    assert.equal((await f.fund()).state, rejected ? 'rejected' : 'credited')
+    const before = await rows(f.directory)
+    f.answer.reject = !rejected
+    await assert.rejects(f.fund(), /integrity conflict/)
+    if (!rejected) await assert.rejects(f.reclaim(1), /not authorized/)
+    // A stale writer cannot clear either outcome, even with the next revision.
+    await withDaemonStateSqliteTransaction(f.directory, (db) => {
+      const store = new DurableOutgoingCashuSqliteStore(db)
+      const scopeId = f.fence.scopeId
+      const { transfer, custodyOperationId } = store.get(scopeId, rejectedId)!
+      const { recipientRejection: _, ...previous } = transfer
+      assert.throws(
+        () =>
+          store.put({
+            scopeId,
+            custodyOperationId,
+            transfer: {
+              ...previous,
+              revision: transfer.revision + 1,
+              recipientReceipt: null,
+              deliveryState: 'delivery-pending',
+            },
+            nowMs: Date.now(),
+          }),
+        /integrity conflict/,
+      )
+    })
+    assert.deepEqual(await rows(f.directory), before)
+  })
+
+test('rejected funding must match the delivery even during recovery', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  f.answer.wrongId = true
+  await assert.rejects(f.fund(), MarketFundingRejectedError)
+  assert.equal((await f.saved())?.deliveryState, 'delivery-pending')
+  await assert.rejects(f.reclaim(1), /not authorized/)
+  f.answer.wrongId = false
+  assert.deepEqual((await f.recover()).recovered, [rejectedId])
+  assert.equal((await f.saved())?.deliveryState, 'recipient-rejected')
+})
+
+test('rejected funding with all inputs spent closes without credit or a swap', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  await f.fund()
+  const swaps = f.counts.swaps
+  f.control.state = CheckStateEnum.SPENT
+  const result = await f.reclaim()
+  assert.equal(result.deliveryState, 'rejected-spent')
+  assert.equal(result.returnedAmount, '0')
+  assert.equal(result.receiveFee, '0')
+  assert.equal((await f.saved())?.recipientReceipt, null)
+  assert.equal(f.counts.swaps, swaps)
+  f.control.state = CheckStateEnum.UNSPENT
+  assert.equal((await f.fund(nextId)).state, 'credited')
+})
+
+test('rejected funding preserves a mixed token on pending or unavailable checks and swaps only the remainder', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  await f.fund()
+  const proofs = (await f.saved())!.token!.proofs
+  const [spent, ...unspent] = proofs
+  const spentY = hashToCurve(new TextEncoder().encode(spent.secret)).toHex(true)
+  f.control.proofState = (y) => (y === spentY ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT)
+  const quote = await f.reclaim()
+  assert.equal(quote.returnedAmount, String(7999 - Number(spent.amount)))
+  const partial = await f.saved()
+  assert.deepEqual(partial?.token?.unspentProofs, unspent)
+  const mixed = f.control.proofState
+  for (const state of [CheckStateEnum.PENDING, undefined]) {
+    f.control.proofState = () => {
+      if (!state) throw new Error('offline')
+      return state
+    }
+    await assert.rejects(f.reclaim(1))
+    assert.deepEqual(await f.saved(), partial)
+  }
+  f.control.proofState = () => CheckStateEnum.UNSPENT
+  assert.equal((await f.reclaim()).returnedAmount, quote.returnedAmount)
+  f.control.proofState = mixed
+  assert.equal((await f.reclaim(1)).returnedAmount, quote.returnedAmount)
+  assert.deepEqual((await f.saved())?.reclaim?.proofs, unspent)
+  const inputs = JSON.parse(f.swapRequests.at(-1)!).inputs
+  assert.deepEqual(
+    inputs.map(({ secret }: { secret: string }) => secret).sort(),
+    unspent.map((p) => p.secret).sort(),
+  )
+})
+
+test('rejected funding recovers lost swap reply from the same journal and exact outputs', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  await f.fund()
+  f.control.failAfterMintEffect = true
+  await assert.rejects(f.reclaim(1))
+  const interrupted = await f.saved()
+  assert.equal(interrupted?.deliveryState, 'reclaim-prepared')
+  assert.equal(interrupted?.reclaim?.walletReceiveOperation.preview.fees, '1')
+  const counters = (await rows(f.directory)).counters
+  const swaps = f.counts.swaps
+  await assert.rejects(f.fund(nextId), /requires reclaim/)
+  f.control.state = CheckStateEnum.SPENT
+  f.control.restore = true
+  await f.recover()
+  const done = await f.saved()
+  assert.equal(done?.deliveryState, 'reclaimed')
+  assert.deepEqual(
+    done?.reclaim?.walletReceiveOperation,
+    interrupted?.reclaim?.walletReceiveOperation,
+  )
+  assert.deepEqual((await rows(f.directory)).counters, counters)
+  assert.equal(f.counts.swaps, swaps)
+  assert.equal((await f.reclaim()).returnedAmount, '7999')
+})
+
+test('recovery and simultaneous commands dispatch the saved bytes once', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  await f.fund()
+  f.control.failAfterMintEffect = true
+  await assert.rejects(f.reclaim(1))
+  f.control.failAfterMintEffect = false
+  const swaps = f.counts.swaps
+  await Promise.allSettled([f.recover(), f.reclaim(), f.reclaim()])
+  assert.equal(f.counts.swaps, swaps + 1)
+  assert.equal(f.swapRequests.at(-1), f.swapRequests.at(-2))
+  assert.equal((await f.saved())?.deliveryState, 'reclaimed')
+})
+
+test('rejected funding retries the same bytes if the mint still reports unspent', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  await f.fund()
+  f.control.failAfterMintEffect = true
+  await assert.rejects(f.reclaim(1))
+  const counters = (await rows(f.directory)).counters
+  f.control.failAfterMintEffect = false
+  f.control.state = CheckStateEnum.PENDING
+  const uncertain = await f.reclaim()
+  assert.equal(uncertain.deliveryState, 'reclaim-prepared')
+  assert.equal(uncertain.returnedAmount, null)
+  f.control.state = CheckStateEnum.UNSPENT
+  assert.equal((await f.reclaim()).deliveryState, 'reclaimed')
+  assert.equal(f.swapRequests.at(-1), f.swapRequests.at(-2))
+  assert.deepEqual((await rows(f.directory)).counters, counters)
+})
+
+test('seeded rejected funding checks and store stops preserve unspent proofs and return them once', async () => {
+  let seed = 0x378357
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0)
+  const phases = [
+    'counter-written',
+    'journal-bound',
+    'transfer-bound',
+    'result-staged',
+    'proofs-admitted',
+  ] as const
+  const stops = [...phases]
+  while (stops.length) {
+    const [stop] = stops.splice(random() % stops.length, 1)
+    const f = await fundingFixture()
+    try {
+      await f.fund()
+      const original = (await f.saved())!.token!
+      const unspent = original.proofs.filter((_, i) => i === 0 || random() % 3 !== 0)
+      const ys = new Set(
+        unspent.map((p) => hashToCurve(new TextEncoder().encode(p.secret)).toHex(true)),
+      )
+      const swaps = f.counts.swaps
+      const before = await rows(f.directory)
+      for (let i = random() % 3; i > 0; i--) {
+        f.control.state = CheckStateEnum.PENDING
+        await assert.rejects(f.reclaim(1))
+        assert.deepEqual((await f.saved())?.token, original)
+      }
+      f.control.proofState = (y) => (ys.has(y) ? CheckStateEnum.UNSPENT : CheckStateEnum.SPENT)
+      f.deps.injectReclaimFault = (phase) => {
+        if (phase === stop) throw new Error('stop ' + stop)
+      }
+      await assert.rejects(f.reclaim(1), new RegExp('stop ' + stop))
+      const interrupted = await f.saved()
+      assert.equal(interrupted!.token!.encodedToken, original.encodedToken)
+      assert.deepEqual(interrupted!.token!.unspentProofs, unspent)
+      delete f.deps.injectReclaimFault
+      if (f.counts.swaps !== swaps) {
+        f.control.proofState = undefined
+        f.control.state = CheckStateEnum.SPENT
+        f.control.restore = true
+      } else {
+        assert.deepEqual((await rows(f.directory)).counters, before.counters)
+        assert.equal(interrupted?.reclaim, null)
+      }
+      const result = await f.reclaim(1)
+      assert.equal(result.deliveryState, 'reclaimed')
+      assert.equal(
+        Number(result.returnedAmount) + 1,
+        unspent.reduce((sum, p) => sum + Number(p.amount), 0),
+      )
+      const committed = await rows(f.directory)
+      assert.deepEqual(await f.reclaim(1), result)
+      assert.deepEqual(await rows(f.directory), committed)
+      assert.equal(f.counts.swaps, swaps + 1)
+    } finally {
+      await f.close()
+    }
+  }
+})
+
+test('version 20 to 21 keeps every outgoing row and its artifact byte for byte', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  f.answer.reject = false
+  await f.fund()
+  await f.fund(nextId)
+  predecessorProfile(f.directory, 20)
+  const snapshot = () => {
+    const db = new DatabaseSync(join(f.directory, DAEMON_PROFILE_DATABASE), { readOnly: true })
+    try {
+      return db
+        .prepare(
+          `SELECT t.*, a.body FROM daemon_outgoing_cashu_transfers t
+        JOIN custody_artifacts a ON a.scope_id = t.scope_id AND a.artifact_id = t.transfer_artifact_id
+        ORDER BY t.scope_id, t.transfer_id`,
+        )
+        .all()
+    } finally {
+      db.close()
+    }
+  }
+  const before = snapshot()
+  assert.equal(before.length, 2)
+  assert.equal(await upgradeDaemonProfileSchema(f.directory), 'upgraded')
+  assert.deepEqual(snapshot(), before)
+})
+
+test('two funding acknowledgements accept only the identical receipt and preserve every row', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  f.answer.wrongId = true
+  await assert.rejects(f.fund(), MarketFundingRejectedError)
+  const transfer = (await f.saved())!
+  f.answer.reject = false
+  await f.fund()
+  const stored = (await f.saved())!
+  const receipt = stored.recipientReceipt!
+  const before = await rows(f.directory)
+  for (const source of [transfer, stored]) {
+    const acknowledge = (change: Partial<typeof receipt>) =>
+      f.coordinator.acknowledgeRecipientReceipt({
+        transfer: source,
+        receipt: { ...receipt, ...change },
+      })
+    assert.deepEqual(await acknowledge({}), stored)
+    for (const changed of [
+      { receiveOperationId: 'another-receive' },
+      { durableResultFingerprint: 'f'.repeat(64) },
+      { tokenSha256: 'e'.repeat(64) },
+    ])
+      await assert.rejects(acknowledge(changed), /integrity conflict/)
+  }
+  assert.deepEqual(await rows(f.directory), before)
+})
+
+test('a prepared funding reclaim retains its journal on mixed or unknown inputs before dispatch', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  await f.fund()
+  const swaps = f.counts.swaps
+  for (const state of ['UNKNOWN', ['UNSPENT'], ['SPENT']]) {
+    f.control.state = state as CheckStateEnum
+    await assert.rejects(f.reclaim(1))
+    assert.equal((await f.saved())?.deliveryState, 'recipient-rejected')
+    assert.equal(f.counts.swaps, swaps)
+  }
+  const proofs = (await f.saved())!.token!.proofs
+  const spentY = hashToCurve(new TextEncoder().encode(proofs[0]!.secret)).toHex(true)
+  let checked = 0
+  f.control.proofState = (y) =>
+    ++checked > proofs.length && y === spentY ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT
+  assert.equal((await f.reclaim(1)).deliveryState, 'reclaim-prepared')
+  const before = await f.saved()
+  for (const state of ['mixed', 'mixed', 'UNKNOWN']) {
+    if (state === 'UNKNOWN') f.control.proofState = () => 'UNKNOWN' as CheckStateEnum
+    const result = await f.reclaim()
+    assert.equal(result.deliveryState, 'reclaim-prepared')
+    assert.equal(result.returnedAmount, null)
+    assert.deepEqual(await f.saved(), before)
+    assert.equal(f.counts.swaps, swaps)
+  }
+})
+
+for (const funding of [true, false])
+  test(`prepared ${funding ? 'funding' : 'bearer'} reclaim closes only after SPENT and a valid empty HTTP restore`, async (t) => {
+    const f = await fundingFixture(funding ? 1 : 0)
+    t.after(f.close)
+    if (funding) await f.fund()
+    else await f.send(rejectedId)
+    const swaps = f.counts.swaps
+    f.control.beforeSwap = async () => {
+      throw new Error('stopped')
+    }
+    await assert.rejects(f.reclaim(1), /stopped/)
+    f.control.beforeSwap = undefined
+    delete f.deps.restoreOutputGroups
+    const prepared = await f.saved()
+    const requests: number[] = []
+    type Output = { amount: number; id: string; B_: string }
+    let reply: (outputs: Output[]) => Response
+    globalThis.fetch = async (url, init) => {
+      assert.equal(new URL(String(url)).pathname, '/v1/restore')
+      assert.equal(init?.method, 'POST')
+      requests.push(f.proofStateRequests.length)
+      return reply(JSON.parse(String(init?.body)).outputs)
+    }
+    const restored = (outputs: Output[]) =>
+      Response.json({
+        outputs,
+        signatures: outputs.map(({ amount, id, B_ }) => ({ amount, id, C_: B_ })),
+      })
+    f.control.state = CheckStateEnum.PENDING
+    assert.equal((await f.reclaim()).deliveryState, 'reclaim-prepared')
+    assert.deepEqual(requests, [])
+    f.control.state = CheckStateEnum.SPENT
+    for (reply of [
+      () => Response.json({ outputs: [] }),
+      () => Response.json({ outputs: [{}], signatures: [] }),
+      () => new Response('{"outputs":[],"signatures":['),
+      () => Response.json({ outputs: [], signatures: [] }, { status: 400 }),
+      () => Response.json({ outputs: [], signatures: [] }, { status: 206 }),
+      (outputs: Output[]) => restored(outputs.slice(0, 1)),
+      (outputs: Output[]) => restored([{ ...outputs[0], id: '00' + 'f'.repeat(14) }]),
+    ]) {
+      assert.equal((await f.reclaim()).deliveryState, 'reclaim-prepared')
+      assert.deepEqual(await f.saved(), prepared)
+    }
+    reply = () => Response.json({ outputs: [], signatures: [] })
+    const checks = f.proofStateRequests.length
+    const restores = requests.length
+    const [result, same] = await Promise.all([f.reclaim(), f.reclaim()])
+    assert.ok(requests[restores] > checks)
+    assert.equal(same.deliveryState, result.deliveryState)
+    assert.equal(result.deliveryState, funding ? 'rejected-spent' : 'bearer-spent')
+    assert.equal(result.returnedAmount, funding ? '0' : null)
+    assert.equal((await f.saved())?.reclaim, null)
+    assert.equal((await f.recover()).hasBlockingPending, false)
+    assert.equal(f.counts.swaps, swaps)
+    f.control.state = CheckStateEnum.UNSPENT
+    if (funding) assert.equal((await f.fund(nextId)).state, 'credited')
+  })
+
+test('funding store rejects a dropped reclaim, spent with unspent proofs and terminal rollback', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  await f.fund()
+  const rejected = (await f.saved())!
+  f.control.beforeSwap = async () => {
+    throw new Error('stopped')
+  }
+  await assert.rejects(f.reclaim(1))
+  const refuse = (next: typeof rejected) =>
+    withDaemonStateSqliteTransaction(f.directory, (db) => {
+      const store = new DurableOutgoingCashuSqliteStore(db)
+      const scopeId = f.fence.scopeId
+      const { transfer, custodyOperationId } = store.get(scopeId, rejectedId)!
+      const update = { ...next, revision: transfer.revision + 1 }
+      const put = () =>
+        store.put({ scopeId, custodyOperationId, transfer: update, nowMs: Date.now() })
+      assert.throws(put, /outgoing transfer integrity conflict/)
+      assert.deepEqual(store.get(scopeId, rejectedId)!.transfer, transfer)
+    })
+  await refuse(rejected)
+  await refuse({
+    ...rejected,
+    deliveryState: 'bearer-spent',
+    token: { ...rejected.token!, unspentProofs: rejected.token!.proofs },
+  })
+  f.control.state = CheckStateEnum.SPENT
+  assert.equal((await f.reclaim()).deliveryState, 'rejected-spent')
+  await refuse(rejected)
+})
+
+for (const end of ['reclaimed', 'recipient-acknowledged'])
+  test(`funding store keeps the final state ${end}`, async (t) => {
+    const f = await pendingFunding(t)
+    f.answer.reject = end === 'reclaimed'
+    if (f.answer.reject) await f.fund()
+    const earlier = (await f.saved())!
+    await (f.answer.reject ? f.reclaim(1) : f.fund())
+    const saved = (await f.saved())!
+    assert.equal(saved.deliveryState, end)
+    await withDaemonStateSqliteTransaction(f.directory, (db) => {
+      const store = new DurableOutgoingCashuSqliteStore(db)
+      const { custodyOperationId } = store.get(f.fence.scopeId, rejectedId)!
+      const back = { ...earlier, revision: saved.revision + 1 }
+      assert.throws(
+        () =>
+          store.put({
+            scopeId: f.fence.scopeId,
+            custodyOperationId,
+            transfer: back,
+            nowMs: Date.now(),
+          }),
+        /outgoing transfer integrity conflict/,
+      )
+    })
+    assert.deepEqual(await f.saved(), saved)
+  })

@@ -92,7 +92,7 @@ export function RelatedMarkets({ markets, onMarketClick }: RelatedMarketsProps) 
       </div>
 
       {/* Horizontal Scrollable List */}
-      <div className="flex gap-3 overflow-x-auto pb-2 -mx-5 px-5 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600">
+      <div className="flex gap-3 overflow-x-auto pb-2 -mx-5 px-5">
         {markets.map((market) => (
           <RelatedMarketCard
             key={market.id}

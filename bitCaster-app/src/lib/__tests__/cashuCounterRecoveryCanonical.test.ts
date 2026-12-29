@@ -126,8 +126,8 @@ const wallet = {
       knownKeysets.set(registered.id, registered);
       return registered;
     }),
-    ensureKeysetKeys: vi.fn(async (id: string) => knownKeysets.get(id)!),
   },
+  ensureOperableKeysets: vi.fn(async () => undefined),
   getKeyset: vi.fn((id = KEYSET_ID) => knownKeysets.get(id)!),
   groupProofsByState: vi.fn(),
 };

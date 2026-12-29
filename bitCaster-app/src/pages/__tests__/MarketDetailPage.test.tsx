@@ -421,6 +421,7 @@ vi.mock("@/lib/browserMarketFundingDelivery", () => ({
   BrowserMarketFundingInsufficientBalanceError: class extends Error {},
   executeBrowserMarketFundingDelivery: mocks.executeMarketFundingDelivery,
   readBrowserMarketFundingHeadId: mocks.readMarketFundingHeadId,
+  readBrowserFundingRefusal: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock("@bitcaster/client-sdk/engineClient", async () => {
@@ -456,6 +457,10 @@ vi.mock("@/stores/wallet", () => {
     selector(mocks.walletState);
   useWalletStore.getState = () => mocks.walletState;
   return {
+    // Each test selects the mint of the markets.
+    get DEFAULT_MINT_URL() {
+      return mocks.walletState.activeMintUrl;
+    },
     getExactUnitBalance: mocks.getExactUnitBalance,
     useBalance: () => 1_000_000,
     useActiveMintInputFeePpk: () => 0,

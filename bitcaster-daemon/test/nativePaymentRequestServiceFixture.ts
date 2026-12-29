@@ -138,6 +138,7 @@ export async function serviceFixture(
     alternateKeyset: false,
     beforeSwap: undefined as (() => Promise<void>) | undefined,
     state: CheckStateEnum.UNSPENT as CheckStateEnum,
+    proofState: undefined as ((Y: string) => CheckStateEnum) | undefined,
     restore: false,
   }
   const customRequest = async <T>(args: RequestOptions): Promise<T> => {
@@ -183,7 +184,13 @@ export async function serviceFixture(
     if (endpoint === '/v1/checkstate') {
       proofStateRequests.push(JSON.stringify(args.requestBody))
       const { Ys } = args.requestBody as { Ys: string[] }
-      return { states: Ys.map((Y) => ({ Y, state: control.state, witness: null })) } as T
+      return {
+        states: Ys.map((Y) => ({
+          Y,
+          state: control.proofState?.(Y) ?? control.state,
+          witness: null,
+        })),
+      } as T
     }
     if (endpoint === '/v1/swap') {
       await control.beforeSwap?.()

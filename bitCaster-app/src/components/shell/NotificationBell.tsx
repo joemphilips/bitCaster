@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, Check, X, AlertCircle, Flag, Trophy, CircleX, CirclePlus } from "lucide-react";
+import {
+  Bell,
+  Check,
+  Clock,
+  X,
+  AlertCircle,
+  Flag,
+  TriangleAlert,
+  Trophy,
+  CircleX,
+  CirclePlus,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   type Notification,
@@ -256,6 +267,12 @@ function NotificationIcon({ kind }: { kind: Notification["kind"] }) {
   if (kind === "accepted" || kind === "deposit_received") {
     return <Check className="w-4 h-4 text-emerald-500 flex-shrink-0 mt-0.5" />;
   }
+  if (kind === "deposit_detected") {
+    return <Clock className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />;
+  }
+  if (kind === "deposit_below_minimum") {
+    return <TriangleAlert className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />;
+  }
   if (kind === "Filled") {
     return <Check className="w-4 h-4 text-green-500 flex-shrink-0 mt-0.5" />;
   }
@@ -287,6 +304,8 @@ function carriesFailureReason(kind: NotificationKind): boolean {
     case "evicted_capacity":
     case "rejected_capacity":
       return true;
+    case "deposit_detected":
+    case "deposit_below_minimum":
     case "deposit_received":
     case "accepted":
     case "Filled":
@@ -307,6 +326,8 @@ function carriesFailureReason(kind: NotificationKind): boolean {
  */
 function notificationHref(n: Notification): string | null {
   switch (n.kind) {
+    case "deposit_detected":
+    case "deposit_below_minimum":
     case "deposit_received":
       return "/portfolio";
     case "market_closed":

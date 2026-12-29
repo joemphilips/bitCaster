@@ -299,12 +299,17 @@ export function Portfolio(props: PortfolioProps) {
             <>
               <PositionsList
                 positions={props.positions}
+                funderShares={props.funderShares}
+                refusedFundings={props.refusedFundings}
                 read={props.holdings.positions}
                 recoveryStatus={recoveryStatus}
                 positionsTab={props.positionsTab}
                 onPositionsTabChange={props.onPositionsTabChange}
                 onSellPosition={props.onSellPosition}
                 onClaimPayout={props.onClaimPayout}
+                onCashOutFunderShare={props.onCashOutFunderShare}
+                onTakeBackFunding={props.onTakeBackFunding}
+                onViewMarket={props.onViewMarket}
                 onDiscardLostPosition={props.onDiscardLostPosition}
                 positionAction={props.positionAction}
                 claimCelebrations={props.claimCelebrations}
@@ -345,11 +350,7 @@ export function Portfolio(props: PortfolioProps) {
       <FollowedUsers />
 
       {/* My Markets (Collapsible) */}
-      <MyMarkets
-        markets={props.createdMarkets}
-        onViewMarket={props.onViewMarket}
-        onClaimCreatorFees={props.onClaimCreatorFees}
-      />
+      <MyMarkets markets={props.createdMarkets} onViewMarket={props.onViewMarket} />
     </div>
   );
 }

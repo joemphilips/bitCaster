@@ -4,16 +4,17 @@ import userEvent from "@testing-library/user-event";
 import { GetStarted } from "../GetStarted";
 
 describe("GetStarted", () => {
-  it("does not allow numeric market selection before finite bins are supported", async () => {
+  it("shows the combinatorial market as not available yet and no numeric market", async () => {
     const onOutcomeTypeSelect = vi.fn();
     const user = userEvent.setup();
 
     render(<GetStarted outcomeType={null} onOutcomeTypeSelect={onOutcomeTypeSelect} />);
 
-    const numeric = screen.getByRole("button", { name: /Numeric/i });
+    const combinatorial = screen.getByRole("button", { name: /Combinatorial/i });
 
-    expect(numeric).toBeDisabled();
-    await user.click(numeric);
+    expect(combinatorial).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Numeric/i })).not.toBeInTheDocument();
+    await user.click(combinatorial);
     expect(onOutcomeTypeSelect).not.toHaveBeenCalled();
   });
 });

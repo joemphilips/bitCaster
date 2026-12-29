@@ -34,6 +34,7 @@ export async function quoteBrowserOnchainWithdrawal(input: {
       { scopeId: context.scopeId, unit: "msat" },
       context.database,
     );
+    await wallet.ensureOperableKeysets(proofs.map((p) => p.id));
     context.requireCapturedProfile();
     const inputFees = new Map<number, number>();
     for (const option of quote.fee_options) {

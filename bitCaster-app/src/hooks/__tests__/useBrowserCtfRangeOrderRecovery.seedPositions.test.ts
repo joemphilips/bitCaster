@@ -47,6 +47,7 @@ import {
   FakeMint,
   MINT_URL,
   MNEMONIC,
+  SEED,
   binaryMarket,
   blindedOutput,
   byKeysetAndAmount,
@@ -160,7 +161,7 @@ import {
 } from "@/lib/browserSeedPositionRestore";
 import { seedRestoreResultIsPartial, seedRestoreResultIsRetryable } from "@/stores/seed-restore-db";
 import { durableWalletRecoveryStatus } from "@/test/walletRecoveryStatusFixture";
-import { restoreBrowserConditionalKeyset } from "@/lib/cashu";
+import { admitBrowserRecoveryIndexWindow, restoreBrowserConditionalKeyset } from "@/lib/cashu";
 import { useBrowserCtfRangeOrderRecovery } from "../useBrowserCtfRangeOrderRecovery";
 import { useBrowserRecoveryIndex } from "../useBrowserRecoveryIndex";
 
@@ -234,6 +235,12 @@ async function nextPass(): Promise<void> {
   const pass = nextPassCompleted();
   publishBrowserCtfRangeRecoveryWake({ scopeId: scopeId() });
   await pass;
+}
+
+/** What the client knows about a conditional keyset after it verified the listing. */
+function conditionalAuthority({ id, keys, conditional }: FakeKeyset) {
+  const facts = { unit: "msat", active: true, inputFeePpk: 0, finalExpiry: null } as const;
+  return { ...facts, ...conditional!, id, keys };
 }
 
 /** One restore pass for the test mint at a controlled time. */
@@ -718,25 +725,52 @@ describe("useBrowserCtfRangeOrderRecovery — a new browser opens an existing se
     expect(await restoreRow(market.yes.id)).toMatchObject({ state: "queued" });
 
     // An order checks the counters of the keyset with the order readiness scan.
-    const keyset = market.yes;
     await restoreBrowserConditionalKeyset({
       mintUrl: MINT_URL,
-      authority: {
-        id: keyset.id,
-        unit: "msat",
-        active: true,
-        inputFeePpk: 0,
-        finalExpiry: null,
-        conditionId: keyset.conditional!.conditionId,
-        outcomeCollection: keyset.conditional!.outcomeCollection,
-        outcomeCollectionId: keyset.conditional!.outcomeCollectionId,
-        registeredAt: keyset.conditional!.registeredAt,
-        keys: keyset.keys,
-      },
+      authority: conditionalAuthority(market.yes),
     });
 
     // ADR-051: the 150 counters after the old browser's last signed output stay unused.
     expect(await cursor(market.yes.id)).toBe(4 + 151);
+  });
+
+  it("restores a keyset that is newer than the wallet of the page", async () => {
+    const older = regularKeyset();
+    const newer = regularKeyset(2);
+    vi.stubGlobal("fetch", new FakeMint(older, []).fetch);
+    await useWalletStore.getState().getWalletForUnit(MINT_URL, "msat");
+    const mint = new FakeMint(newer, []);
+    mint.retired.push(older);
+    mint.sign({ keyset: newer, counter: 4, amount: 2, state: "UNSPENT" });
+    vi.stubGlobal("fetch", mint.fetch);
+
+    expect((await restorePass(() => 1_000_000)).status).toBe("complete");
+
+    expect(await restoreRow(newer.id)).toMatchObject({ state: "complete" });
+    expect(await selectableHoldings()).toEqual([regularHolding(newer, 2)]);
+    expect(await cursor(newer.id)).toBe(4 + 151);
+  });
+
+  it("admits a conditional keyset without a request to the mint", async () => {
+    const { yes } = binaryMarket("ab".repeat(32));
+    const mint = new FakeMint(regularKeyset(), [yes]);
+    vi.stubGlobal("fetch", mint.fetch);
+    await useWalletStore.getState().getWalletForUnit(MINT_URL, "msat");
+    const requests = mint.requests.length;
+
+    await admitBrowserRecoveryIndexWindow({
+      scopeId: scopeId(),
+      seed: SEED,
+      mintUrl: MINT_URL,
+      keyset: { kind: "conditional", authority: conditionalAuthority(yes) },
+      proofs: [],
+      counters: [],
+      next: 1,
+      recovery: "complete",
+    });
+
+    expect(await cursor(yes.id)).toBe(1);
+    expect(mint.requests).toHaveLength(requests);
   });
 
   it("does not run the restore in a profile that held the wallet before origin records", async () => {

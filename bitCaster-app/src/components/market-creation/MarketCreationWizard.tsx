@@ -4,6 +4,9 @@ import { useTranslation } from "react-i18next";
 import { nip19 } from "nostr-tools";
 import type { MarketCreationWizardProps, RetainedCreationOwner } from "@/types/market-creation";
 import { assertNever } from "@/lib/enumDiscipline";
+import { useAccountWithoutNotes } from "@/hooks/useAccountWithoutNotes";
+import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
+import { useOtherMintSelected } from "@/hooks/useOtherMintSelected";
 import { useSettingsStore } from "@/stores/settings";
 import { LoginLink } from "@/components/login/LoginLink";
 import { CreationProgress } from "./CreationProgress";
@@ -16,12 +19,19 @@ import { ResumeBanner } from "./ResumeBanner";
 import { DepositStep } from "./DepositStep";
 import { RegistrationFeeConfirmationModal } from "./RegistrationFeeConfirmationModal";
 import { InsufficientBalanceModal } from "@/components/shared/InsufficientBalanceModal";
+import { MintSwitchNotice } from "@/components/shared/MintSwitchNotice";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
+import { mintHost } from "@/lib/mints";
 import { formatMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
 
 export function MarketCreationWizard(props: MarketCreationWizardProps) {
   const { t } = useTranslation();
   const hasNsecOracleKey = useSettingsStore((s) => s.nostrSignerMode === "nsec" && !!s.nsecSecret);
+  const otherMintSelected = useOtherMintSelected();
+  const signerPubkey = useConnectedSignerPubkey();
+  // Read here and not in the review step, so the answer is ready when the user gets there.
+  const accountWithoutNotes = useAccountWithoutNotes(hasNsecOracleKey ? signerPubkey : null);
+  const [linkedPubkey, setLinkedPubkey] = useState<string | null>(null);
   const {
     draft,
     hasSavedDraft,
@@ -48,10 +58,6 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
     onRemoveOutcome,
     onOutcomeLabelChange,
     onOutcomeColorChange,
-    onLoBoundChange,
-    onHiBoundChange,
-    onPrecisionChange,
-    onUnitChange,
     onDescriptionChange,
     onCreateMarket,
     onConfirmRegistrationFee,
@@ -157,7 +163,7 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
   // override would bounce the user back to the first wizard step even though
   // the market is already registered on the mint and engine. The matching test
   // is `MarketCreateWithDepositE2ETests.DepositStep_EcashHappyPath`.
-  if (createdMarketConditionId && createdMarketDivisibility !== null) {
+  if (createdMarketConditionId && createdMarketDivisibility !== null && !otherMintSelected) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
         {header}
@@ -201,6 +207,18 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
     );
   }
 
+  // The selected mint also decides if a saved creation can continue.
+  if (otherMintSelected && (!retainedCreation || retainedCreation.owner.kind === "other")) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
+        {header}
+        <div className="mx-auto my-16 w-full max-w-xl px-4">
+          <MintSwitchNotice />
+        </div>
+      </div>
+    );
+  }
+
   if (retainedCreation) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
@@ -208,19 +226,21 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
         <section
           data-testid="market-creation-resume"
           aria-labelledby="creation-resume-title"
-          className="mx-auto my-12 w-full max-w-xl rounded-xl border border-amber-500/40 bg-slate-900 p-6"
+          className="mx-auto my-16 w-[calc(100%-2rem)] max-w-xl rounded-xl border border-amber-500/40 bg-slate-900 p-6"
         >
           <h1 id="creation-resume-title" className="text-xl font-semibold text-white">
             {t("marketCreation.creationRetainedTitle")}
           </h1>
           <p className="mt-3 text-slate-200">{retainedCreation.title}</p>
-          <p role="status" className="mt-3 text-sm text-amber-200">
-            {t(
-              retainedCreation.mintConfirmed
-                ? "marketCreation.creationMintConfirmed"
-                : "marketCreation.creationRetainedDescription",
-            )}
-          </p>
+          {retainedCreation.owner.kind !== "other-mint" && (
+            <p role="status" className="mt-3 text-sm text-amber-200">
+              {t(
+                retainedCreation.mintConfirmed
+                  ? "marketCreation.creationMintConfirmed"
+                  : "marketCreation.creationRetainedDescription",
+              )}
+            </p>
+          )}
           <RetainedCreationResume
             owner={retainedCreation.owner}
             onResumeCreation={onResumeCreation}
@@ -233,7 +253,7 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
               {t("marketCreation.discardCreation")}
             </button>
           )}
-          {submitError && (
+          {submitError && retainedCreation.owner.kind !== "other-mint" && (
             <div
               role="alert"
               className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 p-4"
@@ -317,18 +337,10 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
           <OutcomesStep
             outcomeType={draft.stepOutcomes.outcomeType}
             outcomes={draft.stepOutcomes.outcomes}
-            loBound={draft.stepOutcomes.loBound}
-            hiBound={draft.stepOutcomes.hiBound}
-            precision={draft.stepOutcomes.precision}
-            unit={draft.stepOutcomes.unit}
             onAddOutcome={onAddOutcome}
             onRemoveOutcome={onRemoveOutcome}
             onOutcomeLabelChange={onOutcomeLabelChange}
             onOutcomeColorChange={onOutcomeColorChange}
-            onLoBoundChange={onLoBoundChange}
-            onHiBoundChange={onHiBoundChange}
-            onPrecisionChange={onPrecisionChange}
-            onUnitChange={onUnitChange}
             onNext={onNext}
           />
         )}
@@ -340,6 +352,10 @@ export function MarketCreationWizard(props: MarketCreationWizardProps) {
             outcomes={draft.stepOutcomes}
             isSubmitting={isSubmitting || !!thumbnailPending}
             submitError={thumbnailError ?? submitError}
+            accountWithoutNotes={
+              accountWithoutNotes && signerPubkey !== linkedPubkey ? signerPubkey : null
+            }
+            onAccountLinked={() => setLinkedPubkey(signerPubkey)}
             onDescriptionChange={onDescriptionChange}
             onCreateMarket={onCreateMarket}
           />
@@ -364,7 +380,7 @@ function NostrKeyRequired() {
       <div className="mb-6 inline-flex h-12 w-12 items-center justify-center rounded-full bg-blue-500/10 text-blue-400">
         <KeyRound className="h-5 w-5" strokeWidth={1.75} />
       </div>
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-6">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-6">
         {t("marketCreation.mustRegisterNostrKey")}
       </h2>
 
@@ -387,18 +403,22 @@ function RetainedCreationResume({
   switch (owner.kind) {
     case "current":
       return (
-        <>
-          <p className="mt-3 text-sm text-slate-300">
-            {t("marketCreation.creationResumeDescription")}
-          </p>
-          <button
-            data-testid="resume-market-creation"
-            onClick={onResumeCreation}
-            className="mt-6 w-full rounded-full bg-green-600 px-4 py-3 font-semibold text-white disabled:opacity-50"
-          >
-            {t("marketCreation.resumeCreation")}
-          </button>
-        </>
+        <button
+          data-testid="resume-market-creation"
+          onClick={onResumeCreation}
+          className="mt-6 w-full rounded-full bg-green-600 px-4 py-3 font-semibold text-white disabled:opacity-50"
+        >
+          {t("marketCreation.resumeCreation")}
+        </button>
+      );
+    case "other-mint":
+      return (
+        <p
+          data-testid="market-creation-owner"
+          className="mt-3 select-text break-words text-sm text-slate-200"
+        >
+          {t("marketCreation.creationOtherMint", { mint: mintHost(owner.mintUrl) })}
+        </p>
       );
     case "creator":
       return (

@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import i18n from "@/i18n";
 import { DateTimePicker } from "../DateTimePicker";
 
 // Freeze "now" so calendar rendering and disabled-date logic are deterministic.
@@ -112,6 +113,25 @@ describe("DateTimePicker", () => {
 
     await user.click(screen.getByRole("button", { name: "Apply" }));
     expect(onChange).toHaveBeenCalledWith("2026-04-22T15:30");
+  });
+
+  it("has no English word in Japanese", async () => {
+    await i18n.changeLanguage("ja");
+    try {
+      const user = userEvent.setup({ advanceTimers: (d) => vi.advanceTimersByTime(d) });
+      const onChange = vi.fn();
+      render(<DateTimePicker value="" onChange={onChange} />);
+      await user.click(screen.getByRole("button", { name: "日時を選択" }));
+      const dialog = screen.getByRole("dialog", { name: "日時を選択" });
+      expect(dialog.textContent).not.toMatch(/[a-z]/i);
+      for (const element of dialog.querySelectorAll("[aria-label]"))
+        expect(element.getAttribute("aria-label")).not.toMatch(/[a-z]/i);
+      await user.click(screen.getByRole("button", { name: /4月20日/ }));
+      await user.click(screen.getByRole("button", { name: "決定" }));
+      expect(onChange).toHaveBeenCalledWith("2026-04-20T12:00");
+    } finally {
+      await i18n.changeLanguage("en");
+    }
   });
 
   it("pre-fills the time input from an existing value", async () => {

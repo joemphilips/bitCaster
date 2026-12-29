@@ -1,3 +1,5 @@
+import { withWalletProfileLock } from "../walletProfileLock";
+import { MarketFundingRejectedError } from "@bitcaster/client-sdk/durableRecipientDelivery";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as deterministicSend from "../browserDeterministicOutgoingCashu";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -414,6 +416,51 @@ describe("browser market funding delivery", () => {
     ).rejects.toThrow(/conflicts/);
     expect(getDurableCashuDeliveryStatus).not.toHaveBeenCalled();
     expect(executeBrowserDurableOutgoingCashuTransfer).not.toHaveBeenCalled();
+  });
+
+  it("checks the first payment under the wallet lock before funding the same market again", async () => {
+    const scopeId = "custody:wallet:" + "1".repeat(64);
+    let tail = Promise.resolve<unknown>(undefined);
+    const locks = {
+      request: (_name, options, action) => {
+        expect(options.mode).toBe("exclusive");
+        const run = tail.then(() => action(null as never));
+        tail = run.catch(() => undefined);
+        return run;
+      },
+    } as Pick<LockManager, "request">;
+    captureBrowserMintPersistenceContext.mockReturnValue({
+      ...context(),
+      scopeId,
+      activeMintUrl: input.mintUrl,
+    });
+    getWalletForUnit.mockResolvedValue({ getKeyset: () => ({ id: "keyset-1" }) });
+    const next = "22222222-2222-4222-8222-222222222222";
+    executeBrowserDurableOutgoingCashuTransfer.mockImplementation(({ marketFundingAttempt }) =>
+      withWalletProfileLock(
+        scopeId,
+        async () => {
+          await marketFundingAttempt.requireCredited(transfer());
+          return transfer({ transferId: next });
+        },
+        locks,
+      ),
+    );
+    acknowledgeBrowserDurableOutgoingCashuRecipient.mockImplementation(({ transfer }) =>
+      withWalletProfileLock(scopeId, async () => transfer, locks),
+    );
+    const fundAgain = () =>
+      executeBrowserMarketFundingDelivery({
+        ...common,
+        attempt: begin({ expectedPreviousTransferId: input.deliveryId, newAttemptId: next }),
+      });
+    getDurableCashuDeliveryStatus
+      .mockResolvedValueOnce(status("credited"))
+      .mockResolvedValueOnce(status("credited", undefined, { ...input, deliveryId: next }))
+      .mockRejectedValueOnce(new MarketFundingRejectedError(input.deliveryId));
+    await expect(fundAgain()).resolves.toMatchObject({ progress: "credited" });
+    await expect(fundAgain()).rejects.toThrow("market funding predecessor requires reclaim");
+    expect(acknowledgeBrowserDurableOutgoingCashuRecipient).toHaveBeenCalledOnce();
   });
 
   it("does not authorize a successor from a received predecessor", async () => {

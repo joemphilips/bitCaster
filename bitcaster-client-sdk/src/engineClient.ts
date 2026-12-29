@@ -19,6 +19,7 @@ export {
   type MarketPriceHistoryValidationContext,
 } from './marketPriceHistory.ts'
 import type { components, operations } from './generated/api.ts'
+import { isCanonicalNut02V2KeysetId } from './durableSeedDerivedPolicy.ts'
 import {
   parseMarketDivisibility,
   type CtfCollateralUnit,
@@ -54,6 +55,7 @@ import {
 import type { WalletId } from './durableCustody.ts'
 import { readSignedOracleEvent } from './oracleResolutionExplanation.ts'
 import {
+  MarketFundingRejectedError,
   decodeDurableRecipientDeliveryStatus,
   decodeDurableRecipientDeliverySubmission,
   type DurableRecipientDeliveryStatus,
@@ -101,6 +103,13 @@ import {
 export type EngineFetch = typeof fetch
 
 export class EngineFetchError extends Error {}
+export type FunderSharePaymentRequest = components['schemas']['FunderSharePaymentRequest']
+export type FunderSharePaymentResponse = components['schemas']['FunderSharePaymentResponse']
+export type FunderSharePaymentResult =
+  | { state: 'paid'; response: FunderSharePaymentResponse }
+  | { state: 'pending' }
+
+const FUNDER_SHARE_RESPONSE_BYTES_MAX = 256 * 1024
 export const SETTLEMENT_CAPABILITY_RESULT_RESPONSE_BYTES_MAX = 384 * 1_024
 export const SETTLEMENT_CAPABILITY_RESULT_ERROR_RESPONSE_BYTES_MAX = 64 * 1_024
 export const SUBMIT_ORDER_RESPONSE_BYTES_MAX = 1024 * 1024
@@ -1321,7 +1330,7 @@ export class BitcasterEngineClient {
     signal?: AbortSignal,
   ): Promise<DurableRecipientDeliveryStatus | null> {
     return this.requestDurableRecipientDelivery(
-      `/api/v1/cashu-deliveries/${encodePathSegment(deliveryId)}`,
+      deliveryId,
       { signal },
       undefined,
       true,
@@ -1344,7 +1353,7 @@ export class BitcasterEngineClient {
     const exact = decodeDurableRecipientDeliverySubmission(submission)
     const bodyText = JSON.stringify(exact)
     return this.requestDurableRecipientDelivery(
-      `/api/v1/cashu-deliveries/${encodePathSegment(exact.deliveryId)}`,
+      exact.deliveryId,
       {
         method: 'POST',
         body: bodyText,
@@ -1360,6 +1369,7 @@ export class BitcasterEngineClient {
             DURABLE_RECIPIENT_DELIVERY_RESPONSE_BYTES_MAX,
           ),
         ),
+      exact.purpose === 'market-funding',
     )
   }
 
@@ -1373,6 +1383,114 @@ export class BitcasterEngineClient {
       signal,
     )
     return response.markets[0] ?? null
+  }
+
+  async getMarketFunderShare(
+    conditionId: string,
+    signal?: AbortSignal,
+  ): Promise<components['schemas']['MarketFunderShareResponse']> {
+    const response = await this.request(
+      `/api/v1/markets/${encodePathSegment(conditionId)}/funder-share`,
+      { signal, credentials: 'omit' },
+    )
+    const {
+      conditionId: id,
+      rateBps,
+      state,
+      shareBasisMsat,
+      sharesTotalMsat,
+    } = exactEngineRecord(
+      await readAllocationBoundedJsonResponse(response, FUNDER_SHARE_RESPONSE_BYTES_MAX),
+      ['conditionId', 'rateBps', 'state', 'shareBasisMsat', 'sharesTotalMsat'],
+    )
+    if (rateBps !== null) requireNonnegativeSafeInteger(rateBps, 'share rate')
+    requireNonnegativeSafeInteger(shareBasisMsat, 'share basis')
+    requireNonnegativeSafeInteger(sharesTotalMsat, 'shares total')
+    if (id !== conditionId || (rateBps !== null && rateBps > 9999))
+      throw new Error('Invalid market funder share')
+    switch (state) {
+      case 'none':
+      case 'accruing':
+      case 'final':
+        return { conditionId, rateBps, state, shareBasisMsat, sharesTotalMsat }
+      default:
+        throw new Error('Invalid market funder share state')
+    }
+  }
+
+  async getOwnFunderShares(
+    query: operations['getOwnFunderShares']['parameters']['query'] = {},
+    signal?: AbortSignal,
+  ): Promise<components['schemas']['OwnFunderSharesResponse']> {
+    const params = new URLSearchParams()
+    if (query.cursor !== undefined) {
+      requireBoundedText(query.cursor, 4096, 'share cursor')
+      params.set('cursor', query.cursor)
+    }
+    if (query.pageSize !== undefined) {
+      requirePositiveSafeInteger(query.pageSize, 'share page size')
+      if (query.pageSize > 200) throw new Error('Invalid share page size')
+      params.set('pageSize', String(query.pageSize))
+    }
+    const response = await this.request(
+      `/api/v1/funder-shares/me${params.size ? '?' + params : ''}`,
+      { signal },
+    )
+    const { shares, nextCursor } = exactEngineRecord(
+      await readAllocationBoundedJsonResponse(response, FUNDER_SHARE_RESPONSE_BYTES_MAX),
+      ['shares', 'nextCursor'],
+    )
+    if (nextCursor !== null) requireBoundedText(nextCursor, 4096, 'share cursor')
+    return {
+      nextCursor,
+      shares: boundedEngineArray(shares, 200, 'funder shares').map((item) => {
+        const { conditionId, state, amountMsat } = exactEngineRecord(item, [
+          'conditionId',
+          'state',
+          'amountMsat',
+        ])
+        if (typeof conditionId !== 'string' || !isAccountConditionId(conditionId))
+          throw new Error('Invalid share condition')
+        requireNonnegativeSafeInteger(amountMsat, 'share amount')
+        switch (state) {
+          case 'none':
+          case 'accruing':
+          case 'payable':
+          case 'paid':
+            return { conditionId, state, amountMsat }
+          default:
+            throw new Error('Invalid own funder share state')
+        }
+      }),
+    }
+  }
+
+  async requestFunderSharePayment(
+    conditionId: string,
+    request: FunderSharePaymentRequest,
+    signal?: AbortSignal,
+  ): Promise<FunderSharePaymentResult> {
+    exactEngineRecord(request, ['outputs'])
+    checkFunderShareOutputs(request.outputs, false)
+    const body = JSON.stringify(request)
+    const response = await this.request(
+      `/api/v1/markets/${encodePathSegment(conditionId)}/funder-share/payment`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+        signal,
+        redirect: 'error',
+      },
+      body,
+      false,
+      FUNDER_SHARE_RESPONSE_BYTES_MAX,
+    )
+    if (response.status === 202) return { state: 'pending' }
+    if (response.status !== 200) throw new Error('Unexpected funder share payment status')
+    const paid = await readAllocationBoundedJsonResponse(response, FUNDER_SHARE_RESPONSE_BYTES_MAX)
+    assertFunderSharePayment(paid, conditionId)
+    return { state: 'paid', response: paid }
   }
 
   async getMarketRegistration(
@@ -1522,12 +1640,14 @@ export class BitcasterEngineClient {
   }
 
   private async requestDurableRecipientDelivery<T>(
-    path: string,
+    deliveryId: string,
     init: RequestInit,
     bodyText: string | undefined,
     allowNotFound: boolean,
     read: (response: Response) => Promise<T>,
+    funding = true,
   ): Promise<T> {
+    const path = `/api/v1/cashu-deliveries/${encodePathSegment(deliveryId)}`
     const url = `${this.baseUrl}${path}`
     const lifetime = createBoundedRequestLifetime(
       init.signal ?? undefined,
@@ -1562,6 +1682,24 @@ export class BitcasterEngineClient {
         throw new Error('durable recipient delivery request failed')
       }
       if (!response.ok && !(allowNotFound && response.status === 404)) {
+        if (response.status === 409 && funding && headers.Authorization) {
+          const problem = await readAllocationBoundedJsonResponse(
+            response,
+            DURABLE_RECIPIENT_DELIVERY_RESPONSE_BYTES_MAX,
+          ).catch(() => null)
+          // ProblemDetails need not echo the id. The authenticated path binds the answer.
+          if (
+            !lifetime.signal.aborted &&
+            problem &&
+            typeof problem === 'object' &&
+            'code' in problem &&
+            problem.code === 'market-funding-rejected' &&
+            (!('status' in problem) || problem.status === 409) &&
+            (!('deliveryId' in problem) || problem.deliveryId === deliveryId) &&
+            (!('instance' in problem) || problem.instance === path || problem.instance === url)
+          )
+            throw new MarketFundingRejectedError(deliveryId)
+        }
         await response.body?.cancel().catch(() => undefined)
         const message = `durable recipient delivery request failed: HTTP ${response.status}`
         if ((init.method ?? 'GET') === 'GET') {
@@ -1592,7 +1730,7 @@ export class BitcasterEngineClient {
     signal?: AbortSignal,
   ): Promise<Record<string, string>> {
     const headers = normalizeHeaders(init.headers)
-    if (this.authorization) {
+    if (this.authorization && init.credentials !== 'omit') {
       const method = init.method ?? 'GET'
       const emptyBody = bodyText === undefined && init.body == null
       const authorizationRequest: EngineAuthorizationRequest = {
@@ -2263,6 +2401,53 @@ function decodeConditionAttestationEvent(
     content: event.content,
     sig: event.sig,
   }
+}
+
+export function assertFunderSharePayment(
+  value: unknown,
+  conditionId: string,
+): asserts value is FunderSharePaymentResponse {
+  const paid = exactEngineRecord(value, ['conditionId', 'amountMsat', 'outputs'])
+  requirePositiveSafeInteger(paid.amountMsat, 'payment amount')
+  if (
+    paid.conditionId !== conditionId ||
+    paid.amountMsat !== checkFunderShareOutputs(paid.outputs, true)
+  )
+    throw new Error('Invalid funder share payment')
+}
+
+function checkFunderShareOutputs(value: unknown, paid: boolean): number {
+  const outputs = boundedEngineArray(value, 256, 'share outputs')
+  const points = new Set<string>()
+  let total = 0
+  let keyset: string | undefined
+  for (const item of outputs) {
+    const { id, amount, B_, C_, dleq } = exactEngineRecord(
+      item,
+      paid ? ['amount', 'id', 'B_', 'C_', 'dleq'] : ['amount', 'id', 'B_'],
+    )
+    requirePositiveSafeInteger(amount, 'share denomination')
+    if (
+      !isCanonicalNut02V2KeysetId(id) ||
+      (keyset && keyset !== id) ||
+      typeof B_ !== 'string' ||
+      !/^0[23][0-9a-f]{64}$/.test(B_) ||
+      points.has(B_)
+    )
+      throw new Error('Invalid funder share output')
+    keyset = id
+    points.add(B_)
+    total += amount
+    if (paid) {
+      if (typeof C_ !== 'string' || !/^0[23][0-9a-f]{64}$/.test(C_))
+        throw new Error('Invalid blind signature')
+      const { e, s } = exactEngineRecord(dleq, ['e', 's'])
+      requireSha256(e, 'DLEQ challenge')
+      requireSha256(s, 'DLEQ response')
+    }
+  }
+  requirePositiveSafeInteger(total, 'share output total')
+  return total
 }
 
 function exactEngineRecord(

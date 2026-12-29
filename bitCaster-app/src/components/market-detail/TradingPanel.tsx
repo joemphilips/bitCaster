@@ -1,5 +1,7 @@
 import type { MarketTradeRecoveryDisplay } from "@/hooks/useMarketTradeRecovery";
 import React, { useState, useRef, useEffect, useId } from "react";
+import { useOtherMintSelected } from "@/hooks/useOtherMintSelected";
+import { MintSwitchNotice } from "@/components/shared/MintSwitchNotice";
 import { useSettingsStore } from "@/stores/settings";
 import { Globe, GlobeOff, X, ChevronUp, ChevronDown, Loader2 } from "lucide-react";
 import type {
@@ -983,6 +985,7 @@ export function TradingPanel({
   disabled = false,
 }: TradingPanelProps) {
   const { t } = useTranslation();
+  const otherMintSelected = useOtherMintSelected();
   const [localTradeComment, setLocalTradeComment] = useState("");
   const tradeComment = controlledTradeComment ?? localTradeComment;
   const commentFieldId = useId();
@@ -1167,6 +1170,20 @@ export function TradingPanel({
         >
           {t("market.numericTradingUnavailable")}
         </p>
+      </div>
+    );
+  }
+
+  if (otherMintSelected && !tradingDisabled) {
+    return (
+      <div
+        data-trading-panel
+        className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5"
+      >
+        <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
+          {t("trade.title")}
+        </h3>
+        <MintSwitchNotice />
       </div>
     );
   }

@@ -50,7 +50,11 @@ export function ClaimCelebrationRow({ celebration }: { celebration: ClaimCelebra
           </p>
           <p role="status" className="mt-1 text-sm font-medium text-blue-900 dark:text-blue-100">
             <Trans
-              i18nKey="portfolio.claimCongratulations"
+              i18nKey={
+                celebration.isOwnFunding
+                  ? "portfolio.takeBackReturned"
+                  : "portfolio.claimCongratulations"
+              }
               components={{
                 amount: (
                   <InlineAmount

@@ -101,31 +101,47 @@
   }
 }
 
-/* One thin app scroll bar in the product neutral tokens. Use it instead of the
-   default scroll bar of the browser in a scrolling panel. A browser without
-   scrollbar-color (older Safari) uses the ::-webkit-scrollbar rules. */
-@layer utilities {
-  .app-scrollbar {
+/* One thin app scroll bar in the product neutral tokens, for the page and for
+   each scrolling panel. No element shows the default scroll bar of the browser. */
+@layer base {
+  :root {
     --app-scrollbar-thumb: var(--color-neutral-300);
+    --app-scrollbar-thumb-hover: var(--color-neutral-400);
   }
-  .dark .app-scrollbar {
+  .dark {
     --app-scrollbar-thumb: var(--color-neutral-600);
+    --app-scrollbar-thumb-hover: var(--color-neutral-500);
   }
-  @supports (scrollbar-color: auto) {
-    .app-scrollbar {
-      scrollbar-width: thin;
-      scrollbar-color: var(--app-scrollbar-thumb) transparent;
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--app-scrollbar-thumb) transparent;
+  }
+  /* With a mouse, Chromium and Safari draw a round bar without arrow buttons.
+     The standard properties above would turn these rules off. */
+  @media (pointer: fine) {
+    @supports selector(::-webkit-scrollbar) {
+      * {
+        scrollbar-width: auto;
+        scrollbar-color: auto;
+      }
+      ::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+      ::-webkit-scrollbar-track,
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        border-radius: 9999px;
+        background-color: var(--app-scrollbar-thumb);
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background-color: var(--app-scrollbar-thumb-hover);
+      }
+      .scrollbar-hide::-webkit-scrollbar {
+        display: none;
+      }
     }
-  }
-  .app-scrollbar::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  .app-scrollbar::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  .app-scrollbar::-webkit-scrollbar-thumb {
-    border-radius: 9999px;
-    background-color: var(--app-scrollbar-thumb);
   }
 }

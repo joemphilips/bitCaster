@@ -263,7 +263,6 @@ describe("useCreatorDashboardState", () => {
     expect(a.id).toBe(CONDITION_A);
     expect(a.volume).toBe(50_000);
     expect(a.status).toBe("active");
-    expect(a.creatorFeePercent).toBe(0.02);
     expect(b.id).toBe(CONDITION_B);
     expect(b.volume).toBe(0);
 
@@ -734,8 +733,6 @@ it("shows restored authority with absent economic facts without fabricating paid
     engineDataStatus: "unavailable",
     volume: null,
     createdDate: null,
-    creatorFeesEarned: null,
-    creatorFeePercent: null,
   });
   expect(useCreatorMarketsStore.getState().markets).toHaveLength(0);
   expect(result.current.stats.activeMarketsCount).toBe(0);
@@ -793,8 +790,6 @@ it.each(["current", "stale", "unavailable"] as const)(
       status: "unknown",
       engineDataStatus: "unavailable",
       volume: null,
-      creatorFeesEarned: null,
-      creatorFeePercent: null,
       createdDate: null,
     });
     expect(useCreatorMarketsStore.getState().markets).toHaveLength(1);

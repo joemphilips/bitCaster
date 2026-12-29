@@ -6,7 +6,6 @@ import type {
   CreatorEngineDataStatus,
 } from "@/types/portfolio";
 import { formatMarketSubunits, normalizeMarketBaseAsset } from "@bitcaster/client-sdk/marketUnits";
-import { InlineAmount } from "@/components/shared/InlineAmount";
 import { CheckCircle2, Eye } from "lucide-react";
 import {
   CreatorMarketActions,
@@ -50,7 +49,6 @@ const ENGINE_DATA_LABELS: Record<CreatorEngineDataStatus, string | null> = {
 interface CreatedMarketRowProps {
   market: CreatedMarket;
   onView?: (marketId: string) => void;
-  onClaimFees?: (marketId: string) => void;
   onPublishOracleAttestation?: (marketId: string) => void;
   isPublishingOracleAttestation?: boolean;
   onOraclePublication?: CreatorOraclePublication;
@@ -60,7 +58,6 @@ interface CreatedMarketRowProps {
 export function CreatedMarketRow({
   market,
   onView,
-  onClaimFees,
   onPublishOracleAttestation,
   isPublishingOracleAttestation = false,
   onOraclePublication,
@@ -71,10 +68,6 @@ export function CreatedMarketRow({
   const engineDataLabel = market.engineDataStatus
     ? ENGINE_DATA_LABELS[market.engineDataStatus]
     : null;
-  const canClaimFees =
-    market.status === "resolved" &&
-    market.creatorFeesEarned !== null &&
-    market.creatorFeesEarned > 0;
   const hasOwnerActions =
     !!onOraclePublication &&
     (market.oracleOwnerKind === "imported" || !!market.oracle?.destinations);
@@ -194,37 +187,6 @@ export function CreatedMarketRow({
             )}
           </div>
         </div>
-
-        {/* Fees & Action */}
-        {/* The percentage row is hidden while the engine accrues no fees
-            (creatorFeePercent === 0); showing "0% fee" was the P7 §`/creator`
-            regression. A non-zero value still renders so a future engine-side
-            fee model surfaces without further UI work. */}
-        <div className="shrink-0 text-right">
-          {market.creatorFeesEarned !== null && market.creatorFeesEarned > 0 && (
-            <div className="font-mono text-sm text-amber-600 dark:text-amber-400">
-              <InlineAmount amountSubunits={market.creatorFeesEarned} baseAsset={baseAsset} />
-            </div>
-          )}
-          {market.creatorFeePercent !== null && market.creatorFeePercent > 0 && (
-            <div className="text-xs text-slate-400 dark:text-slate-500">
-              {t("portfolio.creatorFeePercent", { percent: market.creatorFeePercent })}
-            </div>
-          )}
-        </div>
-
-        {canClaimFees && onClaimFees && (
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              onClaimFees(market.id);
-            }}
-            className="shrink-0 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-200 dark:bg-amber-900/30 dark:text-amber-400 dark:hover:bg-amber-800/40"
-          >
-            {t("portfolio.claimFees")}
-          </button>
-        )}
 
         {canPublishOracleAttestation && (
           <div className="flex shrink-0 items-center gap-2">

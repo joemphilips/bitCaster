@@ -56,6 +56,8 @@ type OutcomeAsset = Extract<StoredProofAsset, { kind: 'Outcome' }>
 type VerifiedImportKeyset = DurableCustodyProofImportKeyset &
   Pick<DurableCustodyMintKeysetAuthority, 'inputFeePpk' | 'finalExpiry'>
 
+export class TokenAlreadyHeldError extends Error {}
+
 /** Imports externally received CTF proofs into both wallet and custody authority. */
 export class DurableWalletProofImportCoordinator {
   readonly #storage
@@ -188,9 +190,9 @@ export class DurableWalletProofImportCoordinator {
         const imports = new WalletProofImportSqlite(database)
         for (const { source, pages } of plans) {
           const operationIds = pages.map(({ prepared }) => prepared.record.operation.operationId)
-          if (imports.load(source.scopeId, source.rootId) === null)
-            imports.save(source, operationIds)
-          else imports.assertPages(source, operationIds)
+          if (imports.load(source.scopeId, source.rootId) !== null)
+            throw new TokenAlreadyHeldError('The wallet already has this token.')
+          imports.save(source, operationIds)
         }
         new NativePaymentRequestReceiptSqlite(database).bindConditional(input.receipt, sources)
       },

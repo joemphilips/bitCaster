@@ -16,7 +16,7 @@ export function ResumeBanner({ lastModified, onDismiss, onStartOver }: ResumeBan
       <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-blue-500/10 border border-blue-500/30">
         <div className="flex items-center gap-2.5 min-w-0">
           <Clock className="w-4 h-4 text-blue-400 flex-shrink-0" strokeWidth={1.75} />
-          <p className="text-xs text-slate-300 truncate">
+          <p className="text-xs text-slate-700 dark:text-slate-300 truncate">
             {t("marketCreation.resumeBanner")}{" "}
             <span className="text-slate-500">· {formatTimeAgo(lastModified)}</span>
           </p>
@@ -24,7 +24,7 @@ export function ResumeBanner({ lastModified, onDismiss, onStartOver }: ResumeBan
         <div className="flex items-center gap-1 flex-shrink-0">
           <button
             onClick={onStartOver}
-            className="px-3 py-1 text-xs font-medium text-slate-400 hover:text-white transition-colors"
+            className="px-3 py-1 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
           >
             {t("common.startOver")}
           </button>

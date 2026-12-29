@@ -13,6 +13,8 @@ import type {
 } from "@/lib/browserOnchainDeposit";
 import type { BrowserOnchainDepositSettings } from "@/lib/mintPaymentLimits";
 import { useOnchainDeposit, type OnchainDepositClock } from "@/hooks/useOnchainDeposit";
+import { endDepositWait } from "@/lib/onchainDepositMarks";
+import { createOnchainDepositReads } from "@/lib/onchainDepositReads";
 import { DepositLightning } from "../DepositLightning";
 
 vi.mock("@/lib/walletOps", () => ({ userAddAndSelectMint: vi.fn() }));
@@ -47,6 +49,7 @@ let publish: ((value: OnchainQuoteProgress) => void) | undefined;
 beforeEach(() => {
   progress = { amountIssued: "0", amountPaid: "0", active: false };
   vi.spyOn(profile, "activeBrowserWalletScopeId").mockReturnValue(crypto.randomUUID());
+  localStorage.clear();
 });
 
 async function saveQuote(amountIssued: string, amountPaid = amountIssued, active = false) {
@@ -139,7 +142,7 @@ describe("on-chain deposit view", () => {
     expect(h.onMinted).toHaveBeenCalledWith(3_000);
   });
 
-  it("pauses when hidden, never overlaps reads and stops when closed", async () => {
+  it("pauses when hidden, never overlaps reads and slows down when closed", async () => {
     const h = harness();
     await h.showAddress();
     const visibility = vi.spyOn(document, "visibilityState", "get");
@@ -158,8 +161,10 @@ describe("on-chain deposit view", () => {
     expect(h.calls.mint).toHaveLength(1);
     await h.resolveMint(outcome("settled", "0"));
     cleanup();
-    await h.advance(3 * POLL_MS);
+    await h.advance(6 * POLL_MS - 1);
     expect(h.calls.mint).toHaveLength(1);
+    await h.advance(1);
+    expect(h.calls.mint).toHaveLength(2);
   });
 
   it("shows each payment and removes evicted payments without credit", async () => {
@@ -333,8 +338,13 @@ describe("on-chain deposit view", () => {
   it("opens another address after expiry", async () => {
     const h = harness();
     await h.showAddress({ ...ADDRESS, expiryUnixSeconds: START_MS / 1_000 });
+    await h.advance(POLL_MS);
     fireEvent.click(screen.getByRole("button", { name: "New address" }));
     await vi.waitFor(() => expect(h.calls.open).toEqual([MINT.url, MINT.url]));
+    await h.resolveOpen({ ...ADDRESS, quoteRecordId: "record-2" });
+    // The late answer belongs to the old address.
+    await h.resolveMint(outcome("unknown-at-mint", "0"));
+    expect(screen.getByTestId("onchain-address")).toBeVisible();
   });
 
   it("hides the address and stops reading when the mint does not know the quote", async () => {
@@ -342,6 +352,8 @@ describe("on-chain deposit view", () => {
     await h.showAddress();
 
     await h.advance(POLL_MS);
+    // The wallet read ends the wait of a quote that the mint does not know.
+    endDepositWait(ADDRESS.quoteRecordId);
     await h.resolveMint(outcome("unknown-at-mint", "0"));
 
     expect(screen.queryByTestId("onchain-address")).toBeNull();
@@ -437,12 +449,14 @@ function harness(input: { settings?: BrowserOnchainDepositSettings | null } = {}
     },
   };
   const onMinted = vi.fn();
+  const reads = createOnchainDepositReads({ mint: controller.mint, onCredit: vi.fn(), clock });
   let selectOnchain: () => void;
   function Harness() {
     const [amount, setAmount] = useState(0);
     const onchain = useOnchainDeposit({
       mintUrl: MINT.url,
       controller,
+      reads,
       clock,
       onMinted: (value) => {
         onMinted(value);

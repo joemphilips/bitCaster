@@ -1,4 +1,4 @@
-import { ToggleLeft, LayoutGrid, SlidersHorizontal } from "lucide-react";
+import { ToggleLeft, LayoutGrid, Layers } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { OutcomeType } from "@/types/market-creation";
 
@@ -9,7 +9,8 @@ interface GetStartedProps {
 }
 
 interface OutcomeOption {
-  type: OutcomeType;
+  /** An option without a type is shown but cannot be selected yet. */
+  type?: OutcomeType;
   icon: typeof ToggleLeft;
   labelKey: string;
   descriptionKey: string;
@@ -29,10 +30,9 @@ const options: OutcomeOption[] = [
     descriptionKey: "marketCreation.categoricalDesc",
   },
   {
-    type: "numeric",
-    icon: SlidersHorizontal,
-    labelKey: "marketCreation.numeric",
-    descriptionKey: "marketCreation.numericDesc",
+    icon: Layers,
+    labelKey: "marketCreation.combinatorial",
+    descriptionKey: "marketCreation.combinatorialDesc",
   },
 ];
 
@@ -40,23 +40,23 @@ export function GetStarted({ outcomeType, onOutcomeTypeSelect, onNext }: GetStar
   const { t } = useTranslation();
   return (
     <div className="w-full max-w-xl">
-      <h2 className="text-xl sm:text-2xl font-bold text-white mb-8">
+      <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white mb-8">
         {t("marketCreation.getStarted")}
       </h2>
 
       <div className="space-y-4 mb-8">
         {options.map(({ type, icon: Icon, labelKey, descriptionKey }) => (
           <button
-            key={type}
+            key={labelKey}
             onClick={() => {
-              if (type !== "numeric") onOutcomeTypeSelect?.(type);
+              if (type) onOutcomeTypeSelect?.(type);
             }}
-            disabled={type === "numeric"}
+            disabled={!type}
             className={`w-full p-5 rounded-xl border-2 transition-all text-left ${
               outcomeType === type
                 ? "border-blue-500 bg-blue-500/10"
                 : "border-slate-700 bg-slate-900 hover:border-slate-600"
-            } ${type === "numeric" ? "opacity-50 cursor-not-allowed hover:border-slate-700" : ""}`}
+            } ${type ? "" : "opacity-50 cursor-not-allowed hover:border-slate-700"}`}
           >
             <div className="flex items-start gap-4">
               <div

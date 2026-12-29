@@ -26,6 +26,7 @@ import type { components } from '../src/generated/api.ts'
 import { decodeOrderQuotePaymentBounds } from '../src/tradeTicket.ts'
 import { decodeDurableCustodyWalletId } from '../src/durableCustody.ts'
 import {
+  MarketFundingRejectedError,
   deriveDurableRecipientTupleFingerprint,
   type DurableRecipientDeliverySubmission,
 } from '../src/durableRecipientDelivery.ts'
@@ -826,10 +827,16 @@ test('BitcasterEngineClient durable delivery rejects redirects and redacts token
     baseUrl: 'https://engine.example',
     fetchImpl: async (_input, init) => {
       redirectMode = init?.redirect
-      throw new TypeError('redirected request')
+      return Response.redirect('https://other.example', 307)
     },
   })
 
+  await assert.rejects(
+    redirected.getDurableRecipientDeliveryStatus(submission.deliveryId),
+    /HTTP 307/,
+  )
+  assert.equal(redirectMode, 'error')
+  redirectMode = undefined
   await assert.rejects(
     () => redirected.submitDurableRecipientDelivery(submission),
     /durable recipient delivery request failed/,
@@ -848,6 +855,51 @@ test('BitcasterEngineClient durable delivery rejects redirects and redacts token
       return true
     },
   )
+})
+
+test('only an authenticated exact market funding 409 rejects a delivery on GET or POST', async () => {
+  const deliveryId = '44444444-4444-4444-8444-444444444444'
+  const submission = {
+    ...durableRecipientSubmission(deliveryId),
+    purpose: 'market-funding' as const,
+  }
+  const code = 'market-funding-rejected'
+  for (const [status, body, authorized, rejected] of [
+    [409, { code }, true, true],
+    [409, { code, deliveryId }, true, true],
+    [409, { code, deliveryId: '11111111-1111-4111-8111-111111111111' }, true, false],
+    [409, { code, instance: '/api/v1/cashu-deliveries/another' }, true, false],
+    [409, { code, status: 503 }, true, false],
+    [409, { code }, false, false],
+    [409, { code: 'cashu-delivery-conflict' }, true, false],
+    [409, { code: 'unknown' }, true, false],
+    [409, {}, true, false],
+    [404, { code }, true, false],
+    [503, { code }, true, false],
+  ] as const) {
+    const client = new BitcasterEngineClient({
+      baseUrl: 'https://engine.example',
+      ...(authorized ? { authorization: () => 'Nostr auth' } : {}),
+      fetchImpl: async () => Response.json(body, { status }),
+    })
+    for (const post of [false, true]) {
+      const result = post
+        ? client.submitDurableRecipientDelivery(submission)
+        : client.getDurableRecipientDeliveryStatus(deliveryId)
+      if (!post && status === 404) assert.equal(await result, null)
+      else
+        await assert.rejects(result, (error) => {
+          assert.equal(error instanceof MarketFundingRejectedError, rejected)
+          if (error instanceof MarketFundingRejectedError)
+            assert.equal(error.deliveryId, deliveryId)
+          return true
+        })
+    }
+    await assert.rejects(
+      client.submitDurableRecipientDelivery(durableRecipientSubmission(deliveryId)),
+      (error) => !(error instanceof MarketFundingRejectedError),
+    )
+  }
 })
 
 test('BitcasterEngineClient discards coded delivery problems without retrying', async () => {
@@ -2213,4 +2265,103 @@ test('PortfolioReadBudget charges sends, cancels waits and caps Retry-After', as
   assert.equal(send.mock.callCount(), 3)
   t.mock.timers.tick(1)
   assert.equal(await read, 75_000)
+})
+
+test('funder share reads and payment sign the exact private URLs and body bytes', async () => {
+  const baseUrl = 'https://engine.example'
+  const conditionId = 'a'.repeat(64)
+  const path = `${baseUrl}/api/v1/markets/${conditionId}/funder-share`
+  const market = {
+    conditionId,
+    rateBps: 500,
+    state: 'final',
+    shareBasisMsat: 100,
+    sharesTotalMsat: 5,
+  }
+  const page = { shares: [{ conditionId, state: 'payable', amountMsat: 5 }], nextCursor: null }
+  const output = { amount: 5, id: '01' + conditionId, B_: '02' + conditionId }
+  const request = { outputs: [output] }
+  const dleq = { e: conditionId, s: conditionId }
+  const paid = { conditionId, amountMsat: 5, outputs: [{ ...output, C_: output.B_, dleq }] }
+  const signed: EngineAuthorizationRequest[] = []
+  const replies = [Response.json(page), Response.json(paid), new Response(null, { status: 202 })]
+  const client = new BitcasterEngineClient({
+    baseUrl,
+    authorization: (auth) => {
+      signed.push(auth)
+      return 'Nostr signed'
+    },
+    fetchImpl: async (url, init) => {
+      const headers = new Headers(init?.headers)
+      if (url === path) {
+        assert.equal(headers.has('authorization'), false)
+        return Response.json(market)
+      }
+      assert.equal(headers.get('authorization'), 'Nostr signed')
+      assert.deepEqual(signed.at(-1), { url, method: init?.method ?? 'GET', bodyText: init?.body })
+      if (init?.method === 'POST') {
+        assert.equal(url, path + '/payment')
+        assert.equal(headers.get('content-type'), 'application/json')
+        assert.equal(init.body, JSON.stringify(request))
+      } else assert.equal(url, baseUrl + '/api/v1/funder-shares/me?cursor=a%2B%2F%3D&pageSize=10')
+      return replies.shift()!
+    },
+  })
+  assert.deepEqual(await client.getMarketFunderShare(conditionId), market)
+  assert.deepEqual(await client.getOwnFunderShares({ cursor: 'a+/=', pageSize: 10 }), page)
+  assert.deepEqual(await client.requestFunderSharePayment(conditionId, request), {
+    state: 'paid',
+    response: paid,
+  })
+  assert.deepEqual(await client.requestFunderSharePayment(conditionId, request), {
+    state: 'pending',
+  })
+  assert.equal(signed.length, 3)
+  await assert.rejects(client.getOwnFunderShares({ pageSize: 201 }))
+  await assert.rejects(
+    client.requestFunderSharePayment(conditionId, { outputs: [{ ...output, secret: 'private' }] }),
+  )
+  assert.equal(signed.length, 3)
+})
+
+test('funder share payment exposes each application code', async () => {
+  const conditionId = 'a'.repeat(64)
+  const outputs = [{ amount: 5, id: '01' + conditionId, B_: '02' + conditionId }]
+  for (const [status, codes] of [
+    [400, ['invalid-outputs']],
+    [409, ['not-final', 'nothing-payable', 'new-outputs-required']],
+    [503, ['payments-stopped', 'funds-unavailable', 'unavailable']],
+  ] as const) {
+    for (const suffix of codes) {
+      const code = 'funder-share-' + suffix
+      const client = new BitcasterEngineClient({
+        baseUrl: 'https://engine.example',
+        authorization: () => 'Nostr test',
+        fetchImpl: async () => Response.json({ code }, { status }),
+      })
+      await assert.rejects(
+        client.requestFunderSharePayment(conditionId, { outputs }),
+        (error) =>
+          error instanceof EngineClientError && error.status === status && error.code === code,
+      )
+    }
+  }
+})
+
+test('funder share reads reject missing, unknown and incorrectly cased states', async () => {
+  const conditionId = 'a'.repeat(64)
+  for (const state of [undefined, 'unknown', 'Accruing']) {
+    const client = new BitcasterEngineClient({
+      baseUrl: 'https://engine.example',
+      authorization: () => 'Nostr test',
+      fetchImpl: async (url) =>
+        Response.json(
+          String(url).endsWith('/me')
+            ? { shares: [{ conditionId, state, amountMsat: 1 }], nextCursor: null }
+            : { conditionId, rateBps: null, state, shareBasisMsat: 0, sharesTotalMsat: 0 },
+        ),
+    })
+    await assert.rejects(client.getMarketFunderShare(conditionId))
+    await assert.rejects(client.getOwnFunderShares())
+  }
 })

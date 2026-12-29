@@ -1,4 +1,3 @@
-import type { ProofState } from "@cashu/cashu-ts";
 import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   registrationFeeForPolicy,
@@ -363,11 +362,12 @@ async function classifyRegistrationFeeSpend(input: {
     input.transfer.token.proofs.map(({ id, secret }) => ({ id, secret })),
   );
   input.context.requireCapturedProfile();
-  return classifyBrowserDurableOutgoingBearerTransfer({
+  const { transfer } = await classifyBrowserDurableOutgoingBearerTransfer({
     transfer: input.transfer,
-    states: normalizeProofStates(states),
+    states,
     context: input.context,
   });
+  return transfer;
 }
 
 function mapRegistrationFeeMintError(error: unknown): unknown {
@@ -441,13 +441,6 @@ function insufficientRegistrationFeeError(requiredAmount: number, unit: CashuPro
   return new Error(
     `Not enough regular ${unit} proofs are available for the ${requiredAmount} ${unit} condition registration fee.`,
   );
-}
-
-function normalizeProofStates(states: readonly ProofState[]) {
-  return states.map(({ Y, state }) => ({
-    Y,
-    state: String(state) as "UNSPENT" | "PENDING" | "SPENT",
-  }));
 }
 
 function requireCashuProofUnit(value: string | null | undefined): CashuProofUnit {

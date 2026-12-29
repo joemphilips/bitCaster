@@ -31,6 +31,7 @@ const READ_DAEMON_METHODS = new Set([
   'markets.query',
   'markets.show',
   'market.funding.quote',
+  'funder-shares.list',
   'market.funding.head',
   'market.creation-status',
   'market.creation-quote',
@@ -309,6 +310,10 @@ const SUPPORTED: Record<string, { args: Args; method: string }> = {
     args: () => ['market', 'fund', 'resume', CONDITION, TRANSFER],
     method: 'market.fund',
   },
+  'market funder-share cash-out': {
+    args: () => ['market', 'funder-share', 'cash-out', CONDITION],
+    method: 'funder-shares.cash-out',
+  },
   'market create': {
     args: () => [
       'market',
@@ -560,6 +565,7 @@ const READ_ONLY: Record<string, Args> = {
   'market history': () => ['market', 'history', CONDITION],
   'market attestation': () => ['market', 'attestation', CONDITION],
   'market creator': () => ['market', 'creator', '02'.repeat(32)],
+  'market funder-share list': () => ['market', 'funder-share', 'list'],
   'market funding': () => ['market', 'funding', CONDITION],
   'market funding-head': () => ['market', 'funding-head', CONDITION],
   'market funding-quote': () => ['market', 'funding-quote', CONDITION, '--amount-msat', '8000'],
@@ -685,6 +691,7 @@ test('every funds command refuses excess positional arguments', async () => {
   const funds = [
     'market fund begin',
     'market fund resume',
+    'market funder-share cash-out',
     'market create',
     'market creation-resume',
     'wallet request pay',

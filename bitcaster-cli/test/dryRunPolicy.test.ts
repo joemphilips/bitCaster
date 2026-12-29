@@ -31,6 +31,7 @@ const READ_ONLY_COMMANDS = [
   'market creation-quote',
   'market creation-status',
   'market creator',
+  'market funder-share list',
   'market funding',
   'market funding-head',
   'market funding-quote',

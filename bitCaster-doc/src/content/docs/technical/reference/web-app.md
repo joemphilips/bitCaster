@@ -41,6 +41,12 @@ A closed winning position shows its payout value, not profit. Portfolio does
 not report a profit amount or percentage because it does not have the purchase
 cost for that position.
 
+A position with the badge **Liquidity** is your
+[share of the bot's fees](/technical/reference/market-funding/#share-of-the-bots-fees)
+in a market that you funded. A row with the badge **Refused funding** is a
+[payment that was not used](/technical/reference/market-funding/#add-funding).
+The portfolio total includes neither of them.
+
 A position without a usable price stays visible. Its value and the complete
 portfolio total are unavailable, not zero. The app reports missing prices
 separately from data that is still updating. Missing historical prices can
@@ -146,6 +152,7 @@ offers installation. The standalone app hides install guidance.
 
 Delivery can be late or fail. The bell checks for recent notices even without Web Push.
 It can still show saved `market_closed` notices. The app no longer adds them.
+The bell also shows each [detected on-chain payment](/technical/reference/payments/#deposit) and each credit. Web Push sends neither.
 
 The Web Push JSON payload must specify `kind` (`resolved` or `created`) and a `conditionId` of 64 lowercase hexadecimal digits.
 `noticeId` must equal `{conditionId}-{kind}`. Otherwise the app shows a generic notice.
@@ -198,29 +205,64 @@ It then lists markets this user created and the latest notes. A NIP-05
 address appears only when its domain confirms that the address belongs to
 this key.
 
+The page also shows the X, GitHub, Mastodon and Bluesky accounts that the user
+linked to this key (NIP-39). When the page opens, the browser looks for the
+user's Nostr ID in the post or gist behind each link, for at most 10 links. An
+account appears only when the ID is there. After a check passes, the app does not
+repeat it until you close the tab. An account that appears shows that one person
+controls both accounts. It does not show that the person is honest.
+
 In the user menu, **My page** opens your profile. You can edit your Nostr profile there.
+To link an X or GitHub account, select **Link an account**, publish the text on that
+platform and paste the link. The app looks for the text before it asks for a signature.
+The link is public. If you unlink an account, the post stays on the platform.
+**My page** lists every account that you linked. The accounts with a check icon are
+the ones that other users see. A relay that does not answer does not stop a change if
+another relay returns your list: the new list then replaces the list on both relays.
 Nostr Settings links to the same page. **Manage markets** opens the creator dashboard.
 If an older version saved only your Nostr key, the menu can show **No wallet yet**.
 
-On another user's page, **Contact on Nostr** is a NIP-21 `nostr:` link to their Nostr ID. A
-Nostr app on your device opens the profile. If no app opens it, copy the
-Nostr ID with the copy control beside the ID.
+On another user's page, **Contact on Nostr** opens a menu:
+
+- **View on the web** opens the profile on `njump.me` in a new tab. It needs no
+  Nostr app and no account. `njump.me` gets the Nostr ID and your IP address
+  only when you select this row.
+- **Open in a Nostr app** is a NIP-21 `nostr:` link. If your device has no
+  Nostr app, the browser can show an empty window.
+- **Copy Nostr ID** copies the ID. The copy control beside the ID does the same.
 
 An optional profile indexer, the Primal cache service, adds the follower
 count and the date when the indexer first saw activity for this key. The page
 names Primal as the source of these values. This date does not prove the age
 of the key. If the indexer does not answer, the page does not show these
-values. To stop the indexer request, turn off **Profile indexer** in Nostr
-Settings.
+values.
+
+Many users publish their notes only on relays that you did not select. If the
+selected relays have no note of this key, the page asks the indexer for the
+latest notes. The browser checks the signature of each note. To stop all
+requests to the indexer, turn off **Profile indexer** in Nostr Settings.
 
 The selected relays also receive the key of each profile that you open.
 The bitCaster engine also receives the key to list the markets created by it.
 Primal runs one of the default relays. On this page, the setting stops only
-the indexer request. The browser contacts the hosts for the banner
-and the NIP-05 check directly. The relays, the indexer and
+the indexer requests. The browser contacts the hosts for the banner,
+the NIP-05 check and the check of linked accounts directly. The hosts for linked
+accounts are `publish.x.com`, `api.github.com`, `public.api.bsky.app` and the
+Mastodon server of the account. The relays, the indexer and
 these hosts see your IP address and the profile that you open. A long
 history and real followers help you judge the identity. They do not prove
 that a result is true.
+
+When you open the market creation page with a Nostr key in the browser, the app
+reads your own profile, follow list and latest notes from the selected relays.
+If the relays return no note, the app also asks the profile indexer. The review
+step shows a warning if the indexer has no note either. If no relay answers, or
+if the indexer does not answer, there is no warning. If **Profile indexer** is
+off, the app does not ask the indexer, and the warning needs an answer from
+every selected relay. Before the app shows the warning, the browser also checks
+the accounts that you linked. If one passes, or if its host does not answer,
+there is no warning. You can link an X or GitHub account from the warning. The
+warning does not stop the creation.
 
 ## Nostr profile pictures and relays
 

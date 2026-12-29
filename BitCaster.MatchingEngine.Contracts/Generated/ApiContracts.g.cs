@@ -3368,6 +3368,323 @@ namespace BitCaster.MatchingEngine.Contracts
 
     }
 
+    /// <summary>
+    /// `none`: the market has no share rate or no funding. `accruing`: the shares can still grow. `final`: the market ended and the shares do not change again.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum MarketFunderShareState
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"none")]
+        None = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"accruing")]
+        Accruing = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"final")]
+        Final = 2,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class MarketFunderShareResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public MarketFunderShareResponse(string @conditionId, int? @rateBps, long @shareBasisMsat, long @sharesTotalMsat, MarketFunderShareState @state)
+        {
+            this.ConditionId = @conditionId;
+            this.RateBps = @rateBps;
+            this.State = @state;
+            this.ShareBasisMsat = @shareBasisMsat;
+            this.SharesTotalMsat = @sharesTotalMsat;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        /// <summary>
+        /// The part of the bot margin that belongs to the funders, in basis points. It is fixed when the market is registered. Null when the market has no recorded rate.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("rateBps")]
+        public int? RateBps { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("state")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<MarketFunderShareState>))]
+        public MarketFunderShareState State { get; }
+
+        /// <summary>
+        /// The nominal bot margin of the confirmed bot trades of the market, in msat.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("shareBasisMsat")]
+        public long ShareBasisMsat { get; }
+
+        /// <summary>
+        /// The sum of the funder shares, each rounded down to a whole msat. It is at most `floor(shareBasisMsat * rateBps / 10000)`.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("sharesTotalMsat")]
+        public long SharesTotalMsat { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// `accruing`: the share can still grow, or the engine cannot read the final amount now. `payable`: the market ended and the account can cash out the amount. The state is also `payable` when the engine cannot read whether it paid: a payment request then returns the paid outputs. `paid`: the engine paid the amount. `none`: the market ended and the amount is zero.
+    /// <br/>
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum OwnFunderShareState
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"none")]
+        None = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"accruing")]
+        Accruing = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"payable")]
+        Payable = 2,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"paid")]
+        Paid = 3,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class OwnFunderShare
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public OwnFunderShare(long @amountMsat, string @conditionId, OwnFunderShareState @state)
+        {
+            this.ConditionId = @conditionId;
+            this.State = @state;
+            this.AmountMsat = @amountMsat;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("state")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<OwnFunderShareState>))]
+        public OwnFunderShareState State { get; }
+
+        /// <summary>
+        /// For `accruing`, the share so far. For `payable` and `paid`, the exact amount of the payment. It is less than the share only when the rest of the market, after a small reserve for mint fees, cannot cover all shares. All shares of the market then decrease by the same ratio, and each amount is rounded down.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("amountMsat")]
+        public long AmountMsat { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class OwnFunderSharesResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public OwnFunderSharesResponse(string? @nextCursor, System.Collections.Generic.List<OwnFunderShare> @shares)
+        {
+            this.Shares = @shares;
+            this.NextCursor = @nextCursor;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("shares")]
+        public System.Collections.Generic.List<OwnFunderShare> Shares { get; }
+
+        /// <summary>
+        /// Null on the last page.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("nextCursor")]
+        public string? NextCursor { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class FunderShareBlindedOutput
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public FunderShareBlindedOutput(long @amount, string @b_, string @id)
+        {
+            this.Amount = @amount;
+            this.Id = @id;
+            this.B_ = @b_;
+        }
+
+        /// <summary>
+        /// A denomination of the keyset, in msat.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("amount")]
+        public long Amount { get; }
+
+        /// <summary>
+        /// The active regular msat keyset of the canonical mint.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("id")]
+        public string Id { get; }
+
+        /// <summary>
+        /// The blinded message, as a compressed point.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("B_")]
+        public string B_ { get; }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class FunderSharePaymentRequest
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public FunderSharePaymentRequest(System.Collections.Generic.List<FunderShareBlindedOutput> @outputs)
+        {
+            this.Outputs = @outputs;
+        }
+
+        /// <summary>
+        /// Blinded outputs of one keyset, each with a different `B_`. Their sum is exactly the payable amount.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("outputs")]
+        public System.Collections.Generic.List<FunderShareBlindedOutput> Outputs { get; }
+
+    }
+
+    /// <summary>
+    /// The NUT-12 proof of the blind signature.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class FunderShareSignatureProof
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public FunderShareSignatureProof(string @e, string @s)
+        {
+            this.E = @e;
+            this.S = @s;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("e")]
+        public string E { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("s")]
+        public string S { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class FunderSharePaidOutput
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public FunderSharePaidOutput(long @amount, string @b_, string @c_, FunderShareSignatureProof @dleq, string @id)
+        {
+            this.Amount = @amount;
+            this.Id = @id;
+            this.B_ = @b_;
+            this.C_ = @c_;
+            this.Dleq = @dleq;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("amount")]
+        public long Amount { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("id")]
+        public string Id { get; }
+
+        /// <summary>
+        /// The blinded message that this signature belongs to.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("B_")]
+        public string B_ { get; }
+
+        /// <summary>
+        /// The blind signature, as a compressed point.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("C_")]
+        public string C_ { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("dleq")]
+        public FunderShareSignatureProof Dleq { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class FunderSharePaymentResponse
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        public FunderSharePaymentResponse(long @amountMsat, string @conditionId, System.Collections.Generic.List<FunderSharePaidOutput> @outputs)
+        {
+            this.ConditionId = @conditionId;
+            this.AmountMsat = @amountMsat;
+            this.Outputs = @outputs;
+        }
+
+        [System.Text.Json.Serialization.JsonPropertyName("conditionId")]
+        public string ConditionId { get; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("amountMsat")]
+        public long AmountMsat { get; }
+
+        /// <summary>
+        /// The paid outputs in the order of the request that paid them. They can belong to an earlier request of the account.
+        /// <br/>
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("outputs")]
+        public System.Collections.Generic.List<FunderSharePaidOutput> Outputs { get; }
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.8.0.0 (NJsonSchema v11.6.2.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class MarketRegistrationResponse
     {
@@ -4753,7 +5070,7 @@ namespace BitCaster.MatchingEngine.Contracts
         public long AmmBotBudgetSubunits { get; }
 
         /// <summary>
-        /// Configured bot funding cap in msat as a decimal integer. For a new payment, compare the requested gross amount before receive fees. The server checks the net amount with existing commitments. This value does not reserve or report remaining capacity.
+        /// Bot funding cap of the market in msat as a decimal integer. Null or absent: the market has no funding cap. If a value is present, compare the requested gross amount of a new payment before receive fees with it.
         /// <br/>
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("botFundingCapMsat")]

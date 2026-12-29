@@ -3,7 +3,7 @@ import { installCreatorDocumentLocks } from "@/test/creatorDocumentLocks";
 import "fake-indexeddb/auto";
 import {
   BrowserMarketCreationStore,
-  discardUnpaidBrowserMarketCreation,
+  discardBrowserMarketCreation,
 } from "@/stores/market-creation-db";
 import { currentBrowserMarketCreationBinding } from "@/lib/browserMarketCreation";
 import * as oracleBackupCapacity from "@bitcaster/client-sdk/oracleBackupCapacity";
@@ -13,7 +13,7 @@ import { ReviewAndCreate } from "@/components/market-creation/ReviewAndCreate";
 import Dexie from "dexie";
 import { Blob as NativeBlob, File as NativeFile } from "node:buffer";
 import { webcrypto } from "node:crypto";
-import { FormData as NativeFormData } from "undici";
+import { FormData as NativeFormData, Request as NativeRequest } from "undici";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import {
   deriveDlcConditionId,
@@ -65,6 +65,7 @@ const {
     oracleSecret: "11".repeat(32),
     onFeePrepared: undefined as (() => Promise<void>) | undefined,
     scopeId: "",
+    marketMint: "https://mint.example.test",
     feeOperations: [] as string[],
     engineThumbnails: [] as Array<{ name: string; bytes: Uint8Array }>,
     draftStore: null as typeof useMarketDraftStore | null,
@@ -288,16 +289,22 @@ vi.mock("@/lib/walletOps", () => ({
 // which fails to load cleanly under Vitest's ESM resolver, and this test does
 // not exercise the wallet at all.
 vi.mock("@/stores/wallet", () => ({
-  useWalletStore: {
-    getState: () => mockWalletState,
-    persist: {
-      hasHydrated: () => walletHydration.hydrated,
-      onFinishHydration: (listener: () => void) => {
-        walletHydration.listeners.add(listener);
-        return () => walletHydration.listeners.delete(listener);
+  get DEFAULT_MINT_URL() {
+    return runtime.marketMint;
+  },
+  useWalletStore: Object.assign(
+    (selector: (state: typeof mockWalletState) => unknown) => selector(mockWalletState),
+    {
+      getState: () => mockWalletState,
+      persist: {
+        hasHydrated: () => walletHydration.hydrated,
+        onFinishHydration: (listener: () => void) => {
+          walletHydration.listeners.add(listener);
+          return () => walletHydration.listeners.delete(listener);
+        },
       },
     },
-  },
+  ),
 }));
 
 // Pull the creator-markets store into the test so the post-success
@@ -352,6 +359,7 @@ beforeEach(async () => {
   vi.stubGlobal("Blob", NativeBlob);
   vi.stubGlobal("File", NativeFile);
   vi.stubGlobal("FormData", NativeFormData);
+  vi.stubGlobal("Request", NativeRequest);
   vi.stubGlobal("crypto", webcrypto);
   URL.createObjectURL = vi.fn(() => "blob:retained-thumbnail");
   URL.revokeObjectURL = vi.fn();
@@ -395,6 +403,7 @@ beforeEach(async () => {
   mockGetOracleAnnouncementEventId.mockResolvedValue("c".repeat(64));
   mockRefreshMintInfoWithoutActivating.mockResolvedValue(undefined);
   mockWalletState.activeMintUrl = "https://mint.example.test";
+  runtime.marketMint = "https://mint.example.test";
   mockWalletState.mints = [
     {
       url: "https://mint.example.test",
@@ -1538,7 +1547,7 @@ describe("saved creation after a Nostr ID change", () => {
   async function discardInAnotherTab() {
     const persisted = JSON.parse(localStorage.getItem("bitcaster-market-draft")!);
     const { creationId } = persisted.state.draft.creation;
-    await discardUnpaidBrowserMarketCreation(runtime.database, walletScopeId, creationId);
+    await discardBrowserMarketCreation(runtime.database, walletScopeId, creationId);
     delete persisted.state.draft.creation;
     localStorage.setItem("bitcaster-market-draft", JSON.stringify(persisted));
   }
@@ -1632,9 +1641,149 @@ describe("saved creation after a Nostr ID change", () => {
     expect(useMarketDraftStore.getState().draft.creation?.creationId).toBe(saved.creationId);
     // The store checks the payment again in the deleting transaction.
     await expect(
-      discardUnpaidBrowserMarketCreation(runtime.database, walletScopeId, saved.creationId),
+      discardBrowserMarketCreation(runtime.database, walletScopeId, saved.creationId),
     ).rejects.toThrow("A saved creation with a fee payment cannot be discarded.");
     expect(await runtime.database.marketCreations.count()).toBe(1);
+  });
+
+  it("pays nothing while the wallet uses another mint than the markets", async () => {
+    runtime.marketMint = "https://market-mint.example";
+    mockWalletState.mints[0].info.nuts.CTF.registration_fees[0].registration_fee_base = 7;
+    const result = await setupDraftForSubmission();
+    await act(async () => {
+      await result.current.onCreateMarket();
+    });
+    expect(result.current.submitError).toBe(
+      i18n.t("wallet.otherMintSelected", { mint: "market-mint.example" }),
+    );
+    expect(result.current.registrationFeePrompt).toBeNull();
+    expect(useMarketDraftStore.getState().draft.creation).toBeUndefined();
+    expect(mockPrepareEnumAnnouncement).not.toHaveBeenCalled();
+    expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
+    expect(await runtime.database.marketCreations.count()).toBe(0);
+  });
+
+  /** The mint confirms and the engine does not, which is the state of a market of another mint. */
+  async function stopAfterMint(error = new CreateMarketError("unavailable", 503, true)) {
+    const result = await beginPaidCreation();
+    mockCreateMarket.mockRejectedValueOnce(error);
+    await act(async () => {
+      await result.current.onConfirmRegistrationFee();
+    });
+    expect(result.current.retainedCreation?.mintConfirmed).toBe(true);
+    return { result, saved: useMarketDraftStore.getState().draft.creation! };
+  }
+
+  it.each(["https://mint.example.test", "https://market-mint.example"])(
+    "discards a paid creation of another mint and keeps the entries (selected mint %s)",
+    async (selected) => {
+      const { saved } = await stopAfterMint();
+      runtime.marketMint = "https://market-mint.example";
+      mockWalletState.activeMintUrl = selected;
+
+      const reloaded = await coldReloadCreation();
+      expect(reloaded.current.retainedCreation).toMatchObject({
+        owner: { kind: "other-mint", mintUrl: "https://mint.example.test" },
+        discardable: true,
+      });
+      await act(async () => {
+        await reloaded.current.onDiscardCreation();
+      });
+      expect(reloaded.current.retainedCreation).toBeNull();
+      const { draft } = useMarketDraftStore.getState();
+      expect(draft.creation).toBeUndefined();
+      expect(draft.stepBasicInfo?.title).toBe("Test Market");
+      expect(await runtime.database.marketCreations.get([walletScopeId, saved.creationId])).toBe(
+        undefined,
+      );
+    },
+  );
+
+  it("never offers the resume of a creation of another mint, also not for a moment", async () => {
+    await stopAfterMint();
+    runtime.marketMint = "https://market-mint.example";
+    cleanup();
+    // The page reads the record first, and then the payment that decides about the owner.
+    const creations = runtime.database.marketCreations;
+    const read = creations.get.bind(creations);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const get = vi.spyOn(creations, "get").mockImplementation(async (key: unknown) => {
+      if (get.mock.calls.length > 1) await held;
+      return read(key);
+    });
+    const { result } = renderHook(() => useMarketCreationState(), { wrapper });
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(result.current.isLoadingCreation).toBe(true);
+    release();
+    await waitFor(() => expect(result.current.isLoadingCreation).toBe(false));
+    expect(result.current.retainedCreation?.owner.kind).toBe("other-mint");
+  });
+
+  it("keeps the resume of an open fee payment at another mint", async () => {
+    const saved = await stopBeforeFeePayment();
+    const record = await runtime.database.marketCreations.get([walletScopeId, saved.creationId]);
+    await runtime.database.outgoingCashuTransfers.put({
+      scopeId: walletScopeId,
+      transferId: record.registration.feeOperationRef,
+    } as never);
+    runtime.marketMint = "https://market-mint.example";
+
+    const reloaded = await coldReloadCreation();
+    expect(reloaded.current.retainedCreation).toMatchObject({
+      owner: { kind: "current" },
+      discardable: false,
+    });
+  });
+
+  it("discards a creation that the engine refused, but not one that it can still list", async () => {
+    const refusal = new CreateMarketError("refused", 422, false, "Wrong outcomes.");
+    const { result, saved } = await stopAfterMint(refusal);
+    await waitFor(() => expect(result.current.retainedCreation?.discardable).toBe(true));
+    const reloaded = await coldReloadCreation();
+    await waitFor(() => expect(reloaded.current.retainedCreation?.discardable).toBe(true));
+    expect(reloaded.current.submitError).toBe(
+      i18n.t("marketCreation.creationRefused", { reason: "Wrong outcomes." }),
+    );
+    // A later attempt that fails for a time only makes the creation wait again.
+    mockCreateMarket.mockRejectedValueOnce(new CreateMarketError("unavailable", 503, true));
+    await act(async () => {
+      await reloaded.current.onResumeCreation();
+    });
+    await waitFor(() => expect(reloaded.current.retainedCreation?.discardable).toBe(false));
+    await act(async () => {
+      await reloaded.current.onDiscardCreation();
+    });
+    expect(useMarketDraftStore.getState().draft.creation?.creationId).toBe(saved.creationId);
+    expect(await runtime.database.marketCreations.count()).toBe(1);
+  });
+
+  it("shows the error of each new attempt, also after the user closed the last one", async () => {
+    const { result } = await stopAfterMint();
+    act(() => result.current.onDismissCreationError());
+    expect(result.current.submitError).toBeNull();
+    mockCreateMarket.mockRejectedValueOnce(new CreateMarketError("unavailable", 503, true));
+    await act(async () => {
+      await result.current.onResumeCreation();
+    });
+    expect(result.current.submitError).toBe(i18n.t("marketCreation.creationIncompleteError"));
+  });
+
+  it("offers the resume again after the user selects the mint of the creation", async () => {
+    await stopAfterMint();
+    mockWalletState.activeMintUrl = "https://other-mint.example";
+    cleanup();
+    const { result, rerender } = renderHook(() => useMarketCreationState(), { wrapper });
+    await waitFor(() => expect(result.current.retainedCreation?.owner.kind).toBe("other"));
+    mockWalletState.activeMintUrl = "https://mint.example.test";
+    rerender();
+    // The owner for the old selection must not stay on the screen while the new one is read.
+    expect(result.current.isLoadingCreation || result.current.retainedCreation?.owner.kind).toBe(
+      true,
+    );
+    await waitFor(() => expect(result.current.isLoadingCreation).toBe(false));
+    expect(result.current.retainedCreation?.owner.kind).toBe("current");
   });
 
   it("keeps a mint-confirmed creation of the original ID and resumes it after the ID returns", async () => {
@@ -1741,7 +1890,7 @@ describe("useMarketCreationState – wizard navigation", () => {
     expect(result.current.draft.stepReviewAndCreate?.description).toBe("Keep this description");
   });
 
-  it("keeps categorical and numeric markets on the outcomes step", async () => {
+  it("keeps a categorical market on the outcomes step", async () => {
     const { result } = renderHook(() => useMarketCreationState(), { wrapper });
 
     await act(async () => {
@@ -1751,14 +1900,6 @@ describe("useMarketCreationState – wizard navigation", () => {
     });
     expect(result.current.draft.currentStep).toBe(3);
     expect(result.current.draft.stepOutcomes?.outcomeType).toBe("categorical");
-
-    await act(async () => {
-      result.current.onBack();
-      result.current.onOutcomeTypeSelect("numeric");
-      result.current.onNext();
-    });
-    expect(result.current.draft.currentStep).toBe(3);
-    expect(result.current.draft.stepOutcomes?.outcomeType).toBe("numeric");
   });
 });
 
@@ -1910,6 +2051,7 @@ describe("useMarketCreationState – onCreateMarket", () => {
 
   it("refreshes the active mint before rejecting missing CTF metadata", async () => {
     mockWalletState.activeMintUrl = "http://localhost:8086";
+    runtime.marketMint = "http://localhost:8086";
     mockWalletState.mints = [];
     mockRefreshMintInfoWithoutActivating.mockImplementation(async () => {
       mockWalletState.mints = [
@@ -2283,10 +2425,15 @@ describe("useMarketCreationState – onCreateMarket", () => {
     expect(useMarketDraftStore.getState().hasSavedDraft).toBe(true);
   });
 
-  it.each([400, 401, 403])("does not reconcile deterministic HTTP refusal %i", async (status) => {
+  it.each([
+    [400, "refused"],
+    [401, "incomplete"],
+    [403, "incomplete"],
+    [422, "refused"],
+  ] as const)("does not reconcile deterministic HTTP refusal %i", async (status, code) => {
     const result = await setupDraftForSubmission();
     mockCreateMarket.mockRejectedValueOnce(
-      new CreateMarketError("request rejected", status, false),
+      new CreateMarketError("request rejected", status, false, "Title is required"),
     );
 
     await act(async () => {
@@ -2294,7 +2441,12 @@ describe("useMarketCreationState – onCreateMarket", () => {
     });
 
     expect(mockFetchMarketRegistrationForRecovery).toHaveBeenCalledOnce();
-    expect(result.current.submitError).toBe(i18n.t("marketCreation.creationIncompleteError"));
+    expect(result.current.submitError).toBe(
+      code === "refused"
+        ? i18n.t("marketCreation.creationRefused", { reason: "Title is required" })
+        : i18n.t("marketCreation.creationIncompleteError"),
+    );
+    expect(useMarketDraftStore.getState().draft.creation?.failure?.code).toBe(code);
     expect(useMarketDraftStore.getState().hasSavedDraft).toBe(true);
   });
 

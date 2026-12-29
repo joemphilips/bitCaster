@@ -1049,16 +1049,24 @@ export async function signTradeComment(
   return { comment };
 }
 
-export function createAuthenticatedBrowserEngineClient(signer?: NDKSigner): BitcasterEngineClient {
+export function createAuthenticatedBrowserEngineClient(
+  signer?: NDKSigner,
+  requireCurrent?: () => void,
+): BitcasterEngineClient {
   return new BitcasterEngineClient({
     baseUrl: window.location.origin,
-    authorization: async ({ url, method, bodyText, payloadHash }) =>
-      generateNip98Header(
+    authorization: async ({ url, method, bodyText, payloadHash }) => {
+      requireCurrent?.();
+      const header = await generateNip98Header(
         resolveApiSigningUrl(url),
         method,
         await resolveAuthorizationPayloadHash(bodyText, payloadHash),
         signer,
-      ),
+      );
+      // A signer prompt can outlive the wallet that started the request.
+      requireCurrent?.();
+      return header;
+    },
   });
 }
 

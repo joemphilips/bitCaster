@@ -18,10 +18,11 @@ export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 // profile upgrades forward only (profileSchemaUpgrade.ts). Version 20
 // (release 10) adds the outgoing transfer state `refused` (ADR-036) and the
 // final failure answer of a wallet melt.
-export const FINAL_PROFILE_SCHEMA_VERSION = 20
+// Version 21 admits rejected funding and its journaled reclaim.
+export const FINAL_PROFILE_SCHEMA_VERSION = 21
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  'd00ac1a4d8c9c0b7d4af66b67d2800679be6f54b1c4bb9ce6914f815a0534659'
+  'ac1c693f1254bc4c3257aef5d118756675ad78fd364469f63a4e7112e83a1ade'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -1228,7 +1229,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
     ),
     delivery_state TEXT NOT NULL CHECK (delivery_state IN (
       'prepared', 'delivery-pending', 'recipient-acknowledged', 'bearer-spent',
-      'bearer-partial', 'reclaim-prepared', 'reclaimed', 'refused'
+      'bearer-partial', 'reclaim-prepared', 'reclaimed', 'refused', 'recipient-rejected'
     )),
     delivery_policy TEXT NOT NULL CHECK (delivery_policy IN (
       'durable-recipient-ack', 'bearer-spend-classification'
@@ -1269,12 +1270,13 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
     CHECK (
       (delivery_state IN ('prepared', 'delivery-pending', 'bearer-partial', 'reclaim-prepared')
         AND due_at_ms >= 0)
-      OR delivery_state IN ('recipient-acknowledged', 'bearer-spent', 'reclaimed', 'refused')
+      OR delivery_state IN ('recipient-acknowledged', 'bearer-spent', 'reclaimed', 'refused', 'recipient-rejected')
     ),
     CHECK (
       (delivery_policy = 'durable-recipient-ack'
         AND recipient_binding IS NOT NULL
-        AND delivery_state IN ('prepared', 'delivery-pending', 'recipient-acknowledged'))
+        AND (delivery_state IN ('prepared', 'delivery-pending', 'recipient-acknowledged')
+          OR (funding_sequence = 1 AND delivery_state IN ('recipient-rejected', 'bearer-spent', 'reclaim-prepared', 'reclaimed'))))
       OR (
         delivery_policy = 'bearer-spend-classification'
         AND recipient_binding IS NULL

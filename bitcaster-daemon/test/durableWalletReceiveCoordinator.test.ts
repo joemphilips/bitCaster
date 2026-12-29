@@ -10,6 +10,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import {
   Amount,
   CheckStateEnum,
+  MintOperationError,
   OutputData,
   createBlindSignature,
   createDLEQProof,
@@ -219,8 +220,9 @@ test('UNSPENT recovery completes only the persisted preview, while PENDING remai
         walletFor: async () =>
           wallet({ state: [CheckStateEnum.UNSPENT, CheckStateEnum.SPENT], complete: failMint }),
       })
-      assert.equal(mixed.pending.length, 1)
-      assert.equal(await activeWorkCount(mixedFixture.directory), 1)
+      assert.equal(mixed.recoveredCount, 1)
+      assert.equal(mixed.pendingCount, 0)
+      assert.equal(await activeWorkCount(mixedFixture.directory), 0)
     } finally {
       await mixedFixture.close()
     }
@@ -475,4 +477,69 @@ test('a generic receive with an outgoing reclaim identity refuses without a depo
   } finally {
     await fixture.close()
   }
+})
+
+test('refused receive checks once without resubmitting for every pair of input states', async (t) => {
+  const f = await createFixture(2)
+  t.after(f.close)
+  const states = [
+    CheckStateEnum.UNSPENT,
+    CheckStateEnum.SPENT,
+    CheckStateEnum.PENDING,
+    'unknown' as CheckStateEnum,
+  ]
+  let attempts = 0
+  let checks = 0
+  let restores = 0
+  const coordinator = f.withRestore(async () => {
+    restores++
+    return { receive: [] }
+  })
+  for (const first of states)
+    for (const second of states) {
+      const index = attempts
+      const transcript = createSpeculativeCounterTranscript([
+        { keysetId: KEYSET_ID, nextCounter: index || null },
+      ])
+      await transcript.counterSource.reserve(KEYSET_ID, 1)
+      const operation = serializeDurableWalletReceiveOperation({
+        operationId: 'wallet-receive:pair-' + index,
+        mintUrl: MINT_URL,
+        unit: 'sat',
+        preview: {
+          ...f.preview,
+          keepOutputs: [
+            OutputData.createSingleData(1, KEYSET_ID, 'output-' + index, BigInt(index + 1)),
+          ],
+        },
+        derivationRange: { keysetId: KEYSET_ID, counterStart: index, counterCount: 1 },
+      })
+      const w = wallet({
+        state: [first, second],
+        complete: async () => {
+          attempts++
+          throw new MintOperationError(11001, 'refused')
+        },
+      })
+      const checked = w.checkProofsStates
+      w.checkProofsStates = async (proofs) => {
+        checks++
+        return checked(proofs)
+      }
+      const pair = [first, second]
+      const spent =
+        pair.includes(CheckStateEnum.SPENT) && !pair.includes('unknown' as CheckStateEnum)
+      const before = await activeWorkCount(f.directory)
+      const prior = restores
+      await assert.rejects(
+        coordinator.execute({ prepared: { operation, transcript }, wallet: w }),
+        spent ? /already spent/ : /refused/,
+      )
+      assert.equal(attempts, index + 1)
+      assert.equal(checks, attempts)
+      assert.equal(restores - prior, Number(spent))
+      assert.equal(await activeWorkCount(f.directory), before + Number(!spent))
+    }
+  assert.equal(await targetProofCount(f.directory), 0)
+  assert.equal((await readActivityRows(f.directory)).length, 0)
 })

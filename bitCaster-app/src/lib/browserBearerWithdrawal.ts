@@ -1,4 +1,4 @@
-import { getEncodedTokenV4, type Proof, type ProofState } from "@cashu/cashu-ts";
+import { getEncodedTokenV4, type Proof } from "@cashu/cashu-ts";
 import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   createEncryptedWalletBackupV2AssetIdentity,
@@ -216,16 +216,22 @@ export async function classifyBrowserBearerWithdrawal(input: {
     input.transfer.token.proofs.map(({ id, secret }) => ({ id, secret })),
   );
   context.requireCapturedProfile();
-  return classifyBrowserDurableOutgoingBearerTransfer({
+  const { transfer } = await classifyBrowserDurableOutgoingBearerTransfer({
     transfer: input.transfer,
-    states: normalizeProofStates(states),
+    states,
     context,
   });
+  return transfer;
 }
 
-/** Reclaim only the exact subset that a fresh complete NUT-07 classification permits. */
+/**
+ * Reclaim only the exact subset that a fresh complete NUT-07 classification permits.
+ * `approve` sees the exact returned amount and fee before the plan is stored. A refusal of it,
+ * and an incomplete classification of a refused payment, leave the payment as it is.
+ */
 export async function reclaimBrowserBearerWithdrawal(input: {
   readonly transfer: DurableOutgoingCashuTransfer;
+  readonly approve?: (quote: ReturnType<typeof reclaimPresentation>) => boolean;
 }): Promise<DurableOutgoingCashuTransfer> {
   if (input.transfer.unit !== "msat") {
     throw new Error("Bearer withdrawal requires an msat transfer");
@@ -237,22 +243,25 @@ export async function reclaimBrowserBearerWithdrawal(input: {
     return recoverPreparedBrowserBearerReclaim(input.transfer, wallet, context);
   }
   context.requireCapturedProfile();
-  const states = normalizeProofStates(
-    await wallet.checkProofsStates(
-      input.transfer.token.proofs.map(({ id, secret }) => ({ id, secret })),
-    ),
+  const states = await wallet.checkProofsStates(
+    input.transfer.token.proofs.map(({ id, secret }) => ({ id, secret })),
   );
   context.requireCapturedProfile();
-  const classified = await classifyBrowserDurableOutgoingBearerTransfer({
-    transfer: input.transfer,
-    states,
-    context,
-  });
+  const { transfer: classified, classification } =
+    await classifyBrowserDurableOutgoingBearerTransfer({
+      transfer: input.transfer,
+      states,
+      context,
+    });
   if (classified.deliveryState === "bearer-spent") return classified;
   if (
     classified.deliveryState !== "delivery-pending" &&
-    classified.deliveryState !== "bearer-partial"
+    classified.deliveryState !== "bearer-partial" &&
+    classified.deliveryState !== "recipient-rejected"
   ) {
+    return classified;
+  }
+  if (classified.deliveryState === "recipient-rejected" && classification.kind === "uncertain") {
     return classified;
   }
   if (classified.token?.unspentProofs === null || classified.token === null) return classified;
@@ -273,6 +282,7 @@ export async function reclaimBrowserBearerWithdrawal(input: {
     },
     () => crypto.randomUUID(),
   );
+  if (input.approve?.(reclaimPresentation(operation)) === false) return classified;
   let prepared: DurableOutgoingCashuTransfer | undefined;
   const selectedOperation = await bindPreparedBrowserDurableWalletReceiveOperation({
     operation,
@@ -378,13 +388,6 @@ async function recoverPreparedBrowserBearerReclaim(
   context: ReturnType<typeof captureBrowserMintPersistenceContext>,
 ): Promise<DurableOutgoingCashuTransfer> {
   return executePreparedBrowserBearerReclaim(transfer, wallet, context);
-}
-
-function normalizeProofStates(states: readonly ProofState[]) {
-  return states.map(({ Y, state }) => ({
-    Y,
-    state: String(state) as "UNSPENT" | "PENDING" | "SPENT",
-  }));
 }
 
 function proofIdentity(proof: {

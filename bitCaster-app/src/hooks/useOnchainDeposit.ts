@@ -10,6 +10,12 @@ import {
   type BrowserOnchainMintResult,
 } from "@/lib/browserOnchainDeposit";
 import type { BrowserOnchainDepositSettings } from "@/lib/mintPaymentLimits";
+import {
+  browserOnchainDepositReads,
+  systemClock,
+  type OnchainDepositClock,
+  type OnchainDepositReads,
+} from "@/lib/onchainDepositReads";
 import { assertNever } from "@/lib/enumDiscipline";
 import { walletOperationIssue, type WalletOperationWait } from "@/lib/walletOperationError";
 import type {
@@ -17,25 +23,12 @@ import type {
   OnchainPayment,
 } from "@bitcaster/client-sdk/onchainDeposit";
 
-/** A shown address reads its quote at this interval. */
-export const ONCHAIN_DEPOSIT_POLL_INTERVAL_MS = 5_000;
+export type { OnchainDepositClock };
 
 export type DepositMethod = "lightning" | "onchain";
 
-export interface OnchainDepositClock {
-  now(): number;
-  setTimeout(callback: () => void, delayMs: number): unknown;
-  clearTimeout(handle: unknown): void;
-}
-
 // The SDK only reuses unpaid quotes. Remember a dismissed address until its credit is shown.
 const pendingAddresses = new Map<string, OnchainDepositReference>();
-
-const systemClock: OnchainDepositClock = {
-  now: () => Date.now(),
-  setTimeout: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
-  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
 
 /**
  * - `opening`: the wallet stores the quote record and gets the address.
@@ -80,7 +73,6 @@ interface Session {
   readonly address: BrowserOnchainDepositAddress | null;
   readonly notice: OnchainDepositNotice | null;
   readonly message: string | null;
-  readonly retryAtMs: number | null;
 }
 
 /**
@@ -94,11 +86,13 @@ export function useOnchainDeposit(input: {
   readonly onMinted: (mintedMsat: number) => void;
   readonly chooser?: boolean;
   readonly controller?: OnchainDepositController;
+  readonly reads?: OnchainDepositReads;
   readonly clock?: OnchainDepositClock;
 }): OnchainDepositView | null {
   const { t } = useTranslation();
   const { mintUrl, onMinted } = input;
   const controller = input.controller ?? browserOnchainDepositController;
+  const reads = input.reads ?? browserOnchainDepositReads;
   const clock = input.clock ?? systemClock;
   const [settings, setSettings] = useState<{
     mintUrl: string;
@@ -107,11 +101,8 @@ export function useOnchainDeposit(input: {
   const [method, setMethod] = useState<DepositMethod>("lightning");
   const [session, setSession] = useState<Session | null>(null);
   const [nowMs, setNowMs] = useState(() => clock.now());
-  const [pollTick, setPollTick] = useState(0);
   const openGeneration = useRef(0);
   const currentQuote = useRef<string | null>(null);
-  const polling = useRef(false);
-  const retryDelay = useRef(ONCHAIN_DEPOSIT_POLL_INTERVAL_MS);
   const onMintedRef = useRef(onMinted);
   onMintedRef.current = onMinted;
 
@@ -140,14 +131,12 @@ export function useOnchainDeposit(input: {
     (target: string, resume = false) => {
       const generation = ++openGeneration.current;
       currentQuote.current = null;
-      retryDelay.current = ONCHAIN_DEPOSIT_POLL_INTERVAL_MS;
       setSession({
         mintUrl: target,
         status: "opening",
         address: null,
         notice: null,
         message: null,
-        retryAtMs: null,
       });
       const key = JSON.stringify([scopeId, target]);
       const open = async () => {
@@ -175,7 +164,6 @@ export function useOnchainDeposit(input: {
             payments: address.payments,
             notice: null,
             message: null,
-            retryAtMs: null,
           });
         },
         (error: unknown) => {
@@ -187,7 +175,6 @@ export function useOnchainDeposit(input: {
             address: null,
             notice: null,
             message: typeof issue === "string" ? issue : t(issue.key),
-            retryAtMs: null,
           });
         },
       );
@@ -208,41 +195,6 @@ export function useOnchainDeposit(input: {
     if (mintUrl === null || available === null || activeMethod !== "onchain") return;
     if (session === null) openAddress(mintUrl, true);
   }, [activeMethod, available, mintUrl, openAddress, session]);
-
-  const applyMintResult = useCallback(
-    (quoteRecordId: string, result: BrowserOnchainMintResult) => {
-      if (currentQuote.current !== quoteRecordId) return;
-      setNowMs(clock.now());
-      retryDelay.current = ONCHAIN_DEPOSIT_POLL_INTERVAL_MS;
-      switch (result.kind) {
-        case "refused":
-          setSession((previous) =>
-            previous === null
-              ? null
-              : { ...previous, notice: "refused", retryAtMs: result.retryAtMs },
-          );
-          return;
-        case "outcome":
-          break;
-        default:
-          assertNever(result);
-      }
-      setSession((previous) => {
-        if (previous === null) return null;
-        const notice = outcomeNotice(result.outcome);
-        return result.outcome.kind === "unknown-at-mint"
-          ? {
-              ...previous,
-              status: "unknown-at-mint",
-              payments: undefined,
-              notice: null,
-              retryAtMs: null,
-            }
-          : { ...previous, payments: result.outcome.payments, notice, retryAtMs: null };
-      });
-    },
-    [clock],
-  );
 
   // Read the quote of the shown address, also after its expiry: the mint credits a late payment.
   const quoteRecordId = session?.address?.quoteRecordId ?? null;
@@ -282,44 +234,13 @@ export function useOnchainDeposit(input: {
     quoteRecordId !== null &&
     session !== null &&
     readsQuoteIn(session.status);
-  const retryAtMs = session?.retryAtMs ?? null;
   useEffect(() => {
-    if (!readsQuote || quoteRecordId === null || polling.current) return;
-    let handle: unknown;
-    const schedule = () => {
-      if (handle !== undefined) clock.clearTimeout(handle);
-      if (document.visibilityState === "hidden" || polling.current) return;
-      const delay = Math.max(retryDelay.current, (retryAtMs ?? 0) - clock.now());
-      handle = clock.setTimeout(poll, delay);
-    };
-    const poll = () => {
-      if (document.visibilityState === "hidden") return;
-      polling.current = true;
-      controller
-        .mint(quoteRecordId)
-        .then(
-          (result) => applyMintResult(quoteRecordId, result),
-          () => {
-            if (currentQuote.current !== quoteRecordId) return;
-            retryDelay.current = Math.min(60_000, retryDelay.current * 2);
-            setNowMs(clock.now());
-            setSession((previous) =>
-              previous === null ? null : { ...previous, notice: "retrying" },
-            );
-          },
-        )
-        .finally(() => {
-          polling.current = false;
-          setPollTick((tick) => tick + 1);
-        });
-    };
-    schedule();
-    document.addEventListener("visibilitychange", schedule);
-    return () => {
-      document.removeEventListener("visibilitychange", schedule);
-      if (handle !== undefined) clock.clearTimeout(handle);
-    };
-  }, [applyMintResult, clock, controller, pollTick, quoteRecordId, readsQuote, retryAtMs]);
+    if (!readsQuote || quoteRecordId === null) return;
+    return reads.show(quoteRecordId, (result) => {
+      setNowMs(clock.now());
+      setSession((previous) => previous && afterRead(previous, result));
+    });
+  }, [clock, quoteRecordId, reads, readsQuote]);
 
   // Hide the address at its expiry.
   const expiresAtMs = expiryMs(session?.address ?? null);
@@ -376,6 +297,22 @@ function readsQuoteIn(status: OnchainDepositStatus): boolean {
       return false;
     default:
       return assertNever(status);
+  }
+}
+
+function afterRead(session: Session, result: BrowserOnchainMintResult | null): Session {
+  if (result === null) return { ...session, notice: "retrying" };
+  switch (result.kind) {
+    case "refused":
+      return { ...session, notice: "refused" };
+    case "outcome": {
+      const { outcome } = result;
+      return outcome.kind === "unknown-at-mint"
+        ? { ...session, status: "unknown-at-mint", payments: undefined, notice: null }
+        : { ...session, payments: outcome.payments, notice: outcomeNotice(outcome) };
+    }
+    default:
+      return assertNever(result);
   }
 }
 

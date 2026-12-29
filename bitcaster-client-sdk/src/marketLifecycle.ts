@@ -95,12 +95,20 @@ export interface MarketThumbnailBytes {
 export class CreateMarketError extends Error {
   readonly status: number | null
   readonly mayHaveCommitted: boolean
+  /** The reason in the engine's answer. NULL without a readable answer. */
+  readonly detail: string | null
 
-  constructor(message: string, status: number | null, mayHaveCommitted: boolean) {
+  constructor(
+    message: string,
+    status: number | null,
+    mayHaveCommitted: boolean,
+    detail: string | null = null,
+  ) {
     super(message)
     this.name = 'CreateMarketError'
     this.status = status
     this.mayHaveCommitted = mayHaveCommitted
+    this.detail = detail
   }
 }
 
@@ -168,6 +176,7 @@ export async function createPreparedMarketViaEngine(
       `[Matching Engine] Failed to create market: ${detail}`,
       response.status,
       mayHaveCommitted,
+      detail,
     )
   }
   try {

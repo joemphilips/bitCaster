@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NotificationBell } from "../NotificationBell";
 import { useNotificationsStore, type Notification } from "@/stores/notifications";
@@ -109,6 +109,33 @@ describe("NotificationBell market_closed", () => {
     expect(screen.queryByText(new RegExp(COND))).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("A market you follow has closed"));
     expect(navigated).toBe(`/markets/${COND}`);
+  });
+});
+
+describe("NotificationBell on-chain deposits", () => {
+  it.each([
+    [
+      "deposit_detected",
+      "Bitcoin deposit detected: 50,000 sats. Waiting for confirmation.",
+      "50,000 satsの送金を検出しました。承認待ちです。",
+    ],
+    [
+      "deposit_below_minimum",
+      "Bitcoin deposit below the minimum: 50,000 sats. Not credited.",
+      "50,000 satsの送金は最低金額未満のため、入金に反映されません。",
+    ],
+    ["deposit_received", "Deposit received: 50,000 sats", "50,000 satsの入金を受け取りました"],
+  ] as const)("shows %s in both languages and opens Portfolio", async (kind, english, japanese) => {
+    const notice = { ...positionClosed("position_won", "Alice"), kind, marketId: "" };
+    useNotificationsStore.getState().add({ ...notice, filledAmountSubunits: 50_000_000 });
+    // The notice belongs to the wallet, not to the Nostr account.
+    useNotificationsStore.getState().clearAccountNotices();
+    const onNavigate = vi.fn();
+    openBell(onNavigate);
+    expect(screen.getByText(english)).toBeVisible();
+    await act(() => i18n.changeLanguage("ja"));
+    fireEvent.click(screen.getByText(japanese));
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("/portfolio");
   });
 });
 

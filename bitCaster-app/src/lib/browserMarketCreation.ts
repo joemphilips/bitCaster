@@ -20,9 +20,10 @@ import { assertOracleBackupLifecycleCapacity } from "@bitcaster/client-sdk/oracl
 import { captureBrowserMintPersistenceContext } from "./cashu";
 import { resolveNsecIdentity } from "./identityOps";
 import { useSettingsStore } from "@/stores/settings";
+import { DEFAULT_MINT_URL } from "@/stores/wallet";
 import {
   BrowserMarketCreationStore,
-  discardUnpaidBrowserMarketCreation,
+  discardBrowserMarketCreation,
   readBrowserMarketCreationPayment,
   type BrowserMarketCreationPayment,
 } from "@/stores/market-creation-db";
@@ -50,11 +51,14 @@ export interface BrowserMarketCreationPointer {
   readonly failure?: {
     readonly code:
       | "incomplete"
+      | "refused"
       | "payment-pending"
       | "thumbnail-presence-mismatch"
       | "announcement-relay-unavailable";
     readonly progress: "prepared" | "mint-confirmed" | "engine-confirmed";
     readonly dismissed: boolean;
+    /** The engine's reason for `refused`. */
+    readonly reason?: string;
   };
 }
 
@@ -84,9 +88,12 @@ export function currentBrowserMarketCreationBinding(): MarketCreationBinding {
 
 /** Who owns a saved creation, and whether it can be discarded. */
 export interface BrowserSavedCreationOwner {
-  /** `creator` when another Nostr ID owns it; `other` for another wallet, mint, or engine. */
-  readonly mismatch: "creator" | "other" | null;
-  /** No fee payment can exist, and discarding it lets this ID create a market. */
+  /**
+   * `creator` when another Nostr ID owns it; `other-mint` when the engine does not use its mint;
+   * `other` for another wallet, selected mint, or engine.
+   */
+  readonly mismatch: "creator" | "other-mint" | "other" | null;
+  /** No fee payment is open or the engine never lists it, and a discard lets this ID create a market. */
   readonly discardable: boolean;
 }
 
@@ -100,26 +107,37 @@ export async function inspectBrowserSavedCreation(
       ? (resolveNsecIdentity(settings.nsecSecret)?.publicKey ?? null)
       : null;
   const context = savedCreationWalletContext(pointer);
+  const payment =
+    context === null
+      ? null
+      : await readBrowserMarketCreationPayment(
+          context.database,
+          pointer.binding.walletScopeId,
+          pointer.creationId,
+        );
+  context?.requireCapturedProfile();
+  // An open fee payment needs a resume with its own mint first.
   const mismatch =
     pointer.binding.creatorId !== creatorId
       ? "creator"
-      : context === null ||
-          pointer.binding.mintUrl !== context.activeMintUrl ||
-          pointer.binding.engineBaseUrl !== window.location.origin
-        ? "other"
-        : null;
+      : payment !== null && payment !== "paid" && pointer.binding.mintUrl !== DEFAULT_MINT_URL
+        ? "other-mint"
+        : context === null ||
+            pointer.binding.mintUrl !== context.activeMintUrl ||
+            pointer.binding.engineBaseUrl !== window.location.origin
+          ? "other"
+          : null;
   const discardable =
-    context !== null &&
-    savedCreationDiscardable(
-      mismatch,
-      await readBrowserMarketCreationPayment(
-        context.database,
-        pointer.binding.walletScopeId,
-        pointer.creationId,
-      ),
-    );
-  context?.requireCapturedProfile();
+    payment !== null && savedCreationDiscardable(mismatch, payment, neverListed(pointer, mismatch));
   return { mismatch, discardable };
+}
+
+/** The engine uses another mint, or it refused the market. A new attempt cannot change that. */
+function neverListed(
+  pointer: BrowserMarketCreationPointer,
+  mismatch: BrowserSavedCreationOwner["mismatch"],
+): boolean {
+  return mismatch === "other-mint" || pointer.failure?.code === "refused";
 }
 
 /**
@@ -131,22 +149,17 @@ export async function inspectBrowserSavedCreation(
 function savedCreationDiscardable(
   mismatch: BrowserSavedCreationOwner["mismatch"],
   payment: BrowserMarketCreationPayment,
+  neverListed: boolean,
 ): boolean {
   switch (payment) {
     case "absent":
       return true;
     case "paid":
       return false;
+    case "registered":
+      return neverListed && mismatch !== "creator";
     case "unpaid":
-      switch (mismatch) {
-        case null:
-        case "other":
-          return true;
-        case "creator":
-          return false;
-        default:
-          return assertNever(mismatch);
-      }
+      return mismatch !== "creator";
     default:
       return assertNever(payment);
   }
@@ -156,14 +169,15 @@ function savedCreationDiscardable(
 export async function discardBrowserSavedCreation(
   pointer: BrowserMarketCreationPointer,
 ): Promise<void> {
-  if (!(await inspectBrowserSavedCreation(pointer)).discardable)
-    throw new Error("This saved creation cannot be discarded here.");
+  const { discardable, mismatch } = await inspectBrowserSavedCreation(pointer);
+  if (!discardable) throw new Error("This saved creation cannot be discarded here.");
   const context = savedCreationWalletContext(pointer);
   if (context === null) throw new Error("The saved creation belongs to another wallet.");
-  await discardUnpaidBrowserMarketCreation(
+  await discardBrowserMarketCreation(
     context.database,
     pointer.binding.walletScopeId,
     pointer.creationId,
+    neverListed(pointer, mismatch),
   );
   context.requireCapturedProfile();
 }

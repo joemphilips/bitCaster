@@ -42,7 +42,7 @@ const mocks = vi.hoisted(() => {
     restore: vi.fn(),
     groupProofsByState: vi.fn(),
     mint: { getKeySets: vi.fn(), mintUrl: "https://mint.test" },
-    keyChain: { ensureKeysetKeys: vi.fn(async () => undefined) },
+    ensureOperableKeysets: vi.fn(async () => undefined),
     getKeyset: vi.fn(),
   };
   const getWallet = vi.fn(async () => wallet);
@@ -188,6 +188,7 @@ vi.mock("@/stores/proof-db", () => ({
   addProofsIfMissing: mocks.addProofs,
   restoreProofsAndAdvanceCounter: mocks.restoreProofsAndAdvanceCounter,
   isWalletCounterRecoveryComplete: mocks.isWalletCounterRecoveryComplete,
+  hasOpenFunderShare: vi.fn(async () => false),
   getProofOperations: mocks.getProofOperations,
   getProofOperation: vi.fn(
     async (operationId: string) => mocks.proofOperations.get(operationId) ?? null,
@@ -706,6 +707,21 @@ describe("recoverKeysetCountersForMint — idempotency", () => {
     expect(mocks.getWallet).toHaveBeenCalledWith("https://mint.test", "msat");
     expect(mocks.restoreProofsAndAdvanceCounter).toHaveBeenCalledTimes(2);
     expect(r.scannedKeysets).toEqual([KEYSET_ID, ALT_KEYSET_ID]);
+  });
+
+  it.each(["sat", "usd"])("leaves a %s keyset of another mint out of the scan", async (unit) => {
+    mocks.wallet.mint.getKeySets.mockResolvedValueOnce({
+      keysets: [
+        { id: KEYSET_ID, unit: "msat" },
+        { id: ALT_KEYSET_ID, unit },
+      ],
+    });
+    mocks.scanSeedCountersForAdmission.mockResolvedValueOnce(scanResult([], 2));
+
+    const r = await cashu.recoverKeysetCountersForMint("https://mint.test", { baseAsset: "sat" });
+
+    expect(r).toEqual({ scannedKeysets: [KEYSET_ID], complete: true, failed: false });
+    expect(mocks.scanSeedCountersForAdmission).toHaveBeenCalledOnce();
   });
 
   it("preserves the msat unit while recovering a sat-market keyset", async () => {

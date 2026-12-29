@@ -1,5 +1,5 @@
 import { Copy } from "lucide-react";
-import { useToastStore } from "@/stores/toast";
+import { copyNpub } from "@/lib/copyNpub";
 
 const ICON_SIZE_CLASSES = { md: "w-4 h-4", sm: "h-3.5 w-3.5" } as const;
 
@@ -23,20 +23,10 @@ export function CopyNpubButton({
   className,
   iconSize = "md",
 }: CopyNpubButtonProps) {
-  // Report success only after the clipboard write completes.
-  const copy = async () => {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-      await navigator.clipboard.writeText(npub);
-      useToastStore.getState().addToast({ type: "success", message: copiedMessage });
-    } catch {
-      useToastStore.getState().addToast({ type: "error", message: failedMessage });
-    }
-  };
   return (
     <button
       type="button"
-      onClick={copy}
+      onClick={() => void copyNpub(npub, copiedMessage, failedMessage)}
       className={`shrink-0 rounded-full transition-colors ${className}`}
       aria-label={label}
       title={label}

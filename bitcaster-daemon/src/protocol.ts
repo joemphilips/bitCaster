@@ -1,3 +1,5 @@
+import type { FunderShareCashOutResult } from '@bitcaster-market/client-sdk/funderShareCashOut'
+import type { BitcasterEngineClient } from '@bitcaster-market/client-sdk/engineClient'
 import type {
   AssetMonitoringAssetsQuery,
   AssetMonitoringPortfolioQuery,
@@ -258,6 +260,8 @@ export type DaemonCommand =
   | { method: 'market.resolution-status'; params: { conditionId: string } }
   | { method: 'markets.query'; params: QueryMarketsParams }
   | { method: 'markets.show'; params: { conditionId: string } }
+  | { method: 'funder-shares.list'; params?: undefined }
+  | { method: 'funder-shares.cash-out'; params: { conditionId: string } }
   | { method: 'market.funding.quote'; params: { conditionId: string; requestedAmountMsat: number } }
   | { method: 'market.funding.head'; params: { conditionId: string } }
   | { method: 'market.fund'; params: MarketFundParams }
@@ -302,7 +306,7 @@ export type DaemonCommand =
       method: 'wallet.invoice.replace'
       params: { quoteRecordId: string; amountMsat: number }
     }
-  | { method: 'wallet.reclaim'; params: { transferId: string } }
+  | { method: 'wallet.reclaim'; params: { transferId: string; feeMsat?: number } }
   | { method: 'wallet.splitCompleteSet'; params: WalletSplitCompleteSetParams }
   | { method: 'wallet.consolidateAll'; params: Pick<WalletConsolidateMarketParams, 'type'> }
   | { method: 'wallet.consolidateAllPreview'; params: Pick<WalletConsolidateMarketParams, 'type'> }
@@ -326,6 +330,19 @@ export type DaemonCommand =
   | { method: 'order.recovery'; params?: undefined }
   | { method: 'order.retry'; params: { operationId: string } }
   | { method: 'order.book'; params: { marketId: string } }
+
+export interface FunderSharesResult {
+  /** Null in a failed response, when the engine gave no valid list. */
+  shares: Awaited<ReturnType<BitcasterEngineClient['getOwnFunderShares']>>['shares'] | null
+  unfinished: { conditionId: string; amountMsat: number; mintUrl: string }[]
+}
+
+export interface FunderSharePaymentResult {
+  conditionId: string
+  amountMsat: number
+  /** `not-payable`: the engine lists no payable amount, and this wallet has no plan. */
+  state: FunderShareCashOutResult | 'not-payable'
+}
 
 export interface OrderDraftParams {
   marketId: string

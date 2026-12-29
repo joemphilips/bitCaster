@@ -156,7 +156,7 @@ At expiry, the app hides the address. Get a new address for a new payment.
 The app still checks the saved quote because a payment can get its confirmations after expiry.
 
 The creation response and `GET /v1/mint/quote/onchain/{id}` can include `payments`.
-The initial NUT-17 snapshot can also include it.
+The NUT-29 batch check and the initial NUT-17 snapshot can also include it.
 The list contains up to 50 outputs ordered by confirmation count, then by outpoint.
 The mint omits the list when it cannot report payments.
 Each entry has an `outpoint` (`<txid>:<vout>`), an `amount` in the quote unit, a `confirmations` count and an `eligible` flag.
@@ -171,6 +171,8 @@ Your balance increases when the wallet receives the ecash.
 The app hides the payment address when issuance starts or the wallet receives a credit.
 It shows any partial credit until the mint finishes issuing the full amount.
 The app then stops waiting.
+If you close the deposit view, the open app still checks a quote that waits for a payment or a credit.
+The notification bell shows each detected payment once, then each credit. It names a payment below the minimum as not credited.
 The app sends no Web Push notice for a deposit.
 To recover a deposit in the CLI, use the same mint, wallet seed and quote ID.
 If the mint refuses issuance, the wallet checks the original outputs before it replaces the request.
@@ -248,6 +250,10 @@ The ID must match the request and amount. Omitting it can pay twice.
 You can reclaim unspent funds with `wallet reclaim <operationId>`.
 A definitive mint refusal releases the inputs only after the wallet verifies the output conflict and checks that all inputs are unspent.
 Other uncertain inputs stay reserved for recovery.
+
+For market funding in state `rejected`, `wallet reclaim <transfer-id>` quotes the net return and mint fee for unspent proofs.
+Run `wallet reclaim <transfer-id> --fee-msat <fee>` with the quoted fee in msat to reclaim them.
+If the fee changes, the command returns a new quote.
 
 ## Receive a Cashu payment request in the CLI
 

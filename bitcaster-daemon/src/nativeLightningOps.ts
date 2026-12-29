@@ -224,8 +224,9 @@ async function restoreNativeMintOutputs(input: {
         id: output.blindedMessage.id,
         B_: output.blindedMessage.B_,
       },
-      blindingFactor: output.blindingFactor,
-      secret: output.secret,
+      // The durable plan has decimal and UTF-8 text. The stored form has hexadecimal text.
+      blindingFactor: BigInt(output.blindingFactor).toString(16),
+      secret: Buffer.from(output.secret, 'utf8').toString('hex'),
       ...(output.ephemeralE === null ? {} : { ephemeralE: output.ephemeralE }),
     }
   })

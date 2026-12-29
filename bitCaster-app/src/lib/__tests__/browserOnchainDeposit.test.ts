@@ -1,12 +1,13 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
 import Dexie from "dexie";
-import { useNotificationsStore } from "@/stores/notifications";
+import { useNotificationsStore, type Notification } from "@/stores/notifications";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createEphemeralCounterSource,
   HttpResponseError,
   Mint,
+  MintOperationError,
   Wallet,
   type CounterSource,
   type RequestOptions,
@@ -37,6 +38,7 @@ import {
 import { browserAccountRecords } from "@/test/secretWriterTabs";
 import { removalWorkCheck } from "@/test/seedHandoff";
 import { createTestLockManager, installTestLockManager } from "@/test/webLocks";
+import { markDepositWait, waitingDeposits } from "../onchainDepositMarks";
 
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -84,8 +86,11 @@ const databases: BitcasterDB[] = [];
 
 beforeEach(() => {
   const records = browserAccountRecords({ mnemonic: MNEMONIC }, MINT_URL);
+  const marks = new Map<string, string>();
   vi.stubGlobal("localStorage", {
-    getItem: (name: keyof typeof records) => JSON.stringify(records[name]) ?? null,
+    getItem: (name: keyof typeof records) =>
+      JSON.stringify(records[name]) ?? marks.get(name) ?? null,
+    setItem: (name: string, value: string) => marks.set(name, value),
   });
   locks = installTestLockManager(createTestLockManager());
 });
@@ -473,6 +478,24 @@ describe("on-chain deposit start check", { timeout: FUNDS_TEST_TIMEOUT_MS }, () 
     expect(bell().items.map((item) => item.filledAmountSubunits)).toEqual([2000, 3000]);
   });
 
+  it("looks at the backoff again after it waited for the lock", async () => {
+    const h = await harness();
+    const { quoteRecordId } = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    const readSettings = vi.spyOn(h.runtime, "readSettings");
+    const name = `bitcaster:onchain-deposit:${SCOPE}:${MINT_URL}`;
+    const { check } = await locks.manager.request(name, async () => {
+      const queued = locks.manager.nextRequest(name);
+      const check = checkBrowserOnchainDeposits(h.runtime);
+      await queued;
+      h.runtime.backoff.record(SCOPE, quoteRecordId, NOW_MS);
+      return { check };
+    });
+    await check;
+    expect(readSettings).not.toHaveBeenCalled();
+    expect(h.fake.calls.batchChecks).toEqual([]);
+    expect(h.runtime.backoff.retryAt(SCOPE, quoteRecordId, NOW_MS)).not.toBeNull();
+  });
+
   it("mints a paid deposit beside a record that the mint does not know", async () => {
     const h = await harness();
     const stale = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
@@ -509,6 +532,383 @@ describe("on-chain deposit start check", { timeout: FUNDS_TEST_TIMEOUT_MS }, () 
 
     expect(await checkBrowserOnchainDeposits(h.runtime)).toEqual({ mintedMsat: "0" });
     expect(h.fake.calls.mintRequests).toBe(2);
+  });
+});
+
+describe("on-chain payment notices", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
+  const outpoint = (index: number) => `${index.toString(16).padStart(64, "0")}:0`;
+  const payment = (confirmations: number, changes = {}) => ({
+    outpoint: outpoint(1),
+    amount: 3_000,
+    confirmations,
+    eligible: true,
+    ...changes,
+  });
+
+  async function deposit(confirmations: number | null = 3) {
+    const h = await harness();
+    h.settings = { ...SETTINGS, confirmations };
+    const { quoteId, quoteRecordId } = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    // Record each notice. The bell alone would hide a second one with the same ID.
+    const shown: Notification[] = [];
+    const { add } = useNotificationsStore.getInitialState();
+    useNotificationsStore.setState({
+      add: (notice) => {
+        shown.push(notice);
+        add(notice);
+      },
+    });
+    /** Another tab: its own database connection and bell, on the same locks and browser storage. */
+    const secondTab = async (): Promise<BrowserOnchainDepositRuntime> => {
+      const database = new BitcasterDB(browserWalletDatabaseName(SCOPE));
+      databases.push(database);
+      await database.open();
+      return {
+        ...h.runtime,
+        backoff: new BrowserOnchainRefusalBackoff(),
+        context: { ...h.runtime.context, database },
+      };
+    };
+    return {
+      ...h,
+      quoteId,
+      quoteRecordId,
+      secondTab,
+      /** One read of the open view, or of the loop after it closed. */
+      read: (payments?: unknown, runtime = h.runtime) => {
+        h.fake.detect(quoteId, payments);
+        return mintBrowserOnchainDeposit(quoteRecordId, runtime);
+      },
+      kinds: () => shown.map(({ kind }) => kind),
+      shown,
+      waits: () => waitingDeposits(h.clock.nowMs).includes(quoteRecordId),
+    };
+  }
+
+  it("shows a waiting payment once, through blocks, eviction, return, and Clear all", async () => {
+    const h = await deposit();
+    // The view showed the address. It waits also after a read without a payment.
+    markDepositWait(h.quoteRecordId, NOW_MS);
+    await h.read([]);
+    expect(h.kinds()).toEqual([]);
+    expect(h.waits()).toBe(true);
+    await h.read([payment(0)]);
+    expect(h.shown).toMatchObject([
+      {
+        id: `deposit-detected:${h.quoteRecordId}:${outpoint(1)}`,
+        kind: "deposit_detected",
+        filledAmountSubunits: 3_000,
+        occurredAt: NOW_MS,
+        read: false,
+      },
+    ]);
+    expect(h.waits()).toBe(true);
+    const bell = useNotificationsStore.getState;
+    bell().clearAccountNotices();
+    expect(bell().items).toHaveLength(1);
+    await h.read([payment(1)]);
+    await h.read([]);
+    expect(bell().items).toHaveLength(1);
+    bell().clear();
+    await h.read([payment(0)]);
+    await checkBrowserOnchainDeposits(h.runtime);
+    expect(h.kinds()).toHaveLength(1);
+
+    h.fake.pay(h.quoteId, 3_000n);
+    await h.read([payment(3)]);
+    expect(h.kinds()).toEqual(["deposit_detected", "deposit_received"]);
+    expect(h.waits()).toBe(false);
+  });
+
+  it("shows one notice when two tabs read the payment at the same time", async () => {
+    const h = await deposit();
+    h.fake.detect(h.quoteId, [payment(0)]);
+    const tab = await h.secondTab();
+    await Promise.all([
+      mintBrowserOnchainDeposit(h.quoteRecordId, h.runtime),
+      checkBrowserOnchainDeposits(tab),
+      mintBrowserOnchainDeposit(h.quoteRecordId, tab),
+    ]);
+    expect(h.fake.calls.singleReads).toHaveLength(2);
+    expect(h.fake.calls.batchChecks).toHaveLength(1);
+    expect(h.kinds()).toEqual(["deposit_detected"]);
+  });
+
+  it("names a payment below the minimum apart and does not wait for it", async () => {
+    const h = await deposit();
+    await h.read([payment(0, { eligible: false, amount: 1_000 })]);
+    await h.read([payment(9, { eligible: false, amount: 1_000 })]);
+    expect(h.shown).toMatchObject([{ kind: "deposit_below_minimum", filledAmountSubunits: 1_000 }]);
+    expect(h.waits()).toBe(false);
+  });
+
+  it("leaves a payment that is credited at the first read to the notice of the credit", async () => {
+    const h = await deposit();
+    h.fake.pay(h.quoteId, 3_000n);
+    h.fake.detect(h.quoteId, [payment(3)]);
+    await checkBrowserOnchainDeposits(h.runtime);
+    // A block reorganization can put the payment back in the mempool.
+    await h.read([payment(0)]);
+    expect(h.kinds()).toEqual(["deposit_received"]);
+  });
+
+  it("waits for the credit of a payment that has its confirmations, without a notice", async () => {
+    const h = await deposit();
+    await h.read([payment(3)]);
+    expect(h.kinds()).toEqual([]);
+    expect(h.waits()).toBe(true);
+    // A second payment waits also when `amount_paid` covers its amount.
+    h.fake.pay(h.quoteId, 3_000n);
+    await h.read([payment(1, { outpoint: outpoint(2) })]);
+    expect(h.kinds()).toEqual(["deposit_received", "deposit_detected"]);
+    expect(h.waits()).toBe(true);
+  });
+
+  it.each(["pending", "blocked"])("a %s credit neither ends nor renews the wait", async (kind) => {
+    const h = await deposit();
+    markDepositWait(h.quoteRecordId, NOW_MS);
+    h.fake.pay(h.quoteId, 3_000n);
+    if (kind === "blocked")
+      vi.spyOn(h.runtime, "readSettings").mockResolvedValue({
+        ...SETTINGS,
+        limits: { state: "enabled", minSat: 5, maxSat: 9 },
+      });
+    h.fake.setLimits(1_000, 2_000);
+    // The wallet cannot tell if the mint signed the refused part.
+    h.intercept.restore = () => ({ outputs: [], signatures: [{}] });
+    h.clock.nowMs += HOUR_MS / 2;
+    expect(await h.read([payment(3)])).toMatchObject({ outcome: { kind } });
+    expect(h.waits()).toBe(true);
+    h.clock.nowMs += HOUR_MS / 2 + 1;
+    expect(h.waits()).toBe(false);
+  });
+
+  it("does not take a missing list for the end of a waiting payment", async () => {
+    const h = await deposit();
+    h.fake.pay(h.quoteId, 3_000n);
+    await h.read([payment(3), payment(0, { outpoint: outpoint(2) })]);
+    await h.read();
+    expect(h.waits()).toBe(true);
+    await h.read([payment(3)]);
+    expect(h.waits()).toBe(false);
+  });
+
+  it("shows the next payments after a notice that failed", async () => {
+    const h = await deposit();
+    const { add } = useNotificationsStore.getState();
+    const failing = vi.fn(add).mockImplementationOnce(() => {
+      throw new Error("quota");
+    });
+    useNotificationsStore.setState({ add: failing });
+    const payments = [payment(0), payment(0, { outpoint: outpoint(2) })];
+    expect(await h.read(payments)).toMatchObject({ kind: "outcome" });
+    await h.read(payments);
+    expect(h.shown.map(({ id }) => id)).toEqual([
+      `deposit-detected:${h.quoteRecordId}:${outpoint(2)}`,
+    ]);
+  });
+
+  it("compares the amounts when the mint names no confirmation count", async () => {
+    const h = await deposit(null);
+    h.fake.pay(h.quoteId, 3_000n);
+    await h.read([payment(0, { outpoint: outpoint(2) }), payment(2)]);
+    expect(h.shown.filter(({ kind }) => kind === "deposit_detected")).toMatchObject([
+      { id: `deposit-detected:${h.quoteRecordId}:${outpoint(2)}` },
+    ]);
+  });
+
+  it("shows nothing for a missing or malformed list, and stores no payment with the quote", async () => {
+    const h = await deposit();
+    await h.read();
+    await h.read([payment(0), { outpoint: "x" }]);
+    expect(h.kinds()).toEqual([]);
+    expect(h.waits()).toBe(false);
+    // A listed payment authorizes nothing.
+    await h.read([payment(50)]);
+    expect(h.fake.calls.mintRequests).toBe(0);
+    const row = await h.database.onchainMintQuotes.get([SCOPE, h.quoteRecordId]);
+    expect(row?.quote.amountPaid).toBe("0");
+    expect(JSON.stringify(row)).not.toContain(outpoint(1));
+  });
+
+  it.each(["logout", "another wallet"])("shows and stores nothing after %s", async (change) => {
+    const h = await deposit();
+    const setItem = vi.fn();
+    const check = h.wallet.checkMintQuoteOnchain.bind(h.wallet);
+    vi.spyOn(h.wallet, "checkMintQuoteOnchain").mockImplementation(async (id) => {
+      const answer = await check(id);
+      if (change === "another wallet") h.profile.changed = true;
+      else vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+      return answer;
+    });
+    await h.read([payment(0)]);
+    expect(h.kinds()).toEqual([]);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(h.waits()).toBe(false);
+  });
+
+  it("keeps the refusal, and stores no wait, when the refusal arrives after the logout", async () => {
+    const h = await deposit();
+    const setItem = vi.fn();
+    markDepositWait(h.quoteRecordId, NOW_MS);
+    vi.spyOn(h.wallet, "checkMintQuoteOnchain").mockImplementation(async () => {
+      vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+      throw new MintOperationError(11006, "refused");
+    });
+    const refused = { kind: "refused", retryAtMs: NOW_MS + BACKOFF_MS };
+    expect(await h.read()).toEqual(refused);
+    expect(await h.read()).toEqual(refused);
+    expect(h.wallet.checkMintQuoteOnchain).toHaveBeenCalledOnce();
+    expect(h.forgotten).toEqual([MINT_URL]);
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it("returns the other credits of a check when the wait of a refused quote cannot be stored", async () => {
+    const h = await deposit();
+    h.clock.nowMs += 13 * HOUR_MS;
+    const other = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    h.fake.pay(h.quoteId, 3_000n);
+    h.fake.pay(other.quoteId, 2_000n);
+    h.fake.setLimits(1_000, 2_000);
+    const setItem = vi.fn();
+    const record = h.runtime.backoff.record.bind(h.runtime.backoff);
+    vi.spyOn(h.runtime.backoff, "record").mockImplementation((...refusal) => {
+      vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+      return record(...refusal);
+    });
+    expect(await checkBrowserOnchainDeposits(h.runtime)).toEqual({ mintedMsat: "2000" });
+    expect(h.forgotten).toEqual([MINT_URL]);
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it.each(["single", "batch"])("a paid amount waits after a refused %s mint", async (read) => {
+    const h = await deposit();
+    h.fake.pay(h.quoteId, 3_000n);
+    h.fake.setLimits(1_000, 2_000);
+    if (read === "batch") await checkBrowserOnchainDeposits(h.runtime);
+    else expect(await h.read()).toMatchObject({ kind: "refused" });
+    expect(h.waits()).toBe(true);
+  });
+
+  it("starts no wait for an old address after a refusal, but renews a present wait", async () => {
+    const h = await deposit();
+    const refuse = async () => {
+      throw new MintOperationError(50000, "Database error");
+    };
+    vi.spyOn(h.wallet, "checkMintQuoteOnchain").mockImplementation(refuse);
+    vi.spyOn(h.wallet, "checkMintQuoteBatch").mockImplementation(refuse);
+    // The mark of an old address can still be in storage.
+    markDepositWait(h.quoteRecordId, NOW_MS - 2 * HOUR_MS);
+    await checkBrowserOnchainDeposits(h.runtime);
+    expect(h.waits()).toBe(false);
+    h.clock.nowMs += HOUR_MS;
+    expect(await h.read()).toMatchObject({ kind: "refused" });
+    expect(h.waits()).toBe(false);
+
+    markDepositWait(h.quoteRecordId, h.clock.nowMs);
+    h.clock.nowMs += HOUR_MS / 2;
+    await checkBrowserOnchainDeposits(h.runtime);
+    h.clock.nowMs += HOUR_MS;
+    expect(h.waits()).toBe(true);
+  });
+
+  it("keeps the wait through a failed and a refused read, and ends it for an unknown quote", async () => {
+    const h = await deposit();
+    await h.read([payment(0)]);
+    vi.spyOn(h.wallet, "checkMintQuoteOnchain").mockRejectedValueOnce(new Error("offline"));
+    await expect(h.read([payment(0)])).rejects.toThrow("offline");
+    expect(h.waits()).toBe(true);
+    // A refused credit still waits. It counts from the last refusal.
+    h.fake.pay(h.quoteId, 3_000n);
+    h.fake.setLimits(1_000, 2_000);
+    h.clock.nowMs += HOUR_MS;
+    expect(await h.read([payment(3)])).toMatchObject({ kind: "refused" });
+    expect(h.waits()).toBe(true);
+    h.clock.nowMs += HOUR_MS;
+    await checkBrowserOnchainDeposits(h.runtime);
+    expect(h.waits()).toBe(true);
+    h.clock.nowMs += HOUR_MS;
+    h.fake.forget(h.quoteId);
+    await mintBrowserOnchainDeposit(h.quoteRecordId, h.runtime);
+    expect(h.waits()).toBe(false);
+  });
+
+  it("shows at most one notice for each payment in random chain histories", async () => {
+    for (let seed = 1; seed <= 12; seed += 1) {
+      let state = seed;
+      const random = (limit: number) => {
+        state = (state * 48_271) % 2_147_483_647;
+        return state % limit;
+      };
+      const h = await deposit();
+      const readers = [h.runtime, await h.secondTab()];
+      const outputs: Array<{
+        id: string;
+        amount: number;
+        eligible: boolean;
+        depth: number | null;
+        credited: boolean;
+      }> = [];
+      const expected = new Map<string, string>();
+      const first = new Set<string>();
+      for (let step = 0; step < 25; step += 1) {
+        const target = outputs.length ? outputs[random(outputs.length)] : undefined;
+        const action = random(6);
+        if (action === 0 && outputs.length < 6) {
+          outputs.push({
+            id: outpoint(outputs.length + 1),
+            amount: 1_000 * (2 + random(3)),
+            eligible: random(4) > 0,
+            depth: random(5),
+            credited: false,
+          });
+        } else if (action <= 2) {
+          for (const output of outputs) if (output.depth !== null) output.depth += 1;
+        } else if (action === 3 && target) target.depth = null;
+        else if (action === 4 && target) target.depth ??= random(2);
+        else if (action === 5) useNotificationsStore.getState().clear();
+        for (const output of outputs) {
+          if (!output.eligible || output.credited || (output.depth ?? 0) < 3) continue;
+          // The credit can come some reads after the last confirmation.
+          if (random(3) === 0) continue;
+          output.credited = true;
+          h.fake.pay(h.quoteId, BigInt(output.amount));
+          h.fake.mintByOtherHolder(h.quoteId, BigInt(output.amount));
+        }
+        const listed = random(8) === 0 ? null : outputs.filter(({ depth }) => depth !== null);
+        h.fake.detect(
+          h.quoteId,
+          listed?.map(({ id, amount, eligible, depth }) => ({
+            outpoint: id,
+            amount,
+            eligible,
+            confirmations: depth,
+          })),
+        );
+        for (const { id, eligible, depth } of listed ?? []) {
+          if (first.has(id)) continue;
+          first.add(id);
+          if (!eligible) expected.set(id, "deposit_below_minimum");
+          else if (depth! < 3) expected.set(id, "deposit_detected");
+        }
+        const reader = readers[random(2)]!;
+        const waited = h.waits();
+        if (random(3) === 0) await checkBrowserOnchainDeposits(reader);
+        else await mintBrowserOnchainDeposit(h.quoteRecordId, reader);
+
+        const shown = h.shown.filter(({ kind }) => kind !== "deposit_received");
+        const byOutpoint = shown.map(({ id, kind }) => [id.split(":").slice(2).join(":"), kind]);
+        expect(byOutpoint.sort(), `seed ${seed}, step ${step}`).toEqual([...expected].sort());
+        if (listed === null) expect(h.waits(), `seed ${seed}, step ${step}`).toBe(waited);
+        if (listed?.some(({ eligible, depth }) => eligible && depth! < 3))
+          expect(h.waits(), `seed ${seed}, step ${step}`).toBe(true);
+      }
+      for (const { context } of readers) context.database.close();
+      await Dexie.delete(browserWalletDatabaseName(SCOPE));
+      localStorage.setItem("bitcaster-onchain-deposit-waits", "{}");
+      localStorage.setItem("bitcaster-onchain-deposit-notices", "[]");
+      vi.restoreAllMocks();
+    }
   });
 });
 

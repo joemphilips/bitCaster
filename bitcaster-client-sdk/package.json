@@ -44,6 +44,10 @@
       "types": "./dist/nostrContactList.d.ts",
       "import": "./dist/nostrContactList.js"
     },
+    "./nostrExternalIdentity": {
+      "types": "./dist/nostrExternalIdentity.d.ts",
+      "import": "./dist/nostrExternalIdentity.js"
+    },
     "./nostrProfile": {
       "types": "./dist/nostrProfile.d.ts",
       "import": "./dist/nostrProfile.js"
@@ -355,6 +359,10 @@
     "./walletRecoveryStatus": {
       "types": "./dist/walletRecoveryStatus.d.ts",
       "import": "./dist/walletRecoveryStatus.js"
+    },
+    "./funderShareCashOut": {
+      "types": "./dist/funderShareCashOut.d.ts",
+      "import": "./dist/funderShareCashOut.js"
     },
     "./engineClient": {
       "types": "./dist/engineClient.d.ts",

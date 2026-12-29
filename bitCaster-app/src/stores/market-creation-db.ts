@@ -17,9 +17,10 @@ import { assertNever } from "../lib/enumDiscipline";
 /**
  * The fee state of a saved creation, read without its creator and mint binding.
  * `unpaid` means that the mint has not confirmed its registration and the
- * wallet has no record of its fee transfer. An unreadable record is `paid`.
+ * wallet has no record of its fee transfer. `registered` means that the mint
+ * confirmed and the engine did not. An unreadable record is `paid`.
  */
-export type BrowserMarketCreationPayment = "absent" | "unpaid" | "paid";
+export type BrowserMarketCreationPayment = "absent" | "unpaid" | "paid" | "registered";
 
 export async function readBrowserMarketCreationPayment(
   database: BitcasterDB,
@@ -31,7 +32,9 @@ export async function readBrowserMarketCreationPayment(
   let feeOperationRef: string | null;
   try {
     const record = snapshotMarketCreationPreparation(stored);
-    if (record.walletScopeId !== walletScopeId || stored.mintConfirmed !== false) return "paid";
+    if (record.walletScopeId !== walletScopeId) return "paid";
+    if (stored.mintConfirmed === true && stored.engineResult === null) return "registered";
+    if (stored.mintConfirmed !== false) return "paid";
     feeOperationRef = record.registration.feeOperationRef;
   } catch {
     return "paid";
@@ -44,11 +47,15 @@ export async function readBrowserMarketCreationPayment(
     : "paid";
 }
 
-/** Delete one saved creation that holds no payment. A creation that can hold a payment stays. */
-export async function discardUnpaidBrowserMarketCreation(
+/**
+ * Delete one saved creation that holds no payment. A creation that can hold a payment stays.
+ * Delete a registered one only when the engine can never list it.
+ */
+export async function discardBrowserMarketCreation(
   database: BitcasterDB,
   walletScopeId: string,
   creationId: string,
+  neverListed = false,
 ): Promise<void> {
   await database.transaction(
     "rw",
@@ -58,14 +65,17 @@ export async function discardUnpaidBrowserMarketCreation(
       switch (payment) {
         case "absent":
           return;
-        case "unpaid":
-          await database.marketCreations.delete([walletScopeId, creationId]);
-          return;
         case "paid":
           throw new Error("A saved creation with a fee payment cannot be discarded.");
+        case "registered":
+          if (!neverListed) throw new Error("The engine can still list this saved creation.");
+          break;
+        case "unpaid":
+          break;
         default:
           return assertNever(payment);
       }
+      await database.marketCreations.delete([walletScopeId, creationId]);
     },
   );
 }

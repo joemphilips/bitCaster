@@ -57,11 +57,7 @@ export interface StoredCreatorMarket {
   baseAsset: "sat";
   /** Immutable market price denominator selected at creation. */
   divisibility: ProductMarketDivisibility;
-  /**
-   * Percentage fee (0.0-1.0 scale matching `CreatedMarket.creatorFeePercent`)
-   * the user chose at wizard step 5. Kept client-side because fee accrual is
-   * stubbed for v1 and not tracked by the engine.
-   */
+  /** Creators have no fee. Older app versions refuse a synced record without this number. */
   creatorFeePercent: number;
   /** Oracle metadata captured when the creator used their own nsec-backed DLC oracle. */
   oracle?: StoredCreatorOracleMetadata;

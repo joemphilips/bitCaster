@@ -13,7 +13,7 @@ import {
 } from "@/lib/browserParticipationScoreDelivery";
 import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
-import { useWalletStore } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { ToastContainer } from "@/components/ui/Toast";
 import type { Comment } from "@/types/market-detail";
 import { MarketChatPanel } from "../MarketChatPanel";
@@ -202,7 +202,7 @@ beforeEach(() => {
   signIn(accountKey);
   mocks.sends = [];
   mocks.overlayRenders = 0;
-  useWalletStore.setState({ activeMintUrl: "https://mint.example" });
+  useWalletStore.setState({ activeMintUrl: DEFAULT_MINT_URL });
   storeBrowserAccount({ mode: "nip07", pairedPubkey: accountKey });
   mocks.getParticipationScore.mockResolvedValue({
     pubkey: accountKey,
@@ -705,11 +705,24 @@ describe("MarketChatPanel composer", () => {
     expect(composer()).toHaveValue("");
     // The minimum is 10 and the balance is 3. The wallet could pay the 20 Score buffer.
     expect(mocks.executeDelivery).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ mintUrl: "https://mint.example", requestedAmount: "7000" }),
+      expect.objectContaining({ mintUrl: DEFAULT_MINT_URL, requestedAmount: "7000" }),
     );
     expect(sentBodies).toHaveLength(2);
     expect(sentBodies[1]).toEqual(sentBodies[0]);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("pays no Score with the ecash of another mint and names the mint to select", async () => {
+    useWalletStore.setState({ activeMintUrl: "https://old-mint.example" });
+    renderPanel();
+    sendResponses.push(scoreRequired);
+    type("hello");
+    fireEvent.click(sendButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(new URL(DEFAULT_MINT_URL).host);
+    expect(composer()).toHaveValue("hello");
+    expect(mocks.claimPointer).not.toHaveBeenCalled();
+    expect(mocks.executeDelivery).not.toHaveBeenCalled();
   });
 
   it("sends and buys once when the form is submitted twice before it renders again", async () => {

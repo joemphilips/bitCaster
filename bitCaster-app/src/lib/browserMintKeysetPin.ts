@@ -1,4 +1,42 @@
-import type { Wallet as CashuWallet } from "@cashu/cashu-ts";
+import { KeyChain, Wallet as CashuWallet } from "@cashu/cashu-ts";
+import { activeBrowserWalletScopeId } from "./browserWalletProfile";
+import { isWalletCounterRecoveryComplete } from "../stores/proof-db";
+import type { WalletKeysetCounterReadinessLock } from "./cashu";
+
+/** Only for new outputs. Never reselect the keyset of a saved operation. */
+export async function refreshPlanKeyset(
+  wallet: { getKeyset(): { id: string } },
+  scopeId: string,
+  lock: WalletKeysetCounterReadinessLock = { profileLockHeld: true, custodyOwner: null },
+) {
+  if (!(wallet instanceof CashuWallet)) return;
+  const { mintUrl } = wallet.mint;
+  const { unit } = wallet;
+  const { keysets } = await wallet.mint.getKeySets();
+  const active = new Set(keysets.filter((k) => k.active && k.unit === unit).map((k) => k.id));
+  const cached = wallet.keyChain.getKeysets().filter((k) => k.isActive && k.hasKeys);
+  if (cached.length !== active.size || cached.some((k) => !active.has(k.id))) {
+    // Stage the new listing and active keys together. NUT-02 omits the CTF registry.
+    const keys = await wallet.mint.getKeys();
+    const cache = KeyChain.mintToCacheDTO(mintUrl, keysets, keys.keysets);
+    KeyChain.fromCache(wallet.mint, unit, cache).getCheapestKeyset();
+    cache.keysets.push(...wallet.keyChain.cache.keysets.filter((k) => k.conditional));
+    wallet.loadMintFromCache(wallet.getMintInfo().cache, cache);
+  }
+  const selected = wallet.getKeyset();
+  if (!selected.isActive || selected.conditional || !selected.verify())
+    throw new Error("Invalid active mint keyset");
+  const isCurrentProfile = () => activeBrowserWalletScopeId() === scopeId;
+  if (unit !== "msat" || !isCurrentProfile()) return;
+  const keysetId = selected.id;
+  if (
+    !(await isWalletCounterRecoveryComplete({ scopeId, mintUrl, unit, keysetId, isCurrentProfile }))
+  ) {
+    // A rotation can introduce a counter range after the startup scan.
+    const { recoverKeysetCountersForMint } = await import("./cashu");
+    await recoverKeysetCountersForMint(mintUrl, { unit, keysetId, ...lock });
+  }
+}
 
 /** A copy of the active keyset when a mint preparation starts. */
 export interface PinnedMintKeyset {

@@ -71,6 +71,7 @@ function outgoingCashuActivityDisposition(
     }
     case 'refused':
       return { amountSubunits: 0, status: 'Failed', failureReason: 'Refused by the mint' }
+    case 'recipient-rejected':
     case 'recipient-acknowledged':
       throw new Error('Cashu bearer withdrawal has recipient acknowledgement')
     default:

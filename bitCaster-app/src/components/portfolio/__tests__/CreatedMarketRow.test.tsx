@@ -11,8 +11,6 @@ function fixture(overrides: Partial<CreatedMarket> = {}): CreatedMarket {
     imageUrl: "https://example.test/thumb.png",
     status: "active",
     volume: 0,
-    creatorFeesEarned: 0,
-    creatorFeePercent: 0,
     baseAsset: "sat",
     divisibility: 1_000,
     ...overrides,
@@ -20,31 +18,18 @@ function fixture(overrides: Partial<CreatedMarket> = {}): CreatedMarket {
 }
 
 describe("CreatedMarketRow", () => {
-  it("hides the fee row when creatorFeePercent is 0 (P7 §/creator regression)", () => {
-    render(<CreatedMarketRow market={fixture({ creatorFeePercent: 0 })} />);
-    // The pre-fix UI rendered "0% fee" or "0.02% fee" — both must be absent.
-    expect(screen.queryByText(/% fee/i)).toBeNull();
-  });
-
-  it("renders the fee row when creatorFeePercent > 0 (future engine fee model)", () => {
-    render(<CreatedMarketRow market={fixture({ creatorFeePercent: 1.5 })} />);
-    expect(screen.getByText(/1\.5% fee/i)).toBeInTheDocument();
-  });
-
-  it("formats created-market volume and fees with the market unit", () => {
+  it("formats created-market volume with the market unit", () => {
     render(
       <CreatedMarketRow
         market={fixture({
           baseAsset: "sat",
           volume: 2_500,
-          creatorFeesEarned: 125,
           status: "resolved",
         })}
       />,
     );
 
     expect(screen.getByText("Vol: 2.5 sats")).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: "0.125 sats" })).toBeInTheDocument();
   });
 
   it.each([

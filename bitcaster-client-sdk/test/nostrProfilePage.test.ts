@@ -23,6 +23,7 @@ import {
 } from '../src/nostrProfilePage.ts'
 import {
   MAX_NOSTR_PROFILE_CONTENT_BYTES,
+  MAX_NOSTR_PROFILE_RELAY_FRAMES,
   MAX_NOSTR_PROFILE_TRANSPORT_BYTES,
   NostrRelayFrameTooLargeError,
 } from '../src/nostrProfile.ts'
@@ -282,7 +283,7 @@ test('public profile reads use at most the first three normalized relays', () =>
   )
 })
 
-test('a page read sends one request to each relay with the kind 0, kind 3 and note filters', async () => {
+test('a page read sends one request to each relay with all four filters', async () => {
   const { query, calls } = relayQuery({})
   await readPage(query)
   assert.deepEqual(
@@ -295,13 +296,13 @@ test('a page read sends one request to each relay with the kind 0, kind 3 and no
       { kinds: [0], authors: [pubkey], limit: 1, until },
       { kinds: [3], authors: [pubkey], limit: 1, until },
       { kinds: [1], authors: [pubkey], limit: MAX_NOSTR_RECENT_NOTES, until },
+      { kinds: [10011], authors: [pubkey], limit: 1, until },
     ])
-    // The sum of the three former reads: 64 profile frames, 8 follow-list frames and
-    // 32 note frames; 8 MiB + 8 MiB + 4 MiB in total; the largest frame is a follow list.
+    // Eight identity frames of 128 KiB add 1 MiB to the previous 20 MiB.
     assert.deepEqual(call.bounds, {
       maxFrameBytes: 1_048_576,
-      maxFrames: 104,
-      maxTotalBytes: 20_971_520,
+      maxFrames: 112,
+      maxTotalBytes: 22_020_096,
     })
   }
 })
@@ -449,6 +450,7 @@ test('a page read reports not-found, survives a failed relay and throws when all
     metadata: { status: 'not-found' },
     follows: { status: 'not-found' },
     notes: [],
+    externalIdentities: [],
   })
   const failing = relayQuery({ [relays[0]!]: new Error('down') })
   await assert.rejects(readPage(failing.query, [relays[0]!]), {
@@ -478,6 +480,8 @@ test('a relay that sends more events of one kind than its filter bound fails', a
   const lists = Array.from({ length: MAX_NOSTR_FOLLOW_LIST_RELAY_FRAMES + 1 }, (_, i) =>
     signed(3, '', 10 + i),
   )
+  const profiles = Array(MAX_NOSTR_PROFILE_RELAY_FRAMES + 1).fill(signed(0, '{}', 10))
+  await assert.rejects(readPage(relayQuery({ [relays[0]!]: profiles }).query, [relays[0]!]))
   const tooMany = relayQuery({ [relays[0]!]: lists })
   await assert.rejects(readPage(tooMany.query, [relays[0]!]))
   const notes = Array.from({ length: MAX_NOSTR_NOTE_RELAY_FRAMES + 1 }, (_, i) =>
@@ -607,4 +611,20 @@ test('public key parser accepts hex in any case and npub, and rejects other iden
     'unknown',
   ])
     assert.equal(parseNostrPublicKey(value), null, value.slice(0, 12))
+})
+
+test('the page shows only claims of the newest verified identity list within its bounds', async () => {
+  const list = (time: number, proof: string, content = '') =>
+    signed(10011, content, time, [['i', 'twitter:alice', proof]])
+  const { query } = relayQuery({
+    [relays[0]!]: [list(10, '1'), list(now + 3601, '3'), list(30, '4', 'x'.repeat(65537))],
+    [relays[1]!]: [list(20, '2'), { ...list(40, '5'), sig: '0'.repeat(128) }],
+  })
+  assert.deepEqual((await readPage(query)).externalIdentities, [
+    { platform: 'twitter', identity: 'alice', proof: '2' },
+  ])
+  const removed = relayQuery({ [relays[0]!]: [list(10, '1'), signed(10011, '', 11)] })
+  assert.deepEqual((await readPage(removed.query)).externalIdentities, [])
+  const flood = relayQuery({ [relays[0]!]: Array(9).fill(list(1, '1')) })
+  await assert.rejects(readPage(flood.query, [relays[0]!]))
 })

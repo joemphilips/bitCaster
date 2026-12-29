@@ -29,7 +29,9 @@ vi.mock("@/lib/cashu", () => ({
 }));
 vi.mock("@/lib/browserDurableOutgoingCashuTransfer", () => ({
   BEARER_WITHDRAWAL_TRANSFER_PREFIX: "bearer-withdrawal:",
-  classifyBrowserDurableOutgoingBearerTransfer: mocks.classify,
+  classifyBrowserDurableOutgoingBearerTransfer: async (...args: unknown[]) => ({
+    transfer: await mocks.classify(...args),
+  }),
   browserOutgoingCashuTransferRow: vi.fn((scopeId, transfer) => ({ scopeId, transfer })),
   executeBrowserDurableOutgoingCashuTransfer: mocks.execute,
   findBrowserDurableOutgoingBearerTransfer: mocks.find,

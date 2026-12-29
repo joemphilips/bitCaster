@@ -1,7 +1,9 @@
 import {
   Component,
   useEffect,
+  useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -9,15 +11,30 @@ import {
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { nip19 } from "nostr-tools";
-import { BadgeCheck, Globe, MessageCircle, UserCheck, UserPlus } from "lucide-react";
+import {
+  AppWindow,
+  BadgeCheck,
+  ChevronDown,
+  Copy,
+  Globe,
+  MessageCircle,
+  UserCheck,
+  UserPlus,
+} from "lucide-react";
 import {
   parseNostrPublicKey,
   type NostrFollowCount,
   type NostrProfilePageMetadata,
   type NostrProfilePageSnapshot,
+  type NostrRecentNote,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import type { NostrProfileIndexerStats } from "@bitcaster/client-sdk/primalProfileIndexer";
+import {
+  externalIdentityProofUrl,
+  type ExternalIdentityClaim,
+} from "@bitcaster/client-sdk/nostrExternalIdentity";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
+import { copyNpub } from "@/lib/copyNpub";
 import { usePublicCommentProfiles } from "@/lib/usePublicCommentProfiles";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 import { useAbortableLoad, type Loadable } from "@/hooks/useAbortableLoad";
@@ -27,6 +44,7 @@ import { getMarketThumbnail, getMarkets } from "@/lib/markets";
 import { MARKET_RESOLUTION_LABEL_KEYS, marketResolutionState } from "@/lib/marketResolution";
 import {
   loadNip05Verification,
+  loadIndexedNotes,
   loadProfileIndexerStats,
   loadProfilePage,
   profilePageRelayUrls,
@@ -38,6 +56,11 @@ import type { Market } from "@/types/market";
 import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
 import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
 import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostrSignerRevision";
+import {
+  LinkedAccount,
+  LinkedAccounts,
+  type LinkedAccountsProps,
+} from "@/components/settings/LinkedAccounts";
 import { NostrProfilePanel } from "@/components/settings/NostrProfilePanel";
 import { refreshNostrProfile } from "@/lib/identityOps";
 
@@ -104,16 +127,40 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
     s.nostrProfile?.pubkey === pubkey ? s.nostrProfile : null,
   );
   const relayKey = JSON.stringify([pubkey, relays, ownProfile]);
-  const page = useAbortableLoad(relayKey, (signal) => loadProfilePage(pubkey, relays, signal));
+  // The links stay during a new read of the page, so a visit checks each link once.
+  const [links, setLinks] = useState<readonly ExternalIdentityClaim[]>([]);
+  const linkChanges = useRef(0);
+  const page = useAbortableLoad(relayKey, async (signal) => {
+    const changes = linkChanges.current;
+    const value = await loadProfilePage(pubkey, relays, signal);
+    // The list that this page published during the read is newer.
+    if (!signal.aborted && changes === linkChanges.current) setLinks(value.externalIdentities);
+    return value;
+  });
   const indexer = useAbortableLoad(`${pubkey} ${indexerEnabled}`, (signal) =>
     loadProfileIndexerStats(pubkey, indexerEnabled, signal),
   );
+  // Many people publish on other relays than the selected ones.
+  const relaysHaveNoNote = page.status === "ready" && page.value.notes.length === 0;
+  const askIndexer = indexerEnabled && relaysHaveNoNote;
+  const indexedNotes = useAbortableLoad(`${relayKey} ${askIndexer}`, (signal) =>
+    askIndexer ? loadIndexedNotes(pubkey, signal) : Promise.resolve([]),
+  );
   return (
     <>
-      <ProfileHeader pubkey={pubkey} page={page} indexer={indexer} />
+      <ProfileHeader
+        pubkey={pubkey}
+        page={page}
+        indexer={indexer}
+        links={links}
+        onLinksChange={(claims) => {
+          linkChanges.current += 1;
+          setLinks(claims);
+        }}
+      />
       <ProfileMarkets pubkey={pubkey} role="oracle" />
       <ProfileMarkets pubkey={pubkey} role="creator" />
-      <RecentNotes page={page} />
+      <RecentNotes page={page} indexed={askIndexer ? indexedNotes : null} />
     </>
   );
 }
@@ -127,7 +174,7 @@ async function saveBrowserNostrProfileEdit(patch: NostrProfileEditorPatch, signa
   return adapter.saveBrowserNostrProfileEdit(patch, signal);
 }
 
-function OwnProfile() {
+function OwnProfile(links: LinkedAccountsProps) {
   const signerRevision = useSyncExternalStore(
     subscribeToNostrSignerRevision,
     getNostrSignerRevision,
@@ -135,9 +182,8 @@ function OwnProfile() {
   const profile = useSettingsStore((s) => s.nostrProfile);
   const status = useSettingsStore((s) => s.nostrProfileFetchStatus);
   return (
-    <div className="mt-4">
+    <div key={signerRevision} className="mt-4">
       <NostrProfilePanel
-        key={signerRevision}
         profile={profile}
         status={status}
         retry={refreshNostrProfile}
@@ -145,6 +191,7 @@ function OwnProfile() {
         load={loadBrowserNostrProfileEdit}
         save={saveBrowserNostrProfileEdit}
       />
+      <LinkedAccounts {...links} />
     </div>
   );
 }
@@ -153,10 +200,14 @@ function ProfileHeader({
   pubkey,
   page,
   indexer,
+  links,
+  onLinksChange,
 }: {
   pubkey: string;
   page: Loadable<NostrProfilePageSnapshot>;
   indexer: Loadable<NostrProfileIndexerStats | null>;
+  links: readonly ExternalIdentityClaim[];
+  onLinksChange: LinkedAccountsProps["onChange"];
 }) {
   const { t } = useTranslation();
   const own = useConnectedSignerPubkey() === pubkey;
@@ -230,6 +281,10 @@ function ProfileHeader({
           </p>
         )}
         {profile?.nip05 && <Nip05Address address={profile.nip05} pubkey={pubkey} />}
+        {!own &&
+          links.map((claim) => (
+            <LinkedAccount key={externalIdentityProofUrl(claim)} claim={claim} pubkey={pubkey} />
+          ))}
         {profile?.displayName && (
           <div className="mt-1 flex items-center gap-1 text-slate-500 dark:text-slate-400">
             <span className="font-mono text-xs" title={npub}>
@@ -245,7 +300,7 @@ function ProfileHeader({
           indexer={indexer}
         />
         <ProfileReadState page={page} />
-        {own && <OwnProfile />}
+        {own && <OwnProfile pubkey={pubkey} claims={links} onChange={onLinksChange} />}
         {page.status === "loading" && (
           <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
             {t("userProfile.loading")}
@@ -371,17 +426,98 @@ function FollowButton({ pubkey }: { pubkey: string }) {
   );
 }
 
-/** A NIP-21 link: a Nostr app opens the profile. Without one, the user copies the npub. */
+const CONTACT_ROW_CLASSES =
+  "flex w-full items-center gap-2 px-4 py-3 text-left text-sm text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 dark:text-slate-300 dark:hover:bg-slate-700";
+
+/**
+ * A page cannot find out if a Nostr app is installed, so the user selects. The
+ * web page needs no app and no account. Nothing goes to it before the click.
+ */
 function ContactOnNostr({ npub }: { npub: string }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const menuId = useId();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // The selected row goes away, so the button gets the focus back.
+  const closeToTrigger = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeToTrigger();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
   return (
-    <a
-      href={`nostr:${npub}`}
-      className={`${PROFILE_ACTION_CLASSES} border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800`}
+    <div
+      ref={rootRef}
+      className="relative"
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (!relatedTarget || currentTarget.contains(relatedTarget)) return;
+        // Safari gives the focus to an ancestor when the user presses the mouse on a row.
+        if (!relatedTarget.contains(currentTarget)) setOpen(false);
+      }}
     >
-      <MessageCircle aria-hidden="true" className="h-4 w-4" />
-      {t("userProfile.contactOnNostr")}
-    </a>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen(!open)}
+        className={`${PROFILE_ACTION_CLASSES} w-full border-slate-300 text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-800`}
+      >
+        <MessageCircle aria-hidden="true" className="h-4 w-4" />
+        {t("userProfile.contactOnNostr")}
+        <ChevronDown aria-hidden="true" className="h-4 w-4 text-slate-500" />
+      </button>
+      {open && (
+        <div
+          id={menuId}
+          role="group"
+          aria-label={t("userProfile.contactOnNostr")}
+          className="absolute right-0 top-full z-20 mt-2 w-56 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800"
+        >
+          <a
+            href={`https://njump.me/${npub}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={closeToTrigger}
+            className={CONTACT_ROW_CLASSES}
+          >
+            <Globe aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t("userProfile.viewOnWeb")}
+          </a>
+          <a href={`nostr:${npub}`} onClick={closeToTrigger} className={CONTACT_ROW_CLASSES}>
+            <AppWindow aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t("userProfile.openInNostrApp")}
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              closeToTrigger();
+              void copyNpub(npub, t("userProfile.npubCopied"), t("userProfile.npubCopyFailed"));
+            }}
+            className={CONTACT_ROW_CLASSES}
+          >
+            <Copy aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t("userProfile.copyNpub")}
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -468,16 +604,24 @@ function ProfileSection({
   );
 }
 
-function RecentNotes({ page }: { page: Loadable<NostrProfilePageSnapshot> }) {
+function RecentNotes({
+  page,
+  indexed,
+}: {
+  page: Loadable<NostrProfilePageSnapshot>;
+  /** The notes of the indexer, or null when the relays have notes or the indexer is off. */
+  indexed: Loadable<NostrRecentNote[]> | null;
+}) {
   const { t } = useTranslation();
-  const notes = page.status === "ready" ? page.value.notes : [];
+  const relayNotes = page.status === "ready" ? page.value.notes : [];
+  const notes = indexed?.status === "ready" ? indexed.value : relayNotes;
+  const loading = page.status === "loading" || indexed?.status === "loading";
+  const unavailable = page.status === "unavailable" || indexed?.status === "unavailable";
   return (
     <ProfileSection id="profile-notes-heading" title={t("userProfile.notes")}>
-      {page.status === "loading" && <SectionMessage>{t("common.loading")}</SectionMessage>}
-      {page.status === "unavailable" && (
-        <SectionMessage>{t("userProfile.notesUnavailable")}</SectionMessage>
-      )}
-      {page.status === "ready" && notes.length === 0 && (
+      {loading && <SectionMessage>{t("common.loading")}</SectionMessage>}
+      {unavailable && <SectionMessage>{t("userProfile.notesUnavailable")}</SectionMessage>}
+      {!loading && !unavailable && notes.length === 0 && (
         <SectionMessage>{t("userProfile.noNotes")}</SectionMessage>
       )}
       {notes.length > 0 && (

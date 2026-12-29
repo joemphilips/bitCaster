@@ -703,6 +703,15 @@ export async function getActiveRegularKeyset(
   wallet: Pick<RedeemWallet, 'mint'>,
   unit: string,
 ): Promise<MintKeys> {
+  return getVerifiedRegularKeyset(wallet, unit)
+}
+
+/** With an exact ID, verify historical signatures even after keyset rotation. */
+export async function getVerifiedRegularKeyset(
+  wallet: Pick<RedeemWallet, 'mint'>,
+  unit: string,
+  originalId?: string,
+): Promise<MintKeys> {
   if (!wallet.mint?.getKeySets || !wallet.mint.getKeys) {
     throw new Error('Cashu wallet adapter does not expose mint keyset lookup')
   }
@@ -710,11 +719,12 @@ export async function getActiveRegularKeyset(
   const regularMetadata = metadataResponse.keysets.find(
     (candidate) =>
       candidate.unit === unit &&
-      candidate.active === true &&
+      (originalId === undefined ? candidate.active === true : candidate.id === originalId) &&
       candidate.conditional === undefined &&
       isCanonicalNut02V2KeysetId(candidate.id),
   )
   if (!regularMetadata) {
+    if (originalId !== undefined) throw new Error('Missing original regular keyset')
     const nonCanonical = metadataResponse.keysets.find(
       (candidate) =>
         candidate.unit === unit && candidate.active === true && candidate.conditional === undefined,
@@ -733,7 +743,7 @@ export async function getActiveRegularKeyset(
     !keyset ||
     keyset.id !== regularMetadata.id ||
     keyset.unit !== unit ||
-    keyset.active === false ||
+    (originalId === undefined && keyset.active === false) ||
     keyset.conditional !== undefined ||
     !isCanonicalNut02V2KeysetId(keyset.id) ||
     (keyset.input_fee_ppk !== undefined && keyset.input_fee_ppk !== metadataFee) ||

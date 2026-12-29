@@ -8,6 +8,12 @@ import type { Position } from "@/types/portfolio";
 const COND = "d".repeat(64);
 const controlled = vi.hoisted(() => ({ positions: [] as Position[] }));
 
+vi.mock("@/hooks/useFunderShares", () => ({
+  useFunderShares: () => ({ shares: [], cashOut: vi.fn() }),
+}));
+vi.mock("@/hooks/useRefusedFundings", () => ({
+  useRefusedFundings: () => ({ fundings: [], takeBack: vi.fn() }),
+}));
 vi.mock("../usePortfolioState", async () => {
   const { useState } = await import("react");
   return {

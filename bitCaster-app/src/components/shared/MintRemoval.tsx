@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import { cashuAmountToMarketSubunits } from "@bitcaster/client-sdk/marketUnits";
 import { useWalletStore } from "@/stores/wallet";
-import { getCanonicalCurrentProofs, isCtfProof } from "@/stores/proof-db";
+import { getCanonicalCurrentProofs, hasOpenFunderShare, isCtfProof } from "@/stores/proof-db";
 import { normalizeUrl } from "@/lib/url";
 import { formatAmount } from "@/lib/formatAmount";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
@@ -28,6 +28,8 @@ async function readMintRemovalRefusal(
   t: Translate,
 ): Promise<string | null> {
   if (scopeId === null) return null;
+  // Check the journal first. A concurrent close replaces an open share with proofs.
+  if (await hasOpenFunderShare(scopeId, mintUrl)) return t("mintDetail.removeBlockedTransfer");
   const proofs = await getCanonicalCurrentProofs(scopeId);
   // Without a complete proof read, the balance is unknown. Removal stays refused.
   if (proofs === null) return t("wallet.operationFailed");

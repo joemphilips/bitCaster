@@ -161,25 +161,32 @@ test('default reclaim counter CAS conflict reclassifies and retains one reclaim 
     let attempts = 0
     let id: string | undefined
     const checks = f.proofStateRequests.length
-    await f.coordinator.reclaim({
-      transferId: f.transfer.transferId,
-      wallet,
-      prepareReceive: async (token, operationId) => {
-        id ??= operationId
-        assert.equal(operationId, id)
-        const beforeDraft = await rows(f.directory)
-        const result = await preparation(f, token, operationId)
-        assert.deepEqual(await rows(f.directory), beforeDraft)
-        if (attempts++ === 0)
-          await reserveDaemonKeysetCounter(
-            result.prepared.operation.derivationRange!.keysetId,
-            1,
-            { fence: f.fence, observedAtMs: Date.now() },
-            { normalizedMint: MINT, unit: 'msat' },
-          )
-        return result
-      },
-    })
+    const reclaim = (conflicts: number) =>
+      f.coordinator.reclaim({
+        transferId: f.transfer.transferId,
+        wallet,
+        prepareReceive: async (token, operationId) => {
+          id ??= operationId
+          assert.equal(operationId, id)
+          const beforeDraft = await rows(f.directory)
+          const result = await preparation(f, token, operationId)
+          assert.deepEqual(await rows(f.directory), beforeDraft)
+          if (attempts++ < conflicts)
+            await reserveDaemonKeysetCounter(
+              result.prepared.operation.derivationRange!.keysetId,
+              1,
+              { fence: f.fence, observedAtMs: Date.now() },
+              { normalizedMint: MINT, unit: 'msat' },
+            )
+          return result
+        },
+      })
+    await assert.rejects(reclaim(3), /counter snapshot changed/)
+    assert.equal(attempts, 3)
+    assert.equal((await f.coordinator.loadTransfer(f.transfer.transferId))?.reclaim, null)
+    id = undefined
+    attempts = 0
+    await reclaim(1)
     assert.equal(attempts, 2)
     assert.equal((await f.coordinator.loadTransfer(f.transfer.transferId))?.reclaim?.reclaimId, id)
     assert.ok(f.proofStateRequests.length >= checks + 3)
@@ -193,6 +200,21 @@ test('a changed classified snapshot refuses its draft before counters or journal
   try {
     const before = await rows(f.directory)
     const wallet = await classificationWallet(f)
+    const transferId = f.transfer.transferId
+    await assert.rejects(
+      f.coordinator.reclaim({
+        transferId,
+        wallet,
+        prepareReceive: async (token, id) => {
+          const result = await preparation(f, token, id)
+          const { transcript, operation } = result.prepared
+          await transcript.counterSource.reserve(operation.derivationRange!.keysetId, 1)
+          return result
+        },
+      }),
+      /transcript/,
+    )
+    assert.deepEqual(await rows(f.directory), before)
     await assert.rejects(
       f.coordinator.reclaim({
         transferId: f.transfer.transferId,
@@ -228,6 +250,16 @@ test('original send journal linkage corruption refuses before classification or 
       ).run(foreign, f.transfer.transferId)
     })
     await assert.rejects(f.reclaim(), /original send journal conflicts/)
+    let loads = 0
+    await assert.rejects(
+      f.coordinator.recoverDue({
+        walletFor: async () => {
+          loads++
+          return classificationWallet(f)
+        },
+      }),
+    )
+    assert.equal(loads, 0)
     assert.deepEqual(await rows(f.directory), before)
     assert.equal(f.proofStateRequests.length, checks)
   } finally {
@@ -360,7 +392,19 @@ test('all-spent default bearer reclaim and its terminal retry allocate no counte
   try {
     const before = await rows(f.directory)
     const swaps = f.counts.swaps
-    f.control.state = 'SPENT' as import('@cashu/cashu-ts').CheckStateEnum
+    const wallet = await classificationWallet(f)
+    const transferId = f.transfer.transferId
+    const result = await f.coordinator.reclaim({
+      transferId,
+      wallet,
+      prepareReceive: async (token, id) => {
+        const draft = await preparation(f, token, id)
+        f.control.state = 'SPENT' as import('@cashu/cashu-ts').CheckStateEnum
+        await f.coordinator.classifyBearerTransfer({ transferId, wallet })
+        return draft
+      },
+    })
+    assert.equal(result.deliveryState, 'bearer-spent')
     await f.reclaim()
     assert.equal(
       (await f.coordinator.loadTransfer(f.transfer.transferId))?.deliveryState,

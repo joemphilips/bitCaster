@@ -8,7 +8,7 @@ import { deriveNostrKeyPair, getNostrNprofile } from "@/lib/nip17";
 import { normalizeUrl } from "@/lib/url";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { useSettingsStore } from "@/stores/settings";
-import { useWalletStore, type StoredMint } from "@/stores/wallet";
+import { DEFAULT_MINT_URL, useWalletStore, type StoredMint } from "@/stores/wallet";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import {
   COLLATERAL_UNIT_REGISTRY,
@@ -25,7 +25,7 @@ import {
 import { resolveTokenImportKeysets } from "@/lib/tokenImportKeysetResolver";
 import { usePaymentRequestInbox } from "@/stores/paymentRequestInbox";
 
-export type WalletIngressSource = "paste" | "scan" | "nip17";
+export type WalletIngressSource = "paste" | "scan" | "nip17" | "reclaim";
 
 const BROWSER_TOKEN_IMPORT_MAX_PROOFS = 128;
 
@@ -67,6 +67,13 @@ export async function refreshMintInfoWithoutActivating(url: string): Promise<voi
 
 export function userSwitchActiveMint(url: string): void {
   useWalletStore.getState()._setActiveMint(url);
+}
+
+/** Select the mint of the markets. A stored mint needs no connection. */
+export async function userSelectMarketMint(): Promise<void> {
+  if (getKnownMints().some((mint) => mint.url === DEFAULT_MINT_URL))
+    userSwitchActiveMint(DEFAULT_MINT_URL);
+  else await userAddAndSelectMint(DEFAULT_MINT_URL);
 }
 
 export function userRemoveMint(url: string): void {

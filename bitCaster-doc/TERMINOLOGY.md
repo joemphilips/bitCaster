@@ -42,6 +42,8 @@ site gets another language.
 | Bot that quotes both sides of a market                        | market maker          | マーケットメーカー         |
 | Non-refundable budget given to the market maker               | funding               | 資金提供                   |
 | Depth available to trade against                              | liquidity             | 流動性                     |
+| Part of the market maker's fees that its funders earn         | share of the fees     | 手数料の分配               |
+| Portfolio badge for that part                                 | Liquidity             | 流動性提供                 |
 | The daemon's record of each proof that it can spend           | custody record        | カストディ記録             |
 | Live conversation of one market                               | market chat           | チャット                   |
 | Trade comment shown in the market chat with its trade amount  | super chat            | スーパーチャット           |

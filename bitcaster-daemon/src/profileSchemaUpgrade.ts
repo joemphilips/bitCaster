@@ -87,23 +87,30 @@ function release5aRangePreparationsTableSql(): string {
     .replace(FINAL_PAIRING_CHECK, RELEASE_5A_PAIRING_CHECK)
 }
 
-/** The version 16 to 19 outgoing transfer table: the final table without `refused`. */
-function release9OutgoingTransfersTableSql(): string {
+/** The version 16 to 20 outgoing transfer tables. */
+function previousOutgoingTransfersTableSql(version: number): string {
   const finalSql = finalStatement(`CREATE TABLE ${OUTGOING_TRANSFERS_TABLE} (`)
   if (finalSql.split(REFUSED_STATE).length !== 4) {
     throw new Error('profile schema outgoing transfer CHECKs changed')
   }
-  return finalSql.replaceAll(REFUSED_STATE, '')
+  const v20 = finalSql
+    .replace(
+      `AND (delivery_state IN ('prepared', 'delivery-pending', 'recipient-acknowledged')
+          OR (funding_sequence = 1 AND delivery_state IN ('recipient-rejected', 'bearer-spent', 'reclaim-prepared', 'reclaimed')))`,
+      "AND delivery_state IN ('prepared', 'delivery-pending', 'recipient-acknowledged')",
+    )
+    .replaceAll(", 'recipient-rejected'", '')
+  return version === 20 ? v20 : v20.replaceAll(REFUSED_STATE, '')
 }
 
-/** The complete version 16 to 19 schema. Its manifest digest proves the reconstruction. */
+/** The complete version 16 to 20 schema. Its manifest digest proves the reconstruction. */
 export function release5aProfileSchemaSql(version = 16): readonly string[] {
   const finalMarker = profileSchemaMarkerTableSql(FINAL_PROFILE_SCHEMA_VERSION)
   const finalTable = finalRangePreparationsTableSql()
   const finalOutgoingTable = finalStatement(`CREATE TABLE ${OUTGOING_TRANSFERS_TABLE} (`)
   const previous = FINAL_PROFILE_SCHEMA_SQL.filter(
     (sql) =>
-      !MELT_FAILURE_ANSWER_SCHEMA.includes(sql) &&
+      (version >= 20 || !MELT_FAILURE_ANSWER_SCHEMA.includes(sql)) &&
       (version >= 19 || !MELT_SCHEMA.includes(sql)) &&
       (version >= 18 || !ONCHAIN_SCHEMA.includes(sql)),
   )
@@ -112,7 +119,7 @@ export function release5aProfileSchemaSql(version = 16): readonly string[] {
       return profileSchemaMarkerTableSql(version)
     }
     if (version === 16 && statement === finalTable) return release5aRangePreparationsTableSql()
-    if (statement === finalOutgoingTable) return release9OutgoingTransfersTableSql()
+    if (statement === finalOutgoingTable) return previousOutgoingTransfersTableSql(version)
     return statement
   })
 }
@@ -148,6 +155,7 @@ export function getRelease5aProfileSchemaManifest(version = 16): ProfileSchemaMa
       16: RELEASE_5A_PROFILE_SCHEMA_MANIFEST_DIGEST,
       17: '233feceb8902a49f393e9e80a51dd6656a06a2f5d3199a0d6b997e1e33184dbb',
       18: 'b5b2ffaf061f5e5c35da878235f28ed2832a8fa251dd4622929e68108bf19c6a',
+      20: 'd00ac1a4d8c9c0b7d4af66b67d2800679be6f54b1c4bb9ce6914f815a0534659',
       19: '890c5925f3e01e5dcf66d27e81ccf29f3ebc47e9f4ec2cf397dd8c31e93dd094',
     }[version]
     if (digest !== expected) {
@@ -173,7 +181,7 @@ export async function assertUpgradeableProfile(
     )
     if (!wal?.isFile()) throw error
   }
-  for (const version of [16, 17, 18, 19, FINAL_PROFILE_SCHEMA_VERSION]) {
+  for (const version of [16, 17, 18, 19, 20, FINAL_PROFILE_SCHEMA_VERSION]) {
     try {
       return await withValidatedDaemonProfileReadSnapshot(
         directory,
@@ -212,10 +220,10 @@ function checkpoint(database: DatabaseSync) {
     throw new Error('daemon profile upgrade checkpoint did not complete')
 }
 
-/** Upgrade 16 to 19 or finish a committed upgrade under the daemon run lock. */
+/** Upgrade versions 16 through 20 or finish a committed upgrade under the daemon run lock. */
 export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 'upgraded' {
   const version = readUserVersion(database)
-  if (version < 16 || version > 19) {
+  if (version < 16 || version > 20) {
     validateOpenProfileDatabase(database, getFinalProfileSchemaManifest())
     checkpoint(database)
     return 'current'
@@ -234,9 +242,10 @@ export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 
       rebuildTable(database, OUTGOING_TRANSFERS_TABLE)
       if (version < 18) for (const sql of ONCHAIN_SCHEMA) database.exec(sql)
       if (version < 19) for (const sql of MELT_SCHEMA) database.exec(sql)
-      for (const sql of MELT_FAILURE_ANSWER_SCHEMA) database.exec(sql)
+      if (version < 20) for (const sql of MELT_FAILURE_ANSWER_SCHEMA) database.exec(sql)
       // Versions 16 to 19 stored the NUT-02 seconds for proof imports only.
-      database.exec(`UPDATE custody_operations SET keyset_expiry_ms = keyset_expiry_ms * 1000
+      if (version < 20)
+        database.exec(`UPDATE custody_operations SET keyset_expiry_ms = keyset_expiry_ms * 1000
         WHERE semantic_kind = 'generic-receive' AND wallet_stage = 'receive'
           AND request_path = '/internal/custody/completed-proof-import'
           AND retained_operation_key GLOB 'completed-proof-import:*'
@@ -298,7 +307,7 @@ function rebuildTable(database: DatabaseSync, table: string): void {
 }
 
 /**
- * Upgrades the profile database of `directory` when it holds version 16 to 19. A
+ * Upgrades the profile database of `directory` when it holds version 16 to 20. A
  * missing database is left to the validator. The caller holds the run lock.
  */
 export async function upgradeDaemonProfileSchema(

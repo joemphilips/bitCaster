@@ -519,6 +519,13 @@ export class DurableCustodyTransactionSqlite implements DurableCustodyTransactio
       if (operation.operation.state === 'reconciled' || operation.operation.state === 'aborted') {
         continue
       }
+      // Only an explicit user action may resume an output-only funder share.
+      if (
+        operation.operation.semanticKind === 'generic-receive' &&
+        operation.operation.reservation.inputs.length === 0 &&
+        operation.operation.retainedOperationKey.startsWith('funder-share:')
+      )
+        continue
       const estimatedBytes = new TextEncoder().encode(JSON.stringify(operation)).length
       this.#database
         .prepare(

@@ -23,7 +23,7 @@ When you create a market, you promise to report its result. That promise is sign
 
 Three things follow. The key has to be stored in the browser, because a signing extension cannot sign results. You need to [back it up](/technical/reference/wallet-recovery/#back-up-your-nostr-key-separately), because without it you cannot report the result. And you must never sign two different results for the same market, because doing so exposes your private key.
 
-Traders will judge the market by your name. See [Market resolution](/user-guide/core-concepts/resolution/).
+Traders will judge the market by your name. A Nostr account with no posts gives them little to go on, so post something there first. You can also link your X or GitHub account on **My page**. Everyone can see the link, and it shows traders that the same person controls both accounts. See [Market resolution](/user-guide/core-concepts/resolution/).
 
 ## What it costs
 
@@ -31,9 +31,7 @@ The mint can charge a registration fee, and the app shows it before you pay. You
 
 ## Getting trading started
 
-A new market has an empty order book, so nobody can trade yet. You can fix that by [funding the market maker](/user-guide/core-concepts/funding-bot-liquidity/), a bot that posts buy and sell orders. It is optional, anyone can do it, and it is not refundable.
-
-Refunds, and a share of the fee income for funders, are planned for a later release.
+A new market has an empty order book, so nobody can trade yet. You can fix that by [funding the market maker](/user-guide/core-concepts/funding-bot-liquidity/), a bot that posts buy and sell orders. It is optional, anyone can do it, and it is not refundable. In return, funders earn a share of the bot's fees.
 
 ## After the event
 

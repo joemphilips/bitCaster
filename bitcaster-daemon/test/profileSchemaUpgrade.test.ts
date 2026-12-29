@@ -135,7 +135,7 @@ test('the reconstructed version 16 schema equals the frozen release 5a manifest'
   // The digest check inside the getter proves an exact reconstruction.
   assert.equal(getRelease5aProfileSchemaManifest().userVersion, RELEASE_5A_PROFILE_SCHEMA_VERSION)
   assert.equal(getFinalProfileSchemaManifest().userVersion, FINAL_PROFILE_SCHEMA_VERSION)
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, RELEASE_5A_PROFILE_SCHEMA_VERSION + 4)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, RELEASE_5A_PROFILE_SCHEMA_VERSION + 5)
 })
 
 test('version 17 upgrades to an empty on-chain quote store', (t) => {
@@ -256,4 +256,15 @@ test('a failed upgrade leaves the version 16 profile unchanged', (t) => {
     readRangePreparation(database, SCOPE_ID, 'range-bound')?.lifecycleState,
     'capability-bound',
   )
+})
+
+test('version 20 upgrades once to support rejected funding', (t) => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(`PRAGMA application_id = ${FINAL_PROFILE_APPLICATION_ID}; PRAGMA user_version = 20;
+    ${release5aProfileSchemaSql(20).join(';')}`)
+  insertProfileAuthority(db, 20)
+  assert.equal(upgradeOpenProfileDatabase(db), 'upgraded')
+  validateOpenProfileDatabase(db, getFinalProfileSchemaManifest())
+  assert.equal(upgradeOpenProfileDatabase(db), 'current')
 })

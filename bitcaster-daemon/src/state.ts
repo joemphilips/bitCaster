@@ -448,7 +448,7 @@ export function commitDaemonCounterTranscript(
   database: DatabaseSync,
   scopeId: string,
   binding: CounterBinding,
-  transcript: SpeculativeCounterTranscript,
+  transcript: Pick<SpeculativeCounterTranscript, 'snapshots' | 'changes'>,
   updatedAtMs: number,
 ): void {
   const snapshots = transcript.snapshots()
@@ -4203,7 +4203,7 @@ function insertOrder(database: DatabaseSync, scopeId: string, order: LocalOrderR
     )
 }
 
-function readScopeId(database: DatabaseSync): string {
+export function readScopeId(database: DatabaseSync): string {
   const row = database
     .prepare('SELECT wallet_scope_id AS scopeId FROM daemon_profile WHERE singleton = 1')
     .get() as { scopeId?: unknown } | undefined

@@ -687,3 +687,52 @@ function sign(output: OutputData): Proof {
     { id, keys: KEYS },
   )
 }
+
+for (const first of ['request', 'import']) {
+  test('one conditional token cannot credit another request after ' + first, async (t) => {
+    const f = await fixture()
+    t.after(f.close)
+    const { nprofile } = await f.create()
+    const proofs = CONDITIONAL_PROOFS.slice(0, 2)
+    if (first === 'import') {
+      const keyset = CONDITIONAL[0]!
+      await new DurableWalletProofImportCoordinator(f.directory, () => f.fence).importOutcomeProofs(
+        {
+          mintUrl: MINT,
+          asset: {
+            kind: 'Outcome',
+            conditionId: keyset.identity.conditionId,
+            outcomeSetId: 'YES',
+            baseAsset: 'sat',
+            unit: 'msat',
+          },
+          proofs,
+          keysets: [keyset],
+          checkProofsStates: async (p) => states(p, CheckStateEnum.UNSPENT),
+        },
+      )
+    } else {
+      const credited = await f.service().receive(message(proofs))
+      assert.equal(credited?.state, 'credited')
+      assert.deepEqual(await f.service().receive(message(proofs)), credited)
+    }
+    await f.service().create({ requestId: 'other', nprofile })
+    const counts = () =>
+      f.query((db) =>
+        [
+          'wallet_proof_import_roots',
+          'wallet_proof_import_pages',
+          'native_payment_request_receipts',
+          'native_payment_request_receipt_groups',
+          'custody_operations',
+        ].map((table) => db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n),
+      )
+    const before = await counts()
+    await assert.rejects(f.service().receive(message(proofs, { id: 'other' })), {
+      message: 'The wallet already has this token.',
+    })
+    assert.equal((await f.service().status('other')).state, 'awaiting')
+    assert.deepEqual(await counts(), before)
+    assert.equal(await f.targetCount(), 2)
+  })
+}

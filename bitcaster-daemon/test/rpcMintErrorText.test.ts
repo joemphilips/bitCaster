@@ -3,8 +3,16 @@ import { EventEmitter } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
-import { HttpResponseError, MintOperationError } from '@cashu/cashu-ts'
+import {
+  CheckStateEnum,
+  getEncodedToken,
+  HttpResponseError,
+  MintOperationError,
+} from '@cashu/cashu-ts'
 import { handleRequest } from '../src/server.ts'
+import { DaemonDurableWalletReceiveCoordinator } from '../src/durableWalletReceiveCoordinator.ts'
+import { prepareRegularWalletReceive } from '../src/walletOps.ts'
+import { serviceFixture, MINT, PROOFS, SEED } from './nativePaymentRequestServiceFixture.ts'
 
 // A mint answer can quote long text, such as a blinded message or a proof Y
 // point. A generic wallet RPC error must not pass that text to the caller.
@@ -24,23 +32,28 @@ class RecordingResponse extends EventEmitter {
   }
 }
 
-async function rpcFailure(error: unknown) {
-  const request = Object.assign(
-    Readable.from([Buffer.from(JSON.stringify({ method: 'wallet.send', params: {} }))]),
-    {
-      method: 'POST',
-      url: '/rpc',
-      headers: { authorization: 'Bearer test-token' },
-      socket: { remoteAddress: '127.0.0.1' },
-    },
-  ) as unknown as IncomingMessage
+async function rpc(command: unknown, deps: Parameters<typeof handleRequest>[3]) {
+  const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(command))]), {
+    method: 'POST',
+    url: '/rpc',
+    headers: { authorization: 'Bearer test-token' },
+    socket: { remoteAddress: '127.0.0.1' },
+  }) as unknown as IncomingMessage
   const response = new RecordingResponse()
-  await handleRequest(request, response as unknown as ServerResponse, 'test-token', {
-    // The wallet RPC fails with this error before any funded work.
-    isCustodyReady: () => {
-      throw error
+  await handleRequest(request, response as unknown as ServerResponse, 'test-token', deps)
+  return response
+}
+
+async function rpcFailure(error: unknown) {
+  const response = await rpc(
+    { method: 'wallet.send', params: {} },
+    {
+      // The wallet RPC fails with this error before any funded work.
+      isCustodyReady: () => {
+        throw error
+      },
     },
-  })
+  )
   assert.equal(response.status, 500)
   return { body: response.body, reply: JSON.parse(response.body) as Record<string, unknown> }
 }
@@ -70,3 +83,48 @@ test('an error without a mint answer keeps its own text', async () => {
 
   assert.deepEqual(reply, { ok: false, error: 'profile is locked' })
 })
+
+for (const partial of [false, true])
+  for (const refused of [false, true])
+    test(`spent receive RPC returns HTTP 200 (partial=${partial}, refused=${refused})`, async (t) => {
+      const f = await serviceFixture({ defaultWallet: true })
+      t.after(f.close)
+      const token = getEncodedToken({ mint: MINT, unit: 'msat', proofs: PROOFS })
+      let checks = 0
+      f.control.proofState = () =>
+        ++checks === 2 && partial ? CheckStateEnum.PENDING : CheckStateEnum.SPENT
+      f.control.beforeSwap = async () => {
+        throw new MintOperationError(11001, RAW_MINT_TEXT)
+      }
+      if (!refused) {
+        const prepared = await prepareRegularWalletReceive({
+          encodedToken: token,
+          mintUrl: MINT,
+          unit: 'msat',
+          secrets: { walletSeedHex: SEED },
+          deps: f.deps,
+        })
+        const coordinator = new DaemonDurableWalletReceiveCoordinator(
+          f.directory,
+          () => f.fence,
+          f.deps.restoreOutputGroups!,
+        )
+        const replay = coordinator.execute.bind(coordinator, prepared)
+        f.control.beforeSwap = async () => {
+          throw new Error('interrupted')
+        }
+        await assert.rejects(replay(), /interrupted/)
+        // Reuse the prepared identity so the command recovers without a mint refusal.
+        t.mock.method(DaemonDurableWalletReceiveCoordinator.prototype, 'execute', replay)
+      }
+      const response = await rpc({ method: 'wallet.receive', params: { token } }, f.deps)
+      assert.equal(response.status, 200, response.body)
+      assert.deepEqual(JSON.parse(response.body), {
+        ok: false,
+        error: partial
+          ? 'Part of the token was already spent, so nothing was received. Keep the token. The rest can still be in it.'
+          : 'The token was already spent, so nothing was received.',
+        ...(refused ? { mintError: { code: 11001, detail: 'Token already spent: …' } } : {}),
+      })
+      assert.equal(checks, 2)
+    })

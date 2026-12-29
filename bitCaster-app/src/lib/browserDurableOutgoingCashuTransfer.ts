@@ -1,8 +1,8 @@
+import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import Dexie from "dexie";
 import { requireSupportedCashuKeysetId } from "@bitcaster/client-sdk";
 import { type Proof, type ProofState, type SwapPreview } from "@cashu/cashu-ts";
 import {
-  acknowledgeDurableOutgoingCashuRecipient,
   admitDurableOutgoingCashuToken,
   classifyDurableOutgoingBearerProofStates,
   createDurableOutgoingCashuTransfer,
@@ -36,6 +36,7 @@ import {
   type DurableCustodyOwnerAuthorization,
   type DurableCustodyRecord,
 } from "@bitcaster/client-sdk/durableCustody";
+import { resolveMarketFundingReceipt } from "@bitcaster/client-sdk/marketFundingDelivery";
 import { createDurableCustodyProofMaterialRecord } from "@bitcaster/client-sdk/durableCustodyProofMaterial";
 import {
   hydrateDurableWalletProof,
@@ -50,6 +51,7 @@ import {
   type DurableWalletProofDerivationLocator,
 } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
 import { browserCustodyOperationId, browserWalletScope } from "./browserCtfRangeOrderSource";
+import { browserRangeCustodyOperationId } from "./browserRangeCustodyIdentity";
 import { browserOutgoingCounterPreparationFor } from "./browserOutgoingCounterPreparation";
 import { readBrowserRecoveryIndexAfterMintRefusal } from "./browserRecoveryIndex";
 import { normalizeUrl } from "./url";
@@ -164,6 +166,10 @@ export async function executeBrowserDurableOutgoingCashuTransfer(
     }
     const marketFundingHead = await prepareFundingHeadMutation(input, scope.scopeId);
     input.context.requireCapturedProfile();
+    await refreshPlanKeyset(input.wallet, scope.scopeId, {
+      profileLockHeld: true,
+      custodyOwner: owner,
+    });
     let operation = await input.prepareWalletSendOperation();
     for (let attempt = 0; attempt < OUTGOING_PREPARATION_ATTEMPTS; attempt += 1) {
       input.context.requireCapturedProfile();
@@ -331,6 +337,26 @@ export async function readBrowserDurableOutgoingCashuTransfer(input: {
   return row === undefined ? null : decodeOutgoingRow(scope.scopeId, row);
 }
 
+/** The input fee of each keyset, as the wallet verified and stored it with the send. */
+export async function readBrowserOutgoingInputFeePpk(input: {
+  readonly transfer: DurableOutgoingCashuTransfer;
+  readonly database?: BitcasterDB;
+}): Promise<Record<string, number>> {
+  const { walletScopeId: scopeId, walletSendOperation } = input.transfer;
+  const snapshot = await new BrowserDurableCustodyAdapter(
+    input.database ?? db,
+  ).readOperationSnapshot(
+    { scopeId },
+    browserRangeCustodyOperationId(scopeId, walletSendOperation.operationId),
+  );
+  if (snapshot === null) throw new Error("browser outgoing operation is missing");
+  const { keysets } = assertDurableCustodyMintOperationAuthority(
+    snapshot.record,
+    exactOutgoingOperation(snapshot.record, snapshot.artifacts),
+  );
+  return Object.fromEntries(keysets.map(({ id, inputFeePpk }) => [id, inputFeePpk]));
+}
+
 /** Recover one exact durable transfer. This function never selects proofs or presents a token. */
 export async function recoverBrowserDurableOutgoingCashuTransfer(input: {
   readonly transferId: string;
@@ -441,19 +467,19 @@ function isResumableBearerWithdrawal(transfer: DurableOutgoingCashuTransfer): bo
   }
 }
 
-/** True while any bearer token of the mint, of any product, is not finished. */
+/** True while any bearer token of the mint, or any refused payment, can still come back. */
 export async function hasBrowserNonterminalBearerTransfer(input: {
   readonly scopeId: string;
   readonly mintUrl: string;
   readonly database?: BitcasterDB;
 }): Promise<boolean> {
   const count = await (input.database ?? db).outgoingCashuTransfers
-    .where("[scopeId+bearerMintUrl+localAuthorityState+transferId]")
-    .between(
-      [input.scopeId, input.mintUrl, "nonterminal", ""],
-      [input.scopeId, input.mintUrl, "nonterminal", CURSOR_HIGH],
-      true,
-      true,
+    .where("[scopeId+localAuthorityState+transferId]")
+    .between([input.scopeId, "nonterminal", ""], [input.scopeId, "nonterminal", CURSOR_HIGH])
+    .filter(
+      (row) =>
+        row.mintUrl === input.mintUrl &&
+        (row.bearerMintUrl !== null || row.transfer.recipientRejection !== undefined),
     )
     .count();
   return count > 0;
@@ -464,7 +490,7 @@ export async function classifyBrowserDurableOutgoingBearerTransfer(input: {
   readonly transfer: DurableOutgoingCashuTransfer;
   readonly states: Parameters<typeof classifyDurableOutgoingBearerProofStates>[0]["states"];
   readonly context: BrowserDurableOutgoingCashuContext;
-}): Promise<DurableOutgoingCashuTransfer> {
+}): Promise<ReturnType<typeof classifyDurableOutgoingBearerProofStates>> {
   const scope = browserWalletScope(input.context.seed);
   const database = input.context.database ?? db;
   return withWalletProfileLock(
@@ -483,11 +509,11 @@ export async function classifyBrowserDurableOutgoingBearerTransfer(input: {
           transfer: current,
           states: input.states,
           dueAtMs: (input.context.now ?? Date.now)(),
-        }).transfer;
+        });
         await persistBrowserOutgoingCashuTransferRewrite(
           database,
           transaction,
-          browserOutgoingCashuTransferRow(scope.scopeId, classified, row.admissionState),
+          browserOutgoingCashuTransferRow(scope.scopeId, classified.transfer, row.admissionState),
         );
         return classified;
       }),
@@ -514,18 +540,28 @@ export async function acknowledgeBrowserDurableOutgoingCashuRecipient(input: {
         ]);
         if (!row) throw new Error("browser outgoing recipient transfer is missing");
         const current = decodeOutgoingRow(scope.scopeId, row);
-        assertOutgoingRevision(current, input.transfer);
-        const acknowledged = await acknowledgeDurableOutgoingCashuRecipient({
-          transfer: current,
-          receiptAdapter: {
-            readAndPersistReceipt: async ({ transfer }) =>
-              decodeDurableOutgoingCashuTransfer({
-                ...transfer,
-                deliveryState: "recipient-acknowledged",
-                recipientReceipt: input.receipt,
-                revision: transfer.revision + 1,
-              }),
-          },
+        const stored = current.recipientReceipt;
+        const isFunding = current.recipientSequence !== null;
+        // Another tab can store a receipt of the same funding first.
+        if (stored === null || !isFunding || current.revision <= input.transfer.revision) {
+          assertOutgoingRevision(current, input.transfer);
+        }
+        // Only the credit of a funding replaces a stored receipt.
+        const receipt = isFunding
+          ? resolveMarketFundingReceipt(stored, input.receipt)
+          : (stored ?? input.receipt);
+        if (
+          stored !== null &&
+          deriveDurableCustodyArtifactFingerprint(receipt) ===
+            deriveDurableCustodyArtifactFingerprint(stored)
+        ) {
+          return current;
+        }
+        const acknowledged = decodeDurableOutgoingCashuTransfer({
+          ...current,
+          deliveryState: "recipient-acknowledged",
+          recipientReceipt: receipt,
+          revision: current.revision + 1,
         });
         input.context.requireCapturedProfile();
         await persistBrowserOutgoingCashuTransferRewrite(
@@ -536,6 +572,44 @@ export async function acknowledgeBrowserDurableOutgoingCashuRecipient(input: {
         return acknowledged;
       }),
     input.context.lockManager,
+  );
+}
+
+/**
+ * Persist the final refusal of one payment with profile fencing and revision CAS.
+ * A refusal that another tab stored first stays as it is. Returns the stored payment.
+ */
+export async function rejectBrowserDurableOutgoingCashuRecipient(input: {
+  readonly rejected: DurableOutgoingCashuTransfer;
+  readonly context: BrowserDurableOutgoingCashuContext;
+}): Promise<DurableOutgoingCashuTransfer> {
+  const { rejected, context } = input;
+  const scope = browserWalletScope(context.seed);
+  const database = context.database ?? db;
+  return withWalletProfileLock(
+    scope.scopeId,
+    () =>
+      database.transaction("rw", database.outgoingCashuTransfers, async (transaction) => {
+        context.requireCapturedProfile();
+        const row = await database.outgoingCashuTransfers.get([scope.scopeId, rejected.transferId]);
+        if (!row) throw new Error("browser outgoing recipient transfer is missing");
+        const current = decodeOutgoingRow(scope.scopeId, row);
+        if (current.recipientRejection !== undefined) return current;
+        // Take off the refusal: the rest must be exactly the stored payment.
+        const { recipientRejection: _refusal, ...source } = rejected;
+        assertOutgoingRevision(current, {
+          ...source,
+          deliveryState: "delivery-pending",
+          revision: rejected.revision - 1,
+        });
+        await persistBrowserOutgoingCashuTransferRewrite(
+          database,
+          transaction,
+          browserOutgoingCashuTransferRow(scope.scopeId, rejected, row.admissionState),
+        );
+        return rejected;
+      }),
+    context.lockManager,
   );
 }
 
@@ -1423,6 +1497,7 @@ function mintRecoveryState(transfer: DurableOutgoingCashuTransfer): "pending" | 
     case "prepared":
       return "pending";
     case "delivery-pending":
+    case "recipient-rejected":
     case "recipient-acknowledged":
     case "bearer-spent":
     case "bearer-partial":
@@ -1437,6 +1512,7 @@ function localAuthorityState(transfer: DurableOutgoingCashuTransfer): "nontermin
   switch (transfer.deliveryState) {
     case "prepared":
     case "delivery-pending":
+    case "recipient-rejected":
     case "bearer-partial":
     case "reclaim-prepared":
       return "nonterminal";

@@ -8,6 +8,12 @@ import type { ActivityItem, PortfolioProps } from "@/types/portfolio";
 
 const controlled = vi.hoisted(() => ({ activity: [] as ActivityItem[] }));
 
+vi.mock("@/hooks/useFunderShares", () => ({
+  useFunderShares: () => ({ shares: [], cashOut: vi.fn() }),
+}));
+vi.mock("@/hooks/useRefusedFundings", () => ({
+  useRefusedFundings: () => ({ fundings: [], takeBack: vi.fn() }),
+}));
 vi.mock("../usePortfolioState", () => ({
   usePortfolioState: () =>
     ({

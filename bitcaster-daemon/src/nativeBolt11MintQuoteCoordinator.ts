@@ -664,23 +664,7 @@ export class NativeBolt11MintQuoteCoordinator {
           const store = new DurableCustodySqliteStore(database)
           const current = requiredRecord(store, custodyOperationId)
           if (current.operation.result.state !== 'none') return
-          const transaction = new DurableCustodyTransactionSqlite(
-            database,
-            fence.scopeId,
-            observedAtMs,
-            [current],
-          )
-          applyDurableCustodyTransaction(
-            transaction,
-            selection(current, owner(fence, observedAtMs), current.revision),
-            (selected) =>
-              stageDurableCustodyPreparedMintResult({
-                transaction: selected,
-                record: current,
-                prepared,
-                authorization: owner(fence, observedAtMs),
-              }),
-          )
+          stageVerifiedReceive(database, fence, observedAtMs, current, prepared)
         },
         this.#transactionOptions(),
       )
@@ -715,73 +699,7 @@ export class NativeBolt11MintQuoteCoordinator {
         if (current.operation.result.state !== 'verified-staged') {
           throw new Error('native BOLT11 mint result stage changed')
         }
-        const successors = verified.proofs.map(({ material, dleqState }) => ({
-          proof: createCustodyProofSqliteRowFromMaterial({
-            scopeId: current.scope.scopeId,
-            normalizedMint: current.operation.custodyContext.normalizedMint,
-            unit: mintUnitFromRecord(current),
-            material,
-            baseAsset: 'sat',
-            conditionId: null,
-            outcomeSetId: null,
-            productBinding: null,
-            signatureVerified: true,
-            dleqState,
-            nut07State: 'UNSPENT',
-            selectability: 'retained',
-            storageClass: current.operation.proofStorage.storageClass,
-            reservationOperationId: null,
-            revision: 0,
-            nowMs: observedAtMs,
-          }),
-          expectedRevision: null,
-        }))
-        const authorization = owner(fence, observedAtMs)
-        const transaction = new DurableCustodyTransactionSqlite(
-          database,
-          fence.scopeId,
-          observedAtMs,
-          [current],
-        )
-        transaction.stageSuccessorProofCas(custodyOperationId, successors)
-        applyDurableCustodyTransaction(
-          transaction,
-          selection(current, authorization, current.revision),
-          (selected) => {
-            selected.applyVerifiedResult({
-              operationId: custodyOperationId,
-              expectedRevision: current.revision,
-              authorization,
-              outputPlanFingerprint: current.operation.outputPlan.outputPlanFingerprint,
-              resultHandle: requiredText(current.operation.result.resultHandle),
-              resultFingerprint: requiredText(current.operation.result.resultFingerprint),
-              successorAdmission: {
-                scopeId: current.scope.scopeId,
-                operationId: custodyOperationId,
-                admissionId: `wallet-mint:${requiredText(current.operation.result.resultFingerprint)}`,
-                proofRows: successors.map(({ proof, expectedRevision }) => ({
-                  proofId: proof.proofId,
-                  expectedRevision,
-                  admittedRevision: proof.revision,
-                })),
-              },
-            })
-          },
-        )
-        transaction.rebuildActiveWorkIndex({
-          scopeId: current.scope.scopeId,
-          operationRows: [
-            { operationId: custodyOperationId, expectedRevision: current.revision + 1 },
-          ],
-        })
-        for (const { proof } of verified.proofs) {
-          admitExactAvailableWalletProofsFromDatabase(database, {
-            mintUrl: current.operation.custodyContext.normalizedMint,
-            proofs: [proof],
-            asset: { kind: 'sats', baseAsset: 'sat', unit: mintUnitFromRecord(current) },
-            nowMs: observedAtMs,
-          })
-        }
+        admitVerifiedReceive(database, fence, observedAtMs, current, verified)
         if (loaded.operation.preview.method === 'onchain') {
           const proofs = verified.proofs.map(({ proof }) => proof)
           writeNativeCompletedActivity(database, {
@@ -900,6 +818,101 @@ export class NativeBolt11MintQuoteCoordinator {
 
   #transactionOptions() {
     return this.#injectFault === undefined ? {} : { injectFault: this.#injectFault }
+  }
+}
+
+export function stageVerifiedReceive(
+  database: DatabaseSync,
+  fence: CustodyScopeFence,
+  observedAtMs: number,
+  current: DurableCustodyRecord,
+  prepared: ReturnType<typeof prepareDurableCustodyVerifiedMintResult>,
+) {
+  const transaction = new DurableCustodyTransactionSqlite(database, fence.scopeId, observedAtMs, [
+    current,
+  ])
+  applyDurableCustodyTransaction(
+    transaction,
+    selection(current, owner(fence, observedAtMs), current.revision),
+    (selected) =>
+      stageDurableCustodyPreparedMintResult({
+        transaction: selected,
+        record: current,
+        prepared,
+        authorization: owner(fence, observedAtMs),
+      }),
+  )
+}
+
+export function admitVerifiedReceive(
+  database: DatabaseSync,
+  fence: CustodyScopeFence,
+  observedAtMs: number,
+  current: DurableCustodyRecord,
+  verified: ReturnType<typeof readDurableCustodyVerifiedMintResult>,
+) {
+  const custodyOperationId = current.operation.operationId
+  const successors = verified.proofs.map(({ material, dleqState }) => ({
+    proof: createCustodyProofSqliteRowFromMaterial({
+      scopeId: current.scope.scopeId,
+      normalizedMint: current.operation.custodyContext.normalizedMint,
+      unit: mintUnitFromRecord(current),
+      material,
+      baseAsset: 'sat',
+      conditionId: null,
+      outcomeSetId: null,
+      productBinding: null,
+      signatureVerified: true,
+      dleqState,
+      nut07State: 'UNSPENT',
+      selectability: 'retained',
+      storageClass: current.operation.proofStorage.storageClass,
+      reservationOperationId: null,
+      revision: 0,
+      nowMs: observedAtMs,
+    }),
+    expectedRevision: null,
+  }))
+  const authorization = owner(fence, observedAtMs)
+  const transaction = new DurableCustodyTransactionSqlite(database, fence.scopeId, observedAtMs, [
+    current,
+  ])
+  transaction.stageSuccessorProofCas(custodyOperationId, successors)
+  applyDurableCustodyTransaction(
+    transaction,
+    selection(current, authorization, current.revision),
+    (selected) => {
+      selected.applyVerifiedResult({
+        operationId: custodyOperationId,
+        expectedRevision: current.revision,
+        authorization,
+        outputPlanFingerprint: current.operation.outputPlan.outputPlanFingerprint,
+        resultHandle: requiredText(current.operation.result.resultHandle),
+        resultFingerprint: requiredText(current.operation.result.resultFingerprint),
+        successorAdmission: {
+          scopeId: current.scope.scopeId,
+          operationId: custodyOperationId,
+          admissionId: `wallet-mint:${requiredText(current.operation.result.resultFingerprint)}`,
+          proofRows: successors.map(({ proof, expectedRevision }) => ({
+            proofId: proof.proofId,
+            expectedRevision,
+            admittedRevision: proof.revision,
+          })),
+        },
+      })
+    },
+  )
+  transaction.rebuildActiveWorkIndex({
+    scopeId: current.scope.scopeId,
+    operationRows: [{ operationId: custodyOperationId, expectedRevision: current.revision + 1 }],
+  })
+  for (const { proof } of verified.proofs) {
+    admitExactAvailableWalletProofsFromDatabase(database, {
+      mintUrl: current.operation.custodyContext.normalizedMint,
+      proofs: [proof],
+      asset: { kind: 'sats', baseAsset: 'sat', unit: mintUnitFromRecord(current) },
+      nowMs: observedAtMs,
+    })
   }
 }
 
@@ -1079,7 +1092,10 @@ function readVerifiedProofs(loaded: Omit<LoadedQuote, 'quote'>): Proof[] {
   }).proofs.map(({ proof }) => proof)
 }
 
-function requiredAuthorityArtifact(record: DurableCustodyRecord, store: DurableCustodySqliteStore) {
+export function requiredAuthorityArtifact(
+  record: DurableCustodyRecord,
+  store: DurableCustodySqliteStore,
+) {
   const row = store.getArtifact({
     scopeId: record.scope.scopeId,
     operationId: record.operation.operationId,
@@ -1103,7 +1119,7 @@ function requiredResultArtifact(record: DurableCustodyRecord, store: DurableCust
   return row.artifact
 }
 
-function requiredRecord(
+export function requiredRecord(
   store: DurableCustodySqliteStore,
   operationId: string,
 ): DurableCustodyRecord {
@@ -1112,7 +1128,7 @@ function requiredRecord(
   return record
 }
 
-function selection(
+export function selection(
   record: DurableCustodyRecord,
   authorization: DurableCustodyOwnerAuthorization,
   expectedRevision: number | null,
@@ -1124,7 +1140,7 @@ function selection(
   }
 }
 
-function walletScope(fence: CustodyScopeFence): DurableCustodyScope {
+export function walletScope(fence: CustodyScopeFence): DurableCustodyScope {
   if (!fence.scopeId.startsWith('custody:wallet:')) {
     throw new Error('native BOLT11 mint custody scope is foreign')
   }
@@ -1135,7 +1151,10 @@ function walletScope(fence: CustodyScopeFence): DurableCustodyScope {
   }
 }
 
-function owner(fence: CustodyScopeFence, observedAtMs: number): DurableCustodyOwnerAuthorization {
+export function owner(
+  fence: CustodyScopeFence,
+  observedAtMs: number,
+): DurableCustodyOwnerAuthorization {
   return {
     incarnationId: fence.incarnationId,
     fencingEpoch: fence.fencingEpoch,
