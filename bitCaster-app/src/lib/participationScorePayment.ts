@@ -144,6 +144,7 @@ export async function ensureParticipationScoreForNextMatch(input: {
   mintUrl: string;
   paymentId?: string;
   requiredScore: number;
+  numeric?: boolean;
   /** In-memory limit from the confirmed order preview. */
   reviewedPurchaseScore?: number;
   /** Buy only the shortfall, and at most this many Score units. */
@@ -160,7 +161,7 @@ export async function ensureParticipationScoreForNextMatch(input: {
   const plan =
     input.exactMaxScore === undefined
       ? bindParticipationScoreTopUp(
-          planParticipationScoreTopUp(score, input.requiredScore),
+          planParticipationScoreTopUp(score, input.requiredScore, input.numeric),
           input.reviewedPurchaseScore,
         )
       : planExactParticipationScoreTopUp(score, input.requiredScore, input.exactMaxScore);

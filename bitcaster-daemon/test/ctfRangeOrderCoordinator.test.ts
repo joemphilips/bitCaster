@@ -498,7 +498,7 @@ test('daemon rebuilds a source draft after a counter conflict and commits after 
         now: () => 10_000,
         randomId: randomIds('source-counter-conflict-preview'),
       })
-      const consent = await preview.previewFeeFacts(orderRequest(), client)
+      const { fees: consent } = await preview.previewFeeFacts(orderRequest(), client)
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => fakeMint(),
         createWallet: () => wallet,
@@ -1516,7 +1516,10 @@ test('daemon previews full-exit source fees without persisting or spending', asy
         now: () => 10_000,
         randomId: randomIds('range-fee-preview'),
       })
-      const facts = await coordinator.previewFeeFacts(sellOneShareRequest(), fakeEngineClient())
+      const { fees: facts } = await coordinator.previewFeeFacts(
+        sellOneShareRequest(),
+        fakeEngineClient(),
+      )
 
       assert.equal(facts.sourceMode, 'mixed-source-ctf-convert')
       assert.equal(facts.sourcePreparationFeeSubunits, '1')
@@ -1569,7 +1572,7 @@ test('daemon accepts exact fee consent and refuses changed source fees before mi
         now: () => 10_000,
         randomId: randomIds('range-fee-consent-preview'),
       })
-      const consent = await previewCoordinator.previewFeeFacts(orderRequest(), client)
+      const { fees: consent } = await previewCoordinator.previewFeeFacts(orderRequest(), client)
       assert.equal(consent.sourcePreparationFeeSubunits, '1')
       const prepared = await coordinator.prepare(orderRequest(), client, undefined, consent)
       assert.equal(prepared.operationId, await counterRangeId(directory))
@@ -1603,7 +1606,7 @@ test('daemon accepts exact fee consent and refuses changed source fees before mi
         now: () => 10_000,
         randomId: randomIds('range-fee-drift-preview'),
       })
-      const consent = await previewCoordinator.previewFeeFacts(orderRequest(), client)
+      const { fees: consent } = await previewCoordinator.previewFeeFacts(orderRequest(), client)
       assert.equal(consent.sourcePreparationFeeSubunits, '2')
       await addAvailableProofs([cashProof(8_192)], regularAsset())
 
@@ -1958,7 +1961,7 @@ test('daemon resumes exact bounded consolidation without recreating its range ca
         now: () => 10_000,
         randomId: randomIds('range-consolidation-preview'),
       })
-      const consent = await previewCoordinator.previewFeeFacts(request, client)
+      const { fees: consent } = await previewCoordinator.previewFeeFacts(request, client)
       assert.equal(consent.consolidationFeeSubunits, '1')
       assert.equal(consent.sourcePreparationFeeSubunits, '1')
       assert.equal(wallet.completeCalls, 0)
@@ -2052,7 +2055,7 @@ test('daemon refuses a higher cumulative fee after a committed consolidation bef
         now: () => 10_000,
         randomId: randomIds('range-fee-rise-preview'),
       })
-      const consent = await preview.previewFeeFacts(request, client)
+      const { fees: consent } = await preview.previewFeeFacts(request, client)
       assert.equal(consent.sourcePreparationFeeSubunits, '1')
       assert.equal(consent.consolidationFeeSubunits, '1')
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
@@ -6264,7 +6267,7 @@ test('daemon reports a fixed message and the bounded mint detail when a recovery
     },
     async ({ directory, fence }) => {
       const client = fakeEngineClient()
-      const consent = await new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
+      const { fees: consent } = await new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mixedSourceMint(),
         now: () => 10_000,
         randomId: randomIds('range-refused-detail-preview'),
@@ -6852,7 +6855,7 @@ for (const scenario of FRESH_SELECTION_RESTART_CASES) {
           now: () => 10_000,
           randomId: randomIds('range-mixed-fresh-preview'),
         })
-        const consent = await preview.previewFeeFacts(sellOneShareRequest(), client)
+        const { fees: consent } = await preview.previewFeeFacts(sellOneShareRequest(), client)
         const stateBeforeMissingCash = await readState()
         assert.ok(stateBeforeMissingCash)
         stateBeforeMissingCash.wallet.proofs = stateBeforeMissingCash.wallet.proofs.filter(

@@ -4054,6 +4054,9 @@ async function readOrderFeeConsentFile(path: string): Promise<OrderFeeConsent> {
       const feeFacts: CtfRangeOrderFeeFacts = decodeCtfRangeOrderFeeFacts(envelope.result.feeFacts)
       return {
         request: envelope.result.request as unknown as OrderFeeConsent['request'],
+        ...('purchaseScore' in envelope.result && {
+          purchaseScore: envelope.result.purchaseScore as number,
+        }),
         feeFacts,
       }
     } catch {

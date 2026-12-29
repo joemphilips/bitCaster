@@ -169,6 +169,7 @@ test('random rolls survive SQLite commit cuts, refusal, late application, unrela
           rows: async () =>
             (await store.rows()).filter((r) => r.sourceConditionId === source.conditionId),
           mint,
+          score: async () => ({ enabled: false, balance: 0 }),
           held: async () => P - Q,
           market: async (id) => (id === source.conditionId ? source : target),
           async start(...args) {
@@ -352,6 +353,7 @@ test('the roll RPC binds a continuation and refuses to buy Score', async () => {
       m.numeric.generation = 1
     }
     const asset = { kind: 'regular', unit: 'msat' }
+    let balance = 20
     let attempts = 0,
       allowed = 0,
       charges = 0
@@ -369,7 +371,7 @@ test('the roll RPC binds a continuation and refuses to buy Score', async () => {
           Object.assign(p.numeric, { readingIndex: 100, carryRatePpm: 0 })
           return p
         },
-        getParticipationScore: async () => ({ enabled: true, balance: 1 }),
+        getParticipationScore: async () => ({ enabled: true, balance }),
         getDurableRecipientDeliveryStatus: async () => {
           charges++
         },
@@ -462,13 +464,15 @@ test('the roll RPC binds a continuation and refuses to buy Score', async () => {
     assert.equal(attempts, 0)
     const result = await dispatch({ method: 'order.roll', params: { ...params, confirm } }, deps)
     assert.equal(result.result.stopReason, 'score')
-    assert.equal(attempts, 1)
+    assert.equal(result.result.purchaseScore, 120)
+    assert.equal(attempts, 0)
     assert.equal(allowed + charges, 0)
     const list = await dispatch({ method: 'order.rolls' }, deps)
     assert.equal(list.result[0].cash, 999990)
-    assert.equal(attempts, 1)
+    assert.equal(attempts, 0)
 
     assert.equal(list.result[0].stopReason, 'score')
+    balance = 120
     deps.prepareSettlementCapability = async ({ clientOrderId, marketId }, client, check) => {
       await check(1)
       return {
@@ -515,6 +519,7 @@ test('only the winning SQLite continuation places an order or stops the roll', a
     const adapter = {
       ...store,
       mint,
+      score: async () => ({ enabled: true, balance: 1000 }),
       held: async () => 2,
       market: async (id) => (id === source.conditionId ? source : target),
       preview: async (r) => {

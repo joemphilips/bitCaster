@@ -120,9 +120,12 @@ A preview reserves nothing. The engine can still refuse the order or price it di
 
 ## Authorize and submit
 
-Review `result.request` and `result.feeFacts` from `order fee-preview`. The preview excludes any Participation Score purchase.
-Check your balance with `bitcaster-cli score show`. If Score is enabled and your balance falls short, the daemon tries to buy Score with wallet sats before submitting an ordinary order.
-It targets the higher of 20 points and the amount required for the order. Each point costs 1 sat.
+Review `result.request`, `result.feeFacts` and `result.purchaseScore` from `order fee-preview`.
+A Futures order requires the tariff plus 100 Participation Score to cover a possible penalty.
+Outside a roll, if Score is enabled and your balance falls short, the daemon buys Score before submission.
+It targets the required balance plus 20 Score. Each point costs 1 sat.
+The approved `purchaseScore` limits the purchase. A missing value permits no purchase.
+If the shortfall exceeds the limit, run `order fee-preview` again.
 The purchase can occur even if the order never fills. Check `result.participationScore` on success or `bitcaster-cli score history` for recent purchases.
 
 The file-based Buy and Sell examples require a supported platform other than Windows.
@@ -269,6 +272,8 @@ bitcaster-cli order rolls
 
 Omit `--shares` to start with the available position. Review the target and confirm.
 `--yes` accepts ordinary fees and Score charges for each order without a prompt.
+A roll never buys Score. It starts only with a balance of 120 Score: 100 for a
+possible penalty and 20 for the tariffs.
 The client buys the same token side with confirmed net proceeds. It can use several orders.
 The share goal is `ceil(sold × targetWidth / sourceWidth)`, where width is upper minus lower.
 Before selling, the client checks that the estimated proceeds plus remaining cash can buy at least one share.
@@ -288,7 +293,7 @@ Wait during `running` or `recovering`. For `stopped`, inspect `stopReason`.
 | `market` | Stop. Recheck the conditions and redeem any ended position when eligible. |
 | `price`, `refused` | Wait for a new reading and preview again. |
 | `funds`, `too-small` | Check available shares, fees and whether proceeds cover a purchase. |
-| `score` | The Participation Score is too low. Make one ordinary trade, which can buy Score, or check `bitcaster-cli score show`. Then continue. |
+| `score` | Check `bitcaster-cli score show`. Use `score quote` and `score buy` to buy the `purchaseScore` that the roll returns. Then continue. |
 | `failed`, `interrupted` | Check each order and wallet recovery first. |
 
 Continue only if `canContinue` is true. Repeat `order roll` on the same source without `--shares`.

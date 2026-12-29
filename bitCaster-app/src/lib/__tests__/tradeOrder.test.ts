@@ -51,14 +51,28 @@ describe("tradeCostView", () => {
   });
 
   it("adds the first-trade fee and reports missing sats only with the full cost", () => {
-    const score = { enabled: true, balance: 10, topUpSatsPerPoint: 1 } as never;
+    const score = { enabled: true, balance: 20, topUpSatsPerPoint: 1 } as never;
     const poor = { score, balanceMsat: 1_026_012 };
     const pending = view({ ...poor, scorePreview: undefined });
     expect(pending.consentCurrent).toBe(false);
     expect(view({ ...poor, balanceMsat: 0, scorePreview: undefined }).feasibility(null)).toBeNull();
-    const known = view({ ...poor, scorePreview: { requiredScore: 30 } });
-    expect(known).toMatchObject({ consentCurrent: true, costMsat: 1_026_012 + 20_000 });
+    const known = view({ ...poor, scorePreview: { requiredScore: 2 } });
+    expect(known.scoreCost).toEqual({ chargeScore: 2, purchaseScore: 102 });
+    expect(known).toMatchObject({ consentCurrent: true, costMsat: 1_026_012 + 102_000 });
     expect(known.feasibility(null)).toMatchObject({ reason: "funds" });
+  });
+
+  it("requires cash for a Sell purchase and preparation before the sale pays out", () => {
+    const sell = {
+      ticket: { ...ticket, request: { ...ticket.request, side: "Sell" } },
+      score: { enabled: true, balance: 20 },
+      scorePreview: { requiredScore: 2 },
+    };
+    const short = view({ ...sell, balanceMsat: 102_001 });
+    expect(short.costMsat).toBe(102_002);
+    expect(short.feasibility(null)).toEqual({ canBack: false, reason: "funds" });
+    expect(view({ ...sell, balanceMsat: 102_002 }).feasibility(null)).toEqual({ canBack: true });
+    expect(view({ ...sell, balanceMsat: null }).feasibility(null)?.canBack).toBe(false);
   });
 
   it("has no consent and no balance before the fees are known", () => {

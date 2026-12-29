@@ -365,7 +365,8 @@
         "too-small": "This position is too small to move.",
         "interrupted": "The move stopped. Check your connection and continue.",
         "funds": "Not enough sats or shares are free in your wallet. Check your balance and continue.",
-        "score": "Your prepaid fees are too low. Make a trade to top them up, then continue."
+        "score": "The first-trade fee must be paid again.",
+        "fee": "The first-trade fee payment did not finish. Try again."
       }
     },
     "assets": {

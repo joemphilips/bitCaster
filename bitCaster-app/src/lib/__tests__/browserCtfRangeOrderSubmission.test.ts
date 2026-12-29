@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   sourceInputs: [] as unknown[],
   engine: {
     getSettlementCapabilityAdmissionPolicy: vi.fn(),
+    getMarketRegistration: vi.fn(),
   },
   consolidateRound: vi.fn(),
   getBoundedCanonicalRangeProofsForKeyset: vi.fn(),
@@ -942,6 +943,54 @@ describe("submitBrowserCtfRangeOrder", () => {
     expect(mocks.planConsolidation).not.toHaveBeenCalled();
     expect(mocks.consolidateRound).not.toHaveBeenCalled();
   });
+
+  it.each(["HI", "LO"])(
+    "checks numeric %s before reservation and again after a debit",
+    async (outcomeId) => {
+      const base = scoreOrderInput();
+      const order: BrowserCtfRangeOrderSubmission = {
+        ...base,
+        market: { ...base.market, type: "numeric", divisibility: 1_000_000 },
+        ticket: {
+          marketId: "condition-1-" + outcomeId,
+          request: { ...base.ticket.request, outcomeId, amountSubunits: 1_000_000 },
+        },
+        reviewedPurchaseScore: 0,
+      };
+      mocks.buildPreparation.mockImplementation(({ request }) => ({
+        ...preparationFor(request),
+        divisibility: 1_000_000,
+      }));
+      const input = { ...order, consentedFeeFacts: await previewBrowserCtfRangeOrderFees(order) };
+      mocks.readReconciledParticipationScore.mockResolvedValueOnce({ enabled: true, balance: 101 });
+      await expect(submitBrowserCtfRangeOrder(input)).rejects.toBeInstanceOf(
+        ParticipationScoreConsentChangedError,
+      );
+      expect(mocks.reserveChecked).not.toHaveBeenCalled();
+      mocks.readReconciledParticipationScore.mockResolvedValueOnce({ enabled: true, balance: 102 });
+      await submitBrowserCtfRangeOrder(input);
+      expect(mocks.reserveChecked).toHaveBeenCalledOnce();
+      const { beforeCreateCapability } = mocks.coordinatorInput as {
+        beforeCreateCapability(input: {
+          mintUrl: string;
+          requiredScore: number;
+          numeric: boolean;
+        }): Promise<void>;
+      };
+      mocks.ensureParticipationScoreForNextMatch.mockImplementationOnce(async (args) => {
+        const sdk = await import("@bitcaster/client-sdk/participationScore");
+        const plan = sdk.planParticipationScoreTopUp(
+          { enabled: true, balance: 101 },
+          args.requiredScore,
+          args.numeric,
+        );
+        return sdk.bindParticipationScoreTopUp(plan, args.reviewedPurchaseScore);
+      });
+      await expect(
+        beforeCreateCapability({ mintUrl: input.mintUrl, requiredScore: 2, numeric: true }),
+      ).rejects.toBeInstanceOf(ParticipationScoreConsentChangedError);
+    },
+  );
 
   it("never buys Score for a roll, even with a prior purchase limit", async () => {
     const input = { ...scoreOrderInput(), roll, reviewedPurchaseScore: 100 };

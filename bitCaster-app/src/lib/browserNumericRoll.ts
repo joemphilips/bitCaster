@@ -3,7 +3,10 @@ import * as sdk from "@bitcaster/client-sdk/numericRoll";
 import { readNumericMarketEntry } from "@bitcaster/client-sdk/numericMarket";
 import { NUMERIC_MARKET_DIVISIBILITY as divisibility } from "@bitcaster/client-sdk/marketUnits";
 import { conditionIdFromMarketId } from "@bitcaster/client-sdk/orderRoute";
-import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
+import {
+  ParticipationScoreConsentChangedError,
+  PARTICIPATION_SCORE_TARGET_BALANCE,
+} from "@bitcaster/client-sdk/participationScore";
 import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import { decodeCtfRangeOrderFeeConsentArtifact } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 import { browserRollStore, readCtfRangePreparation } from "@/stores/ctf-range-order-db";
@@ -15,6 +18,7 @@ import * as orders from "./browserCtfRangeOrderSubmission";
 import { publishBrowserCtfRangeRecoveryWake } from "./browserCtfRangeOrderRecoveryWake";
 import { readCanonicalMarketSellHoldings } from "./canonicalSellHoldings";
 import { createAuthenticatedBrowserEngineClient } from "./markets";
+import { ensureParticipationScoreForNextMatch } from "./participationScorePayment";
 import { normalizeUrl } from "./url";
 
 function waitForTerminal(database: BitcasterDB, scopeId: string, id: string, signal: AbortSignal) {
@@ -72,6 +76,7 @@ function adapter(
   return {
     ...browserRollStore(database, mint),
     mint,
+    score: () => engine.getParticipationScore(),
     async market(id) {
       const page = await engine.queryMarkets({ ids: [id], numeric: "include", state: "All" });
       const market = readNumericMarketEntry(page.markets[0]);
@@ -184,6 +189,22 @@ function adapter(
 export async function previewBrowserRoll(marketId: string) {
   const activation = profile.activeBrowserWalletActivation();
   return { ...(await sdk.previewRoll(adapter(activation), marketId)), activation };
+}
+
+/** Pay the first-trade fee that the preview shows. Only the user can start this. */
+export async function payRollFee({
+  row,
+  progress,
+  activation,
+}: Awaited<ReturnType<typeof previewBrowserRoll>>) {
+  if (adapter(activation).mint !== row.mint) throw new sdk.RollError("interrupted");
+  const paid = await ensureParticipationScoreForNextMatch({
+    mintUrl: row.mint,
+    requiredScore: PARTICIPATION_SCORE_TARGET_BALANCE,
+    numeric: true,
+    reviewedPurchaseScore: progress.purchaseScore,
+  });
+  if (paid.kind === "needs-regular-top-up") throw new sdk.RollError("funds");
 }
 
 export async function runBrowserRoll(

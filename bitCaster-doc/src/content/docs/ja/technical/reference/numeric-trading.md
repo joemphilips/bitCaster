@@ -118,9 +118,12 @@ bitcaster-cli order preview --market "${cid}-HI" --side Buy --price 510000 --amo
 
 ## 承認して注文する
 
-`order fee-preview` が返す `result.request` と `result.feeFacts` を確認します。プレビューに Participation Score の購入額は含まれません。
-`bitcaster-cli score show` で残高を確認します。Score が有効で残高が不足している場合、デーモンは通常の注文を送信する前にウォレットの sats で Score の自動購入を試みます。
-購入後の目標残高は、20 ポイントと注文に必要なポイント数のうち多い方です。1 ポイントは 1 sat です。
+`order fee-preview` が返す `result.request`、`result.feeFacts`、`result.purchaseScore` を確認します。
+先物の注文には、料金に加えてペナルティに備えるための 100 Participation Score が必要です。
+ロール以外の注文で Score が有効な場合、残高が不足するとデーモンは注文の送信前に Score を購入します。
+購入後の目標残高は、必要な残高に 20 Score を加えた額です。1 ポイントは 1 sat です。
+承認した `purchaseScore` が購入の上限です。この値がない場合は購入できません。
+不足額が上限を超える場合は、もう一度 `order fee-preview` を実行します。
 約定しなくても購入が成立することがあります。送信成功時は `result.participationScore`、最近の購入履歴は `bitcaster-cli score history` で確認します。
 
 ファイルを使う売買の例は、Windows 以外の対応環境で実行してください。
@@ -267,6 +270,7 @@ bitcaster-cli order rolls
 
 開始時に `--shares` を省くと、利用可能な全枚数が対象です。移動先を確認して承認します。
 `--yes` は注文ごとの通常の手数料と Score の負担を確認なしで承認します。
+ロールでは Score を自動購入しません。開始するには 120 Score の残高が必要です。内訳は、ペナルティに備えるための 100 Score と、料金のための 20 Score です。
 売却代金のうち、決済が完了した手取り額で同じ側のトークンを買います。注文は複数回に分かれることがあります。
 購入目標は `ceil(sold × targetWidth / sourceWidth)` 枚です。幅は上限と下限の差です。
 売却前に、手取りの見積額と残額で少なくとも 1 枚買えることを確認します。
@@ -286,7 +290,7 @@ LO の値は 1,000,000 から HI の値を引いたものです。
 | `market` | 中止します。両方の条件を確認し、終了したポジションは換金可能になったら換金します。 |
 | `price`、`refused` | 新しい読み取りを待って再度プレビューします。 |
 | `funds`、`too-small` | 保有枚数と手数料を確認し、売却代金で購入できるか確かめます。 |
-| `score` | Participation Score が不足しています。Score を自動購入できる通常の取引を 1 回行うか、`bitcaster-cli score show` で残高を確認します。その後、ロールを再開します。 |
+| `score` | `bitcaster-cli score show` で残高を確認します。`score quote` と `score buy` で、ロールが返す `purchaseScore` の分を購入してから、ロールを再開します。 |
 | `failed`、`interrupted` | 先に各注文とウォレットの復旧状況を確認します。 |
 
 `canContinue` が true の場合のみ、同じ移動元で `--shares` を省いて `order roll` を再実行します。

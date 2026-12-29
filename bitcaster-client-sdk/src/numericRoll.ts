@@ -2,6 +2,11 @@ import {
   runOrderQuoteRefreshRetry,
   OrderQuoteRefreshWaitStopped,
 } from './orderQuoteRefreshRetry.ts'
+import {
+  PARTICIPATION_SCORE_TARGET_BALANCE,
+  planParticipationScoreTopUp,
+  type ParticipationScoreLike,
+} from './participationScore.ts'
 import { EngineClientError } from './engineClient.ts'
 import { ctfNumericConditionId, type NumericOutcome } from './ctfNumericCondition.ts'
 import type { CtfRangeOrderFeeFacts } from './ctfRangeOrderFeeComposition.ts'
@@ -135,6 +140,7 @@ type Plan = { fees: CtfRangeOrderFeeFacts; headroom: number }
 export interface RollAdapter {
   mint: string
   market(id: string): Promise<Market>
+  score(): Promise<ParticipationScoreLike>
   held(source: string, side: NumericOutcome): Promise<number>
   preview(request: PreviewFokOrderRequest): Promise<PreviewNumericOrderResponse>
   /** Use an estimate for the purchase before its sale. Include authorization headroom. */
@@ -200,7 +206,17 @@ async function inspect(a: RollAdapter, row: Roll) {
 }
 
 type Snapshot = Awaited<ReturnType<typeof inspect>>
-function progress({ row, totals, released, ended }: Snapshot, running = false) {
+/** The Score to buy before a run starts. It must cover about ten orders, so a move does not end after its sale. */
+async function scoreToBuy(a: RollAdapter) {
+  const plan = planParticipationScoreTopUp(
+    await a.score(),
+    PARTICIPATION_SCORE_TARGET_BALANCE,
+    true,
+  )
+  return plan.kind === 'needs-top-up' ? plan.topUpScore : 0
+}
+
+function progress({ row, totals, released, ended }: Snapshot, running = false, purchaseScore = 0) {
   const { recovering, ...amounts } = totals
   const saved = row.stopReason
   const done =
@@ -211,7 +227,8 @@ function progress({ row, totals, released, ended }: Snapshot, running = false) {
   const reason = ended ? 'market' : (saved ?? (released ? 'failed' : 'interrupted'))
   const stopReason = status === 'stopped' && reason !== 'done' ? reason : null
   const canContinue = status === 'stopped' && !ended
-  return { ...row, ...amounts, status, stopReason, canContinue } as const
+  const score = purchaseScore > 0 ? { purchaseScore } : {}
+  return { ...row, ...amounts, status, stopReason, canContinue, ...score } as const
 }
 export type RollProgress = ReturnType<typeof progress>
 
@@ -390,7 +407,7 @@ export async function previewRoll(a: RollAdapter, marketId: string, shares?: num
     throw e
   })
   const previous = prior ? { rollId: prior.rollId, revision: prior.revision } : null
-  return { row, progress: progress(s), order, previous }
+  return { row, progress: progress(s, false, order ? await scoreToBuy(a) : 0), order, previous }
 }
 
 export async function runRoll(
@@ -421,6 +438,7 @@ export async function runRoll(
       })
       if (!order) return finish('done')
       if ((await inspect(a, row)).ended) throw new RollError('market')
+      if (row === started && (await scoreToBuy(a))) throw new RollError('score')
       reason = await a.place(row, order, deadline)
     } catch (e) {
       reason = e instanceof OrderQuoteRefreshWaitStopped ? 'refused' : 'interrupted'
@@ -433,7 +451,11 @@ export async function runRoll(
       return progress(state)
     row = saved
     if (reason || state.released)
-      return progress({ ...state, row: await a.stop(row, reason ?? 'failed') })
+      return progress(
+        { ...state, row: await a.stop(row, reason ?? 'failed') },
+        false,
+        reason === 'score' ? await scoreToBuy(a) : 0,
+      )
     if (state.totals.recovering) return progress(state)
   }
 }

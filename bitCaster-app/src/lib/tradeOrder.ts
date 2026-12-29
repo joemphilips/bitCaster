@@ -2,6 +2,7 @@ import {
   planParticipationScoreTopUp,
   type ParticipationScoreLike,
 } from "@bitcaster/client-sdk/participationScore";
+import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
 import { regularCtfRangeOrderFeeTotal } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import { BrowserCtfRangeOrderError } from "@/lib/browserCtfRangeOrderCoordinator";
@@ -35,16 +36,17 @@ export interface OrderNotice {
 function participationScoreOrderCostFor(
   score: ParticipationScoreLike | null,
   preview: BrowserCtfRangeOrderScorePreview,
+  numeric: boolean,
 ): ParticipationScoreOrderCost | null {
   if (score === null) return null;
-  const plan = planParticipationScoreTopUp(score, preview.requiredScore);
+  const plan = planParticipationScoreTopUp(score, preview.requiredScore, numeric);
   switch (plan.kind) {
     case "disabled":
       return null;
     case "sufficient":
-      return { chargeScore: plan.requiredScore, purchaseScore: null };
+      return { chargeScore: preview.requiredScore, purchaseScore: null };
     case "needs-top-up":
-      return { chargeScore: plan.requiredScore, purchaseScore: plan.topUpScore };
+      return { chargeScore: preview.requiredScore, purchaseScore: plan.topUpScore };
     default:
       return assertNever(plan);
   }
@@ -95,7 +97,7 @@ function refusalReason(error: unknown, side: TradeSide): TradeFeasibilityReason 
 export interface TradeCost {
   /** Null when the wallet could not calculate the fees. */
   readonly feeFacts: BrowserCtfRangeOrderFeePreview | null;
-  /** The sats that a Buy can spend. Null when the wallet could not read them. */
+  /** The sats available before settlement. Null when the wallet could not read them. */
   readonly balanceMsat: number | null;
   /** Null when the wallet can back the order. */
   readonly refusal: TradeFeasibilityReason | null;
@@ -109,8 +111,7 @@ export async function evaluateTradeCost(
   },
   side: TradeSide,
 ): Promise<TradeCost> {
-  const balanceMsat =
-    side === "Buy" ? await getExactUnitBalance(order.mintUrl, "msat").catch(() => null) : null;
+  const balanceMsat = await getExactUnitBalance(order.mintUrl, "msat").catch(() => null);
   try {
     const feeFacts = await previewBrowserCtfRangeOrderFees(order);
     return { feeFacts, balanceMsat, refusal: null };
@@ -142,19 +143,27 @@ export function tradeCostView(input: {
   const { ticket, feeFacts, scorePreview, score } = input;
   const consentCurrent =
     feeFacts !== null && score !== undefined && (!score?.enabled || scorePreview !== undefined);
+  const numeric = input.divisibility === NUMERIC_MARKET_DIVISIBILITY;
   const scoreCost = scorePreview
-    ? participationScoreOrderCostFor(score ?? null, scorePreview)
+    ? participationScoreOrderCostFor(score ?? null, scorePreview, numeric)
     : null;
-  // The sats that a Buy sets aside: its worst price, the mint fees, and the first-trade fee.
   const buy = ticket?.request.side === "Buy" ? ticket.request : null;
+  const purchase = (scoreCost?.purchaseScore ?? 0) * 1_000;
+  // A sale pays the settlement fee from its proceeds. Preparation and Score need sats now.
   const feeMsat =
-    buy !== null && feeFacts !== null ? Number(regularCtfRangeOrderFeeTotal(feeFacts)) : undefined;
+    feeFacts && (buy || purchase)
+      ? Number(
+          regularCtfRangeOrderFeeTotal(
+            buy ? feeFacts : { ...feeFacts, settlementInputFeeSubunits: "0" },
+          ),
+        )
+      : undefined;
   const costMsat =
-    buy !== null && feeMsat !== undefined
-      ? Math.ceil((buy.price * buy.amountSubunits) / input.divisibility) +
+    feeMsat === undefined
+      ? 0
+      : purchase +
         feeMsat +
-        (scoreCost?.purchaseScore ?? 0) * 1_000
-      : 0;
+        (buy ? Math.ceil((buy.price * buy.amountSubunits) / input.divisibility) : 0);
   const balanceMsat = feeFacts === null ? null : input.balanceMsat;
   return {
     consentCurrent,
@@ -167,6 +176,8 @@ export function tradeCostView(input: {
     feasibility(
       refusal: TradeFeasibilityReason | null,
     ): { canBack: boolean; reason?: TradeFeasibilityReason } | null {
+      if (!refusal && !buy && purchase && balanceMsat === null)
+        return { canBack: false, reason: "unavailable" };
       const reason =
         refusal ?? (balanceMsat !== null && balanceMsat < costMsat ? ("funds" as const) : null);
       if (reason === null) return { canBack: true };

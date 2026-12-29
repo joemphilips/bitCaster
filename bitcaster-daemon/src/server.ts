@@ -122,6 +122,7 @@ import {
 } from '@bitcaster-market/client-sdk/walletPaymentQuote'
 import {
   planParticipationScoreTopUp,
+  ParticipationScoreConsentChangedError,
   type ParticipationScoreTopUpPlan,
 } from '@bitcaster-market/client-sdk/participationScore'
 import {
@@ -449,7 +450,7 @@ export type PrepareSettlementCapability = (
 export type PreviewSettlementCapabilityFees = (
   input: PrepareSettlementCapabilityInput,
   client: EngineClientLike,
-) => Promise<CtfRangeOrderFeeFacts>
+) => Promise<{ fees: CtfRangeOrderFeeFacts; tariff?: number }>
 
 type DaemonParticipationScorePreflightResult =
   | { kind: 'disabled' | 'sufficient'; score: ParticipationScoreResponse }
@@ -2267,20 +2268,23 @@ async function dispatchOrderFeePreview(
   if (!deps.previewSettlementCapabilityFees) {
     return { ok: false, error: 'daemon fee preview is unavailable' }
   }
-  let feeFacts: CtfRangeOrderFeeFacts
+  const { request, client, marketUnit } = resolved.value
   try {
-    feeFacts = decodeCtfRangeOrderFeeFacts(
-      await deps.previewSettlementCapabilityFees(
-        preparationInput(resolved.value, randomUUID()),
-        resolved.value.client,
-      ),
+    const { fees, tariff } = await deps.previewSettlementCapabilityFees(
+      preparationInput(resolved.value, randomUUID()),
+      client,
     )
+    const feeFacts = decodeCtfRangeOrderFeeFacts(fees)
+    if (!marketUnit.numeric) return { ok: true, result: { request, feeFacts } }
+    if (tariff === undefined) throw new Error('Missing numeric tariff')
+    const plan = planParticipationScoreTopUp(await client.getParticipationScore(), tariff, true)
+    const purchaseScore = plan.kind === 'needs-top-up' ? plan.topUpScore : 0
+    return { ok: true, result: { request, feeFacts, purchaseScore } }
   } catch (error) {
     if (error instanceof CtfRangeOrderInsufficientFundsError)
       return insufficientFundsResponse(error)
     return { ok: false, code: 'fee-preview-unavailable', error: 'Order fee preview is unavailable' }
   }
-  return { ok: true, result: { request: resolved.value.request, feeFacts } }
 }
 
 /** The browser uses the same code. The amounts are in msat, as order amounts are. */
@@ -2294,10 +2298,20 @@ function insufficientFundsResponse(error: CtfRangeOrderInsufficientFundsError): 
 }
 
 function decodeOrderFeeConsent(value: unknown): OrderFeeConsent | null {
-  if (!isRpcRecord(value) || Object.keys(value).length !== 2 || !('request' in value)) {
+  if (
+    !isRpcRecord(value) ||
+    Object.keys(value).some((k) => !['request', 'feeFacts', 'purchaseScore'].includes(k))
+  ) {
     return null
   }
   try {
+    const { purchaseScore = 0 } = value
+    if (
+      typeof purchaseScore !== 'number' ||
+      !Number.isSafeInteger(purchaseScore) ||
+      purchaseScore < 0
+    )
+      return null
     const feeFacts = decodeCtfRangeOrderFeeFacts(value.feeFacts)
     if (!isDeepStrictEqual(value.feeFacts, feeFacts)) return null
     const request = value.request
@@ -2345,6 +2359,7 @@ function decodeOrderFeeConsent(value: unknown): OrderFeeConsent | null {
       return null
     return {
       request: structuredClone(request) as unknown as ProtectedOrderConsentRequest,
+      purchaseScore,
       feeFacts,
     }
   } catch {
@@ -2371,6 +2386,7 @@ async function dispatchRoll(
   const adapter: RollAdapter = {
     ...store,
     mint: profile.mintUrl,
+    score: () => client.getParticipationScore(),
     async market(id) {
       const page = await client.queryMarkets({ ids: [id], numeric: 'include', state: 'All' })
       const entry = readNumericMarketEntry(page.markets[0])
@@ -2512,7 +2528,7 @@ async function dispatchProtectedOrderSubmit(
       async (requiredScore) => {
         const score = await client.getParticipationScore()
         if (roll) {
-          const plan = planParticipationScoreTopUp(score, requiredScore)
+          const plan = planParticipationScoreTopUp(score, requiredScore, marketUnit.numeric)
           if (plan.kind === 'needs-top-up') throw new RollError('score')
           participationScore = { kind: plan.kind, score }
           return
@@ -2520,6 +2536,8 @@ async function dispatchProtectedOrderSubmit(
         const plan = await planOrderParticipationScoreTopUp({
           score,
           requiredScore,
+          numeric: marketUnit.numeric,
+          purchaseScore: feeConsent.purchaseScore,
           profile,
           secrets,
           deps,
@@ -2532,6 +2550,8 @@ async function dispatchProtectedOrderSubmit(
           score,
           plan,
           requiredScore,
+          numeric: marketUnit.numeric,
+          purchaseScore: feeConsent.purchaseScore,
         })
       },
       feeConsent.feeFacts,
@@ -2550,7 +2570,16 @@ async function dispatchProtectedOrderSubmit(
       if (error instanceof RollError) throw error
       return { ok: false, code: 'insufficient-funds', error: error.message }
     }
+    if (error instanceof ParticipationScoreConsentChangedError) {
+      deps.triggerSettlementRecovery?.()
+      return {
+        ok: false,
+        code: 'fee-consent-mismatch',
+        error: 'Score purchase increased. Run order fee-preview again.',
+      }
+    }
     if (error instanceof InsufficientParticipationScoreBackingError) {
+      deps.triggerSettlementRecovery?.()
       return { ok: false, error: error.message, clientOrderId, operationId, orderId }
     }
     if (error instanceof CtfRangeOrderReleasedError) {
@@ -4121,6 +4150,8 @@ function rejectUnsupportedPublicOrder(command: DaemonCommand): DaemonResponse | 
 function planOrderParticipationScoreTopUp(input: {
   score: ParticipationScoreResponse
   requiredScore: number
+  numeric: boolean
+  purchaseScore?: number
   profile: NonNullable<Awaited<ReturnType<typeof readProfile>>>
   secrets: NonNullable<Awaited<ReturnType<typeof readSecrets>>>
   deps: DispatchDependencies
@@ -4128,6 +4159,8 @@ function planOrderParticipationScoreTopUp(input: {
   return planDaemonParticipationScoreTopUp({
     score: input.score,
     requiredScore: input.requiredScore,
+    numeric: input.numeric,
+    purchaseScore: input.purchaseScore,
     resumesDelivery: () =>
       resumesParticipationScoreDeliveryCashu({
         accountSubject: input.secrets.nostrPublicKeyHex,
@@ -4148,6 +4181,8 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
   score: ParticipationScoreResponse
   plan: ParticipationScoreTopUpPlan
   requiredScore: number
+  numeric: boolean
+  purchaseScore?: number
 }): Promise<DaemonParticipationScorePreflightResult> {
   const { score, plan, requiredScore } = input
   if (plan.kind === 'disabled') return { kind: 'disabled', score }
@@ -4210,6 +4245,9 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
     let refreshedPlan = await planOrderParticipationScoreTopUp({
       score: refreshedScore,
       requiredScore,
+      numeric: input.numeric,
+      // One approval permits one purchase. An earlier delivery is not a purchase of this order.
+      purchaseScore: delivery.deliveryId === deliveryId ? 0 : input.purchaseScore,
       profile: input.profile,
       secrets: input.secrets,
       deps: input.deps,
@@ -4225,7 +4263,7 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
       if (refreshedScore.purchasedTotal <= purchasedBeforeSecondDelivery) {
         throw new Error('Participation Score credit is not available for this capability')
       }
-      refreshedPlan = planParticipationScoreTopUp(refreshedScore, requiredScore)
+      refreshedPlan = planParticipationScoreTopUp(refreshedScore, requiredScore, input.numeric)
     }
     if (refreshedPlan.kind === 'needs-top-up') {
       throw new Error('Participation Score credit is not available for this capability')

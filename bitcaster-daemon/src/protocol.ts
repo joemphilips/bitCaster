@@ -422,6 +422,7 @@ export interface ProtectedOrderConsentRequest {
 }
 
 export interface OrderFeeConsent {
+  purchaseScore?: number
   request: ProtectedOrderConsentRequest
   feeFacts: CtfRangeOrderFeeFacts
 }

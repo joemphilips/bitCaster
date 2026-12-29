@@ -5187,7 +5187,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description settlement-capability-score-required means the Participation Score balance is below the binding tariff. Nothing is written and nothing is charged. */
+            /** @description settlement-capability-score-required means the Participation Score balance is too low. An ordinary order needs its binding tariff. A numeric order needs its tariff, the tariffs of the other numeric orders of the caller that wait for a price, and 100 Score for a possible penalty. Nothing is written and nothing is charged. */
             402: {
                 headers: {
                     [name: string]: unknown;

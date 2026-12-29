@@ -41,6 +41,35 @@ test('one purchase fills the balance to 20 Score and always covers the shortfall
   }
 })
 
+test('numeric orders need the tariff plus 100 and buy another 20 only on a shortfall', () => {
+  for (let tariff = 1; tariff <= 14; tariff++) {
+    for (let balance = -300; balance <= 200; balance++) {
+      const plan = planParticipationScoreTopUp({ enabled: true, balance }, tariff, true)
+      const ordinary = planParticipationScoreTopUp({ enabled: true, balance }, tariff)
+      assert.equal(
+        ordinary.kind === 'needs-top-up' ? ordinary.topUpScore : 0,
+        balance < tariff ? 20 - balance : 0,
+      )
+      const requiredScore = tariff + 100
+      if (balance >= requiredScore) {
+        assert.deepEqual(plan, { kind: 'sufficient', requiredScore })
+      } else {
+        assert.deepEqual(plan, {
+          kind: 'needs-top-up',
+          requiredScore,
+          deficitScore: requiredScore - balance,
+          topUpScore: requiredScore + 20 - balance,
+        })
+      }
+    }
+  }
+  assert.equal(
+    planParticipationScoreTopUp({ enabled: false, balance: 0 }, 2, true).kind,
+    'disabled',
+  )
+  assert.throws(() => planParticipationScoreTopUp({ enabled: true, balance: 0 }, 0, true))
+})
+
 test('a reviewed purchase caps the new plan and requires consent for a larger shortfall', () => {
   const plan = planParticipationScoreTopUp({ enabled: true, balance: 0 }, 3)
   assert.equal(plan.kind, 'needs-top-up')

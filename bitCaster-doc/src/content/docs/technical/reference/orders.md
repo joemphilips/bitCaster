@@ -53,8 +53,8 @@ the order, the app omits the row. The preview does not show the capability
 tariff as a separate fee.
 
 Participation Score is an anti-spam fee. bitCaster charges a few sats of Score
-when your order uses the order book. If your Score balance cannot cover the fee,
-the app buys Score with ordinary sats from your wallet when you confirm.
+when your order uses the order book. If your Score balance is below the required
+balance, the app buys Score with ordinary sats from your wallet when you confirm.
 The purchase can exceed the shortfall. Unused Score stays in your balance for
 later orders. Score is not refundable. `bitcaster-cli score history` shows your recent Score changes,
 including a penalty. See [Participation Score](/technical/architecture/trading-model/#participation-score)

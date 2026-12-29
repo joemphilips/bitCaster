@@ -81,3 +81,19 @@ test('daemon Score top-up resumes an active delivery without a new backing check
   assert.equal(plan.kind, 'needs-top-up')
   assert.equal(io.calls.reads, 0)
 })
+
+test('the reviewed amount caps the numeric purchase before the backing check', async () => {
+  const plan = await planDaemonParticipationScoreTopUp({
+    score: { enabled: true, balance: 18 },
+    requiredScore: 2,
+    numeric: true,
+    purchaseScore: 102,
+    ...fixture({ availableMsat: 102_000 }),
+  })
+  assert.deepEqual(plan, {
+    kind: 'needs-top-up',
+    requiredScore: 102,
+    deficitScore: 84,
+    topUpScore: 102,
+  })
+})

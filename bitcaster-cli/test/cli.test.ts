@@ -3774,7 +3774,7 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
   )
   await writeFile(
     autoPath,
-    JSON.stringify({ ok: true, result: { request: autoRequest, feeFacts } }),
+    JSON.stringify({ ok: true, result: { request: autoRequest, feeFacts, purchaseScore: 102 } }),
   )
 
   try {
@@ -3840,7 +3840,7 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
           timeInForce: 'FOK',
           expiresAt: null,
         },
-        feeConsent: { request: autoRequest, feeFacts },
+        feeConsent: { request: autoRequest, feeFacts, purchaseScore: 102 },
       },
     ]
 

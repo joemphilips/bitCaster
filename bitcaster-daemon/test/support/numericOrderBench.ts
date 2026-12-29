@@ -20,6 +20,10 @@ import {
   deriveDurableCustodyWalletId,
 } from '@bitcaster-market/client-sdk'
 import {
+  deriveDurableRecipientTupleFingerprint,
+  type DurableRecipientDeliverySubmission,
+} from '@bitcaster-market/client-sdk/durableRecipientDelivery'
+import {
   decodeSettlementCapabilityArtifactBytes,
   deriveSettlementCapabilityArtifactDigest,
   type PoolSettlementCapabilityArtifact,
@@ -226,6 +230,12 @@ class NumericMint {
 
 /** The routes of the engine that an order of a numeric market uses. */
 class NumericEngine {
+  score = 1_000_000
+  private purchasedScore = 1_000_000
+  /** The amounts of the Score payments, in msat. */
+  readonly scorePayments: string[] = []
+  /** The Score that a penalty takes during the next payment. */
+  penaltyDuringPayment = 0
   registration: Json | null = numericRegistration()
   /** The price of one share, in msat. */
   price = 502_400
@@ -257,11 +267,13 @@ class NumericEngine {
     if (path === '/api/v1/participation-score')
       return Response.json({
         pubkey: 'a'.repeat(64),
-        balance: 1_000_000,
-        purchasedTotal: 1_000_000,
-        consumedTotal: 0,
+        balance: this.score,
+        purchasedTotal: this.purchasedScore,
+        consumedTotal: this.purchasedScore - this.score,
         enabled: true,
       })
+    if (path.includes('/cashu-deliveries/') && method === 'POST')
+      return this.sellScore(body as never)
     if (path === '/api/v1/orders/preview') {
       this.previews.push(body!)
       return Response.json(this.refusedPreview ?? pricedNumericPreview(body as never, this.price))
@@ -297,6 +309,29 @@ class NumericEngine {
       return Response.json(this.accepted!.result)
     }
     return problem(404, null)
+  }
+
+  private sellScore(submission: DurableRecipientDeliverySubmission): Response {
+    const { token: _token, ...delivery } = submission
+    const at = new Date(Date.now()).toISOString()
+    this.scorePayments.push(submission.requestedAmount)
+    this.purchasedScore += Number(submission.requestedAmount) / 1_000
+    this.score += Number(submission.requestedAmount) / 1_000 - this.penaltyDuringPayment
+    this.penaltyDuringPayment = 0
+    return Response.json({
+      delivery,
+      tupleFingerprint: deriveDurableRecipientTupleFingerprint(submission),
+      state: 'credited',
+      result: {
+        creditedAmount: submission.requestedAmount,
+        receiveFee: '0',
+        creditVerification: submission.creditPolicy,
+        receiveOperationId: 'receive-1',
+        receivedAt: at,
+        businessEventId: 'event-1',
+        businessEventAt: at,
+      },
+    })
   }
 
   private order(body: Json): Response | Promise<Response> {

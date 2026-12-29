@@ -3479,14 +3479,16 @@ test('daemon dispatch persists wallet and order state', async (t) => {
           createEngineClient: () => engine,
           previewSettlementCapabilityFees: async () => {
             feeCalls += 1
-            return withFeeConsent({
-              marketId: 'cond-YES',
-              outcomeId: 'YES',
-              side: 'Buy',
-              price: 420,
-              amountSubunits: 1_000,
-              timeInForce: 'FOK',
-            }).feeConsent.feeFacts
+            return {
+              fees: withFeeConsent({
+                marketId: 'cond-YES',
+                outcomeId: 'YES',
+                side: 'Buy',
+                price: 420,
+                amountSubunits: 1_000,
+                timeInForce: 'FOK',
+              }).feeConsent.feeFacts,
+            }
           },
         }
         const explicit = await dispatch(
@@ -3790,14 +3792,16 @@ test('daemon dispatch persists wallet and order state', async (t) => {
           createEngineClient: () => engine,
           previewSettlementCapabilityFees: async () => {
             feeCalls += 1
-            return withFeeConsent({
-              marketId: 'cond-YES',
-              outcomeId: 'YES',
-              side: 'Buy',
-              price: 420,
-              amountSubunits: 1_000,
-              timeInForce: 'FOK',
-            }).feeConsent.feeFacts
+            return {
+              fees: withFeeConsent({
+                marketId: 'cond-YES',
+                outcomeId: 'YES',
+                side: 'Buy',
+                price: 420,
+                amountSubunits: 1_000,
+                timeInForce: 'FOK',
+              }).feeConsent.feeFacts,
+            }
           },
           prepareSettlementCapability: async () => {
             prepareCalls += 1

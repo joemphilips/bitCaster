@@ -1,3 +1,4 @@
+import { NUMERIC_MARKET_DIVISIBILITY } from '@bitcaster-market/client-sdk/marketUnits'
 import { deserializeCashuOutput } from '@bitcaster-market/client-sdk/cashuProofAdmission'
 import { EventEmitter, once } from 'node:events'
 import {
@@ -107,6 +108,7 @@ import {
   ctfRangeOrderPreparationKeysetLookup,
   planPersistedCtfRangeOrderAuthorization,
   settlementCapabilityWorkFacts,
+  previewCtfRangeSettlementCapabilityWorkFacts,
   decodeCtfRangeOrderPreparationFromRecord as decodePreparationFromJournal,
   decodeSettlementCoordinatorPublicKey as requireCoordinatorKey,
   exactCtfRangeOrderPreparationMintKeysets,
@@ -601,11 +603,8 @@ export class DaemonCtfRangeOrderCoordinator {
   }
 
   /** Observe current wallet fee facts without binding an order or mint operation. */
-  async previewFeeFacts(
-    request: PrepareSettlementCapabilityInput,
-    client: EngineClientLike,
-  ): Promise<CtfRangeOrderFeeFacts> {
-    return (await this.rollFees(request, client, false)).fees
+  async previewFeeFacts(request: PrepareSettlementCapabilityInput, client: EngineClientLike) {
+    return this.rollFees(request, client, false)
   }
 
   async rollFees(
@@ -643,7 +642,12 @@ export class DaemonCtfRangeOrderCoordinator {
     )
     const limits = await freshSourceLimits(authority, this.#dependencies)
     const { feeFacts: fees } = await planFreshSourceWithFees(authority, limits, 0)
-    return { fees, headroom }
+    if (preparationInput.divisibility !== NUMERIC_MARKET_DIVISIBILITY) return { fees, headroom }
+    const tariff = calculateSettlementCapabilityTariff(
+      CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
+      previewCtfRangeSettlementCapabilityWorkFacts(preparationInput),
+    )
+    return { fees, headroom, tariff }
   }
 
   readonly #terminal = new EventEmitter()

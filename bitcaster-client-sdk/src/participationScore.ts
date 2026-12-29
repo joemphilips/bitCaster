@@ -23,8 +23,10 @@ export const CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID: SettlementCapabilityT
  */
 export const SETTLEMENT_CAPABILITY_V2_TARIFF_DIVISOR = 10
 
-/** One purchase fills the balance to this Score, enough for about 10 orders. */
+/** Enough for about 10 orders. Numeric orders keep this above the requirement. */
 export const PARTICIPATION_SCORE_TARGET_BALANCE = 20
+
+const REUSED_OUTPUT_PENALTY_V1 = 100
 
 export interface SettlementCapabilityScoreWorkFacts {
   inputCount: number
@@ -43,16 +45,17 @@ export type ParticipationScoreTopUpPlan =
 
 /**
  * Plan the Score purchase before capability admission. `deficitScore` is the
- * true shortfall for this trade. `topUpScore` is the amount to buy: it fills
- * the balance to the target, or covers a larger shortfall.
+ * shortfall for this trade. `topUpScore` is the amount to buy.
  */
 export function planParticipationScoreTopUp(
   score: ParticipationScoreLike,
-  requiredScore: number,
+  tariff: number,
+  numeric = false,
 ): ParticipationScoreTopUpPlan {
   if (!score.enabled) return { kind: 'disabled' }
 
-  validateRequiredScore(requiredScore)
+  validateRequiredScore(tariff)
+  const requiredScore = numeric ? tariff + REUSED_OUTPUT_PENALTY_V1 : tariff
   if (score.balance >= requiredScore) {
     return { kind: 'sufficient', requiredScore }
   }
@@ -62,7 +65,9 @@ export function planParticipationScoreTopUp(
     kind: 'needs-top-up',
     requiredScore,
     deficitScore,
-    topUpScore: Math.max(deficitScore, PARTICIPATION_SCORE_TARGET_BALANCE - score.balance),
+    topUpScore: numeric
+      ? deficitScore + PARTICIPATION_SCORE_TARGET_BALANCE
+      : Math.max(deficitScore, PARTICIPATION_SCORE_TARGET_BALANCE - score.balance),
   }
 }
 

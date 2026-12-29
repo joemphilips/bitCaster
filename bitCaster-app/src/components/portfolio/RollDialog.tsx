@@ -4,7 +4,7 @@ import { Loader2 } from "lucide-react";
 import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
 import { RollError, rollGoal, type RollStop } from "@bitcaster/client-sdk/numericRoll";
 import { NativeDialog } from "@/components/shared/NativeDialog";
-import { previewBrowserRoll } from "@/lib/browserNumericRoll";
+import { payRollFee, previewBrowserRoll } from "@/lib/browserNumericRoll";
 import { useFuturesStore } from "@/stores/futures";
 import {
   movedShares,
@@ -19,7 +19,7 @@ import {
 export function RollDialog({ marketId, onClose }: { marketId: string; onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const [preview, setPreview] = useState<RollPreview | null>(null);
-  const [stop, setStop] = useState<RollStop | null>(null);
+  const [stop, setStop] = useState<RollStop | "fee" | null>(null);
   const [attempt, setAttempt] = useState(0);
   const roll = useRollsStore((s) => s.rolls[marketId]);
   const run = useRollsStore((s) => s.run);
@@ -49,6 +49,12 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
     if (!preview) return;
     setStop(null);
     setPreview(null);
+    try {
+      if (preview.progress.purchaseScore) await payRollFee(preview);
+    } catch (error) {
+      setStop(error instanceof RollError ? error.reason : "fee");
+      return setAttempt((current) => current + 1);
+    }
     const result = await run(preview).catch(() => null);
     // Another tab can complete the move before this one starts.
     if (result?.status === "done") return onClose();
@@ -69,6 +75,7 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
       : progress && progress.revision > 0
         ? progress.stopReason
         : null);
+  const fee = preview?.progress.purchaseScore;
   const facts = (id: string | undefined) => markets?.find((market) => market.id === id)?.facts;
   const source = facts(preview?.row.sourceConditionId);
   const target = facts(preview?.row.targetConditionId);
@@ -97,6 +104,7 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
           shares: count(rollGoal(preview.row.shares, source, target) - preview.progress.bought),
         }),
       ],
+      fee && [t("participationScore.name"), rollSats(fee * 1000)],
       [
         t("futures.roll.newEnd"),
         new Date(target.endsAt).toLocaleDateString(i18n.language, { dateStyle: "medium" }),
@@ -133,7 +141,7 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
                 )}
               </dl>
             )}
-            {reason !== null && !running && (
+            {reason !== null && !running && !(reason === "score" && fee) && (
               <p role="alert" className="text-amber-700 dark:text-amber-400">
                 {t(`futures.roll.stop.${reason}`)}
               </p>

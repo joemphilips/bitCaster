@@ -241,19 +241,21 @@ penalty has the kind `reused-output-penalty`. The CLI reads them with
 `bitcaster-cli order settlement-failure <market-id> <order-id>` and
 `bitcaster-cli score history`.
 
-If Score is insufficient, the daemon submits a payment and waits for its
-delivery state to become `credited` before it prepares the order capability.
+Outside a roll, if Score is insufficient, the daemon submits a payment.
+It waits for the delivery state to become `credited` before it submits the order.
 Retries use the same delivery identity. Credit can be delayed after the mint
 receives the payment. If the bounded wait ends, the payment remains available
 for recovery. A pending delivery does not prove that the payment failed.
 
-For an order with tariff `T` and Score balance `B`, buy nothing if Score is
-disabled or `B >= T`. Otherwise buy `max(T - B, 20 - B)` Score. One purchase
-fills the balance to 20 Score, enough for about 10 orders at 2 Score each.
+Let `T` be the tariff, `B` the Score balance and `R` the required balance.
+For ordinary orders, `R = T`. For Futures, `R = T + 100`.
+The extra 100 Score covers a possible penalty. Only the tariff is charged.
+Buy nothing if Score is disabled or `B >= R`. Otherwise, buy `R + 20 - B`
+Score for Futures or `max(T - B, 20 - B)` Score for ordinary orders.
 If the wallet cannot pay the purchase, the app asks for a top-up.
 
 The app limits the purchase to the confirmed first-trade fee. If the preview
-cannot read Score, this limit is zero. If the shortfall `T - B` exceeds the
+cannot read Score, this limit is zero. If the shortfall `R - B` exceeds the
 limit, the app requests confirmation again before payment.
 Without a reviewed amount, the app buys only the shortfall.
 A delivery that has started keeps its ID and amount.

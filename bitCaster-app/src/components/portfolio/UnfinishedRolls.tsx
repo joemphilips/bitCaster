@@ -14,7 +14,9 @@ export function UnfinishedRolls({ onContinue }: { onContinue: (marketId: string)
   const mint = useWalletStore((s) => normalizeUrl(s.activeMintUrl ?? ""));
   return Object.entries(rolls).map(([marketId, roll]) => {
     const waiting = rollWaits(roll);
-    if (roll.mint !== mint || (!waiting && !(roll.canContinue && roll.orders.length > 0)))
+    // An automatic move that needs the first-trade fee waits for the user before its first order.
+    const needsFee = roll.stopReason === "score";
+    if (roll.mint !== mint || (!waiting && !(roll.canContinue && (needsFee || roll.orders.length))))
       return null;
     const target = markets?.find(({ id }) => id === roll.targetConditionId);
     return (
@@ -31,6 +33,7 @@ export function UnfinishedRolls({ onContinue }: { onContinue: (marketId: string)
             </b>
           )}
           {rollSummary(roll, t)}
+          {needsFee && ` – ${t("futures.roll.stop.score")}`}
         </span>
         {waiting ? (
           <Loader2 aria-label={t("common.loading")} className="h-4 w-4 animate-spin" />

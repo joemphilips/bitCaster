@@ -39,7 +39,12 @@ import {
 } from "../browserWalletProfile";
 import type { BrowserCtfRangeOrderSubmission } from "../browserCtfRangeOrderSubmission";
 import { BrowserCtfRangeOrderError } from "../browserCtfRangeOrderCoordinator";
-import { previewBrowserRoll, readBrowserRolls, runBrowserRoll } from "../browserNumericRoll";
+import {
+  payRollFee,
+  previewBrowserRoll,
+  readBrowserRolls,
+  runBrowserRoll,
+} from "../browserNumericRoll";
 
 const mock = vi.hoisted(() => ({
   wallet: { mnemonic: "test wallet", activeMintUrl: "https://mint.example/" },
@@ -48,6 +53,8 @@ const mock = vi.hoisted(() => ({
   estimate: vi.fn(),
   result: vi.fn(),
   wake: vi.fn(),
+  getParticipationScore: vi.fn().mockResolvedValue({ enabled: true, balance: 10000 }),
+  pay: vi.fn(),
   queryMarkets: vi.fn(),
   previewNumericOrder: vi.fn(),
   held: vi.fn(),
@@ -57,6 +64,7 @@ vi.mock("../bip39", () => ({
 }));
 vi.mock("@/stores/wallet", () => ({ useWalletStore: { getState: () => mock.wallet } }));
 vi.mock("../markets", () => ({ createAuthenticatedBrowserEngineClient: () => mock }));
+vi.mock("../participationScorePayment", () => ({ ensureParticipationScoreForNextMatch: mock.pay }));
 vi.mock("../canonicalSellHoldings", () => ({ readCanonicalMarketSellHoldings: mock.held }));
 vi.mock("../browserCtfRangeOrderRecoveryWake", () => ({
   publishBrowserCtfRangeRecoveryWake: mock.wake,
@@ -708,4 +716,24 @@ it("observes only saved moves and linked preparations", async () => {
   await second.numericRolls.clear();
   await flush();
   expect(notify).toHaveBeenCalledTimes(3);
+});
+
+it("sells nothing before the user paid the first-trade fee", async () => {
+  mock.getParticipationScore.mockResolvedValue({ enabled: true, balance: 20 });
+  const preview = await previewBrowserRoll(route);
+  expect(preview.progress.purchaseScore).toBe(120);
+  const result = await runBrowserRoll(preview);
+  expect(result).toMatchObject({ stopReason: "score", orders: [], purchaseScore: 120 });
+  expect(sent).toHaveLength(0);
+  expect(mock.pay).not.toHaveBeenCalled();
+  mock.pay.mockResolvedValueOnce({ kind: "paid" });
+  await payRollFee(preview);
+  expect(mock.pay).toHaveBeenCalledWith({
+    mintUrl: mint,
+    requiredScore: 20,
+    numeric: true,
+    reviewedPurchaseScore: 120,
+  });
+  mock.pay.mockResolvedValueOnce({ kind: "needs-regular-top-up" });
+  await expect(payRollFee(preview)).rejects.toMatchObject({ reason: "funds" });
 });

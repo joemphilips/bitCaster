@@ -1,5 +1,6 @@
 import {
   planParticipationScoreTopUp,
+  bindParticipationScoreTopUp,
   type ParticipationScoreLike,
   type ParticipationScoreTopUpPlan,
 } from '@bitcaster-market/client-sdk/participationScore'
@@ -15,10 +16,15 @@ export class InsufficientParticipationScoreBackingError extends Error {
 export async function planDaemonParticipationScoreTopUp(input: {
   readonly score: ParticipationScoreLike
   readonly requiredScore: number
+  readonly numeric?: boolean
+  readonly purchaseScore?: number
   readonly resumesDelivery: () => Promise<boolean>
   readonly readAvailableMsat: () => Promise<number>
 }): Promise<ParticipationScoreTopUpPlan> {
-  const plan = planParticipationScoreTopUp(input.score, input.requiredScore)
+  const proposed = planParticipationScoreTopUp(input.score, input.requiredScore, input.numeric)
+  const plan = input.numeric
+    ? bindParticipationScoreTopUp(proposed, input.purchaseScore ?? 0)
+    : proposed
   if (plan.kind !== 'needs-top-up' || (await input.resumesDelivery())) return plan
 
   const availableMsat = await input.readAvailableMsat()

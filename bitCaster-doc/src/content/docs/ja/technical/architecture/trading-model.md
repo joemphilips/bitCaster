@@ -179,11 +179,11 @@ Participation Score は公開注文の受付を保護します。成功した公
 
 外した注文の注文状態は `failed` のままで、決済グループの状態は `DefinitivelyRejected` のままです。`GET /api/v1/{marketId}/orders/{orderId}/settlement-failure` は理由を返します。課金した注文には `OwnOutputReused`、ペナルティなしで失敗した注文には `GroupOutputReused` を返します。`GET /api/v1/participation-score/history` は、残高と最近の 50 件の Score の変動を新しい順に返します。ペナルティの種類は `reused-output-penalty` です。CLI では `bitcaster-cli order settlement-failure <market-id> <order-id>` と `bitcaster-cli score history` で読み取ります。
 
-Score が不足すると、daemon は支払いを送信します。delivery state が `credited` になるまで待ってから、注文 capability を準備します。再試行には同じ delivery identity を使用します。ミントが支払いを受け取った後も、Score の反映が遅れることがあります。待機時間の上限に達しても、その支払いは回復できます。pending の delivery は、支払いの失敗を示すものではありません。
+ロール以外の注文で Score が不足すると、daemon は支払いを送信します。delivery state が `credited` になるまで待ってから、注文を送信します。再試行には同じ delivery identity を使用します。ミントが支払いを受け取った後も、Score の反映が遅れることがあります。待機時間の上限に達しても、その支払いは回復できます。pending の delivery は、支払いの失敗を示すものではありません。
 
-注文の料金を `T`、Score 残高を `B` とします。Score が無効の場合、または `B >= T` の場合は購入しません。それ以外の場合は `max(T - B, 20 - B)` Score を購入します。1 回の購入で残高は 20 Score になります。これは、1 回に 2 Score を使う注文の約 10 回分です。購入に必要な sats がウォレットにない場合、アプリはチャージを求めます。
+注文の料金を `T`、Score 残高を `B`、必要な残高を `R` とします。通常の注文では `R = T`、先物では `R = T + 100` です。追加の 100 Score はペナルティに備えるためのものです。注文時に引かれるのは料金だけです。Score が無効の場合、または `B >= R` の場合は購入しません。それ以外の場合、先物では `R + 20 - B` Score、通常の注文では `max(T - B, 20 - B)` Score を購入します。購入に必要な sats がウォレットにない場合、アプリはチャージを求めます。
 
-アプリは確認済みの初回取引手数料を購入の上限とします。プレビューで Score を取得できない場合、上限は 0 です。不足額 `T - B` が上限を超える場合、支払いの前に再度確認を求めます。確認済みの金額がない場合は不足額だけを購入します。開始済みの配信では ID と金額を維持します。Score は返金できず、出金もできません。
+アプリは確認済みの初回取引手数料を購入の上限とします。プレビューで Score を取得できない場合、上限は 0 です。不足額 `R - B` が上限を超える場合、支払いの前に再度確認を求めます。確認済みの金額がない場合は不足額だけを購入します。開始済みの配信では ID と金額を維持します。Score は返金できず、出金もできません。
 
 チャットの送信には、チャットの最低値以上の Score の残高が必要です。送信で Score は減りません。
 [Score の最低残高](/ja/technical/reference/market-chat/#score-の最低残高)を参照してください。

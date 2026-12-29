@@ -170,6 +170,7 @@ import {
   CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
   calculateSettlementCapabilityTariff,
 } from "@bitcaster/client-sdk/participationScore";
+import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
 import {
   CtfRangeOrderLookupSchedule,
   projectCtfRangeOrderAdmissionResponse,
@@ -374,6 +375,7 @@ export interface BrowserCtfRangeOrderCoordinatorDependencies {
   readonly beforeCreateCapability?: (input: {
     mintUrl: string;
     requiredScore: number;
+    numeric: boolean;
   }) => Promise<void>;
   readonly database?: BitcasterDB;
   readonly lockManager?: WalletLockManager;
@@ -814,6 +816,7 @@ export class BrowserCtfRangeOrderCoordinator {
     }
     await this.#beforeCreateCapability({
       mintUrl: input.preparation.mintUrl,
+      numeric: input.preparation.divisibility === NUMERIC_MARKET_DIVISIBILITY,
       requiredScore: calculateSettlementCapabilityTariff(
         CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
         settlementCapabilityWorkFacts(completed.operation),

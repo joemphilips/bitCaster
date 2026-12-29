@@ -30,6 +30,29 @@ async function consentTo(bench: NumericOrderBench, params: OrderDraftParams) {
   return { ...params, feeConsent: preview.result as never }
 }
 
+test('a numeric order reports the full purchase after a penalty', async (t) => {
+  await withNumericOrderBench(t, { cash: [550_000] }, async (bench) => {
+    bench.engine.score = 20
+    const params = await consentTo(bench, draft())
+    assert.equal((params.feeConsent as { purchaseScore: number }).purchaseScore, 102)
+    const submitted = await bench.send({ method: 'order.submit', params })
+    assert.equal(submitted.ok, false)
+    assert.match(
+      submitted.error!,
+      /^insufficient Participation Score backing: have \d+ msat, need 102000 msat$/,
+    )
+    assert.equal(bench.engine.orders.length, 0)
+    assert.equal(bench.recoveryWakes, 1)
+    assert.equal((await bench.holdings()).locked.cash, 507_402)
+    await bench.recoverAll()
+    assert.deepEqual(await bench.journal(), ['terminal'])
+    assert.deepEqual(await bench.holdings(), {
+      available: { cash: 549_997, HI: 0, LO: 0 },
+      locked: { cash: 0, HI: 0, LO: 0 },
+    })
+  })
+})
+
 const ENGINE_READS_OF_ONE_PREPARATION = [
   'GET /api/v1/markets/query',
   'GET /api/v1/markets/{condition}/registration',
@@ -369,3 +392,43 @@ test('order.book refuses a numeric market and names the preview', async (t) => {
     })
   })
 })
+
+test('a penalty after fee-preview requires a new approval before payment', async (t) => {
+  await withNumericOrderBench(t, { cash: [900_000] }, async (bench) => {
+    bench.engine.score = 101
+    const params = await consentTo(bench, draft())
+    assert.equal((params.feeConsent as { purchaseScore: number }).purchaseScore, 21)
+    bench.engine.score -= 100
+    const result = await bench.send({ method: 'order.submit', params })
+    assert.equal(result.code, 'fee-consent-mismatch')
+    assert.match(result.error!, /order fee-preview/)
+    assert.equal(bench.recoveryWakes, 1)
+    assert.equal(bench.engine.orders.length, 0)
+  })
+})
+
+for (const penalty of [0, 100])
+  test(`one approval pays once when a penalty of ${penalty} arrives during the payment`, async (t) => {
+    await withNumericOrderBench(t, { cash: [900_000] }, async (bench) => {
+      bench.engine.score = 20
+      const params = await consentTo(bench, draft())
+      bench.engine.penaltyDuringPayment = penalty
+      const result = await bench.send({ method: 'order.submit', params })
+      assert.equal(result.ok, penalty === 0, result.error)
+      if (!result.ok) assert.equal(result.code, 'fee-consent-mismatch')
+      assert.deepEqual(bench.engine.scorePayments, ['102000'])
+      assert.equal(bench.engine.orders.length, penalty === 0 ? 1 : 0)
+    })
+  })
+
+for (const balance of [101, 102])
+  test(`a legacy approval permits no purchase at ${balance} Score`, async (t) => {
+    await withNumericOrderBench(t, { cash: [700_000] }, async (bench) => {
+      bench.engine.score = balance
+      const params = await consentTo(bench, draft())
+      delete (params.feeConsent as { purchaseScore?: number }).purchaseScore
+      const result = await bench.send({ method: 'order.submit', params })
+      assert.equal(result.ok, balance === 102, result.error)
+      if (!result.ok) assert.equal(result.code, 'fee-consent-mismatch')
+    })
+  })

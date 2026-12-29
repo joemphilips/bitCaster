@@ -343,7 +343,7 @@ export async function submitBrowserCtfRangeOrder(
       throwScorePreflightError,
     );
     bindParticipationScoreTopUp(
-      planParticipationScoreTopUp(score, requiredScore),
+      planParticipationScoreTopUp(score, requiredScore, input.market.type === "numeric"),
       reviewedPurchaseScore,
     );
   }
@@ -1442,11 +1442,12 @@ function createBrowserCtfRangeCoordinator(
         });
       }
     },
-    beforeCreateCapability: async ({ mintUrl, requiredScore }) => {
+    beforeCreateCapability: async ({ mintUrl, requiredScore, numeric }) => {
       while (true) {
         const score = await ensureParticipationScoreForNextMatch({
           mintUrl,
           requiredScore,
+          numeric,
           reviewedPurchaseScore,
         }).catch(throwScorePreflightError);
         switch (score.kind) {

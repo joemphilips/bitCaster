@@ -129,6 +129,7 @@ function wallet() {
     orders = []
   const a = {
     mint: 'mint',
+    score: async () => ({ enabled: true, balance: 1000 }),
     held: async () => 5,
     market: async (id) => markets.find((m) => m.conditionId === id),
     rows: async () => (row ? [row] : []),
@@ -430,4 +431,26 @@ test('a missing sale fee is a funds stop', async () => {
   const plan = await preview()
   a.fees = async () => null
   assert.equal((await runRoll(a, plan)).stopReason, 'funds')
+})
+
+test('a run starts only with Score for one penalty and ten orders', async () => {
+  const { a, run, preview, orders } = wallet()
+  let balance = 119
+  a.score = async () => ({ enabled: true, balance })
+  assert.equal((await preview()).progress.purchaseScore, 21)
+  const stopped = await run()
+  assert.deepEqual([stopped.stopReason, stopped.purchaseScore, orders.length], ['score', 21, 0])
+  assert.equal((await readRolls(a))[0].stopReason, 'score')
+  balance = 120
+  assert.equal((await preview()).progress.purchaseScore, undefined)
+  const place = a.place
+  a.place = async (...args) => {
+    balance -= 2
+    return orders.length === 2 ? 'score' : place(...args)
+  }
+  const later = await run()
+  assert.deepEqual([later.stopReason, later.purchaseScore, orders.length], ['score', 26, 2])
+  a.place = place
+  a.score = async () => ({ enabled: false, balance: 0 })
+  assert.equal((await run()).status, 'done')
 })

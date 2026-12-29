@@ -159,6 +159,38 @@ describe("ensureParticipationScoreForNextMatch", () => {
     expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
   });
 
+  it("stops before payment after a numeric balance drops below 102", async () => {
+    const input = {
+      mintUrl: "https://mint.example",
+      numeric: true,
+      requiredScore: 2,
+      reviewedPurchaseScore: 0,
+    };
+    mocks.getParticipationScore.mockResolvedValueOnce({ ...baseScore, balance: 102 });
+    await expect(ensureParticipationScoreForNextMatch(input)).resolves.toMatchObject({
+      kind: "sufficient",
+    });
+    mocks.getParticipationScore.mockResolvedValueOnce({ ...baseScore, balance: 101 });
+    await expect(ensureParticipationScoreForNextMatch(input)).rejects.toBeInstanceOf(
+      ParticipationScoreConsentChangedError,
+    );
+    expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
+  });
+
+  it("pays the reviewed numeric order purchase once", async () => {
+    const input = {
+      mintUrl: "https://mint.example",
+      numeric: true,
+      requiredScore: 2,
+      reviewedPurchaseScore: 122,
+    };
+    await expect(ensureParticipationScoreForNextMatch(input)).resolves.toMatchObject({
+      kind: "paid",
+      payment: { amountSats: 122, creditedScore: 122 },
+    });
+    expect(mocks.executeBrowserParticipationScoreDelivery).toHaveBeenCalledOnce();
+  });
+
   it("prepays for 10 trades and needs no purchase for the second order", async () => {
     const mintUrl = "https://mint.example";
     const requiredScore = 2;

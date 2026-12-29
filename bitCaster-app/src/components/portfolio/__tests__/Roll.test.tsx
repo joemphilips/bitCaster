@@ -28,8 +28,10 @@ const wallet = vi.hoisted(() => ({
   preview: vi.fn(),
   run: vi.fn(),
   read: vi.fn(),
+  pay: vi.fn(),
 }));
 vi.mock("@/lib/browserNumericRoll", () => ({
+  payRollFee: wallet.pay,
   previewBrowserRoll: wallet.preview,
   runBrowserRoll: wallet.run,
   readBrowserRolls: wallet.read,
@@ -245,7 +247,9 @@ it("waits while an order recovers, and then shows how the move continues", async
 it("keeps the reason of a stop before the first sale", async () => {
   wallet.preview.mockResolvedValue(preview({ stopReason: "score" }));
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("prepaid fees are too low");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "The first-trade fee must be paid again.",
+  );
   expect(screen.getByRole("button", { name: "Move" })).toBeEnabled();
   cleanup();
   // A move that never started has no reason.
@@ -253,6 +257,34 @@ it("keeps the reason of a stop before the first sale", async () => {
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Move" })).toBeEnabled());
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("shows the first-trade fee and pays it before the move", async () => {
+  const short = preview({ stopReason: "score", purchaseScore: 120 });
+  wallet.preview.mockResolvedValue(short);
+  wallet.pay
+    .mockRejectedValueOnce(new RollError("funds"))
+    .mockRejectedValueOnce(new Error("offline"));
+  wallet.run.mockResolvedValue(progress({ status: "done", canContinue: false }));
+  const onClose = vi.fn();
+  show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
+  const move = async () => {
+    const button = await screen.findByRole("button", { name: "Move" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+  };
+  expect(await screen.findByText("120 sats")).toBeInTheDocument();
+  expect(screen.getByText("First-trade fee")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+  await move();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Not enough sats");
+  await move();
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("did not finish"));
+  expect(wallet.run).not.toHaveBeenCalled();
+  await move();
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(wallet.pay).toHaveBeenCalledTimes(3);
+  expect(wallet.run).toHaveBeenCalledOnce();
 });
 
 it("cannot start without a quote, but can end after the last sale", async () => {
@@ -327,6 +359,11 @@ it.each([
   [{ orders: [SALE], sold: 300, mint: "https://other.test" }, null, false],
   [{ status: "recovering", canContinue: false }, "US dollar 1x Long: 0 of 500 shares moved", false],
   [{ orders: [] }, null, false],
+  [
+    { orders: [], stopReason: "score" },
+    "0 of 500 shares moved – The first-trade fee must be paid again.",
+    true,
+  ],
   [{ status: "done", canContinue: false, sold: 500 }, null, false],
   [{ stopReason: "market", canContinue: false, sold: 300 }, null, false],
 ] satisfies [Partial<RollProgress>, string | null, boolean][])(

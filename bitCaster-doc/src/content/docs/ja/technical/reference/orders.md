@@ -49,7 +49,7 @@ sidebar:
 前払いの Score が足りる場合、この行は表示しません。capability の料金は個別の手数料として表示しません。
 
 Participation Score はスパム対策の手数料です。注文板を使う注文には、bitCaster が数 sats 分の Score を請求します。
-Score の残高で手数料を支払えない場合は、注文を確定したときにアプリがウォレットの通常の sats で Score を購入します。
+Score の残高が注文に必要な額に満たない場合は、注文を確定したときにアプリがウォレットの通常の sats で Score を購入します。
 購入額は不足額より大きい場合があります。注文で使わなかった Score は残高に残り、以降の注文に使えます。
 Score は返金できません。ペナルティを含む最近の Score の変動は、
 `bitcaster-cli score history` で確認できます。請求額とチャージの規則は、[Participation Score](/ja/technical/architecture/trading-model/#participation-score)を参照してください。
