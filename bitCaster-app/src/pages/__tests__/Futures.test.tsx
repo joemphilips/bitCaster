@@ -538,6 +538,18 @@ it("keeps an ended market on its page and offers the market that took its place"
   expect(screen.queryByTestId("market-closed-banner")).not.toBeInTheDocument();
 });
 
+it("offers only the current market of a range and keeps the page of an older one", async () => {
+  const numericStatus = { ...entry(ID).numericStatus, currentConditionId: NEXT_ID };
+  open = [entry(ID, { numericStatus }), entry(NEXT_ID)];
+  show(`/futures/usd?market=${ID}`);
+  expect(await screen.findByTestId("trade-outcome-hi")).toBeInTheDocument();
+  const range = screen.getByTestId("futures-range-n10");
+  expect(range).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(range);
+  await waitFor(() => expect(screen.getByTestId("address")).toHaveTextContent(NEXT_ID));
+  expect(await screen.findByTestId("futures-range-n10")).toHaveAttribute("aria-pressed", "true");
+});
+
 it("asks for the state again when no price arrives, until the market has a result", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

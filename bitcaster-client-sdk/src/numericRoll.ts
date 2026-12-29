@@ -175,6 +175,9 @@ function verifyMarket(id: string, market: Market) {
     throw new Error('Wrong numeric condition')
 }
 
+/** Each narrow range of a feed is one series, and all its wide ranges are another. */
+const series = ({ slot }: Terms) => slot.replace(/^w\d{12}$/, 'w')
+
 async function inspect(a: RollAdapter, row: Roll) {
   const source = await a.market(row.sourceConditionId)
   const target = await a.market(row.targetConditionId)
@@ -184,7 +187,6 @@ async function inspect(a: RollAdapter, row: Roll) {
     next = target.numeric
   const open = [source, target].every(
     ({ numeric, numericStatus: s }) =>
-      /^w\d{12}$/.test(numeric.slot) &&
       !s.end &&
       s.resultValue === null &&
       s.currentConditionId === row.targetConditionId &&
@@ -192,7 +194,9 @@ async function inspect(a: RollAdapter, row: Roll) {
   )
   const ended =
     !open ||
-    old.slot >= next.slot ||
+    series(old) !== series(next) ||
+    // The names of one series rise with its markets.
+    old.oracleEventId >= next.oracleEventId ||
     Date.parse(old.endsAt) >= Date.parse(next.endsAt) ||
     old.feed !== next.feed ||
     old.oraclePubkey !== next.oraclePubkey ||

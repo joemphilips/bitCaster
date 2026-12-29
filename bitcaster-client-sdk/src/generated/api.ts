@@ -2716,7 +2716,7 @@ export interface components {
       slot: string
       /**
        * Format: int32
-       * @description The number of the market in its slot. A market that ends before its end date gets a successor with the next number.
+       * @description The number of the market in its slot. In `n10` and `n20`, the next market has the next number and can be open before this one ends. A wide market gets a successor with the next number only when it ends before its end date.
        */
       generation: number
       /**
@@ -2987,7 +2987,7 @@ export interface components {
       sig: string
     }
     /**
-     * @description `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution, numeric end or wide successor of a bookmarked market. `creationNotices`: a new market of a followed creator.
+     * @description `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the verified resolution, numeric end or successor of a bookmarked market. `creationNotices`: a new market of a followed creator.
      * @enum {string}
      */
     AccountSettingName: 'autoBookmark' | 'resolutionNotices' | 'creationNotices'
@@ -3027,7 +3027,7 @@ export interface components {
       registrations: components['schemas']['PushRegistration'][]
     }
     /**
-     * @description `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator. `ended`: the first stop or result of a bookmarked numeric market. `successor`: a new current wide market replaces a bookmarked market in the same feed.
+     * @description `resolved`: the verified resolution of a bookmarked market. `created`: a new market of a followed creator. `ended`: the first stop or result of a bookmarked numeric market. `successor`: a new current market replaces a bookmarked market in the same series.
      * @enum {string}
      */
     AccountNoticeKind: 'resolved' | 'created' | 'ended' | 'successor'
@@ -3040,7 +3040,7 @@ export interface components {
       creatorPubkey?: string | null
       /** @description Required for ended and successor only. */
       feed?: string
-      /** @description Required for ended and successor only. A successor has a dated wide slot. */
+      /** @description Required for ended and successor only. */
       slot?: string
       /**
        * @description Required for ended only. Null until the stop is known.

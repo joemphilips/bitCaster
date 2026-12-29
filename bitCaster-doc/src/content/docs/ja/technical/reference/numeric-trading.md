@@ -256,12 +256,13 @@ bitcaster-cli order fee-preview --market "${cid}-LO" --outcome LO --side Sell --
 bitcaster-cli order submit --market "${cid}-LO" --outcome LO --side Sell --price 490000 --amount-msat 1000000 --fee-consent-file sell.json
 ```
 
-## 1x のポジションを次のマーケットへ移す
+## ポジションを次のマーケットへ移す
 
 重複期間中に売りと買いを別々に行う操作をロールと呼びます。売却後に止まることもあります。
-移動元のルートを指定します。どちらも 1x で、終了予定時刻を迎えておらず、終了情報も結果もないことが条件です。
+移動元のルートを指定します。どちらも終了予定時刻を迎えておらず、終了情報も結果もないことが条件です。
+両方が同じスロット（`n10` または `n20`）か、両方が 1x でなければなりません。
 両方の `currentConditionId` が後のマーケットを指す必要があります。
-フィード、オラクルの公開鍵、単位、精度の一致を確認します。10x と 5x は移せません。
+フィード、オラクルの公開鍵、単位、精度の一致を確認します。
 
 ```sh
 bitcaster-cli order roll --market "${cid}-HI" --shares 2

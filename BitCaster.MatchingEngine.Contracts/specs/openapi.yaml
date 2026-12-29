@@ -6948,8 +6948,10 @@ components:
           format: int32
           minimum: 1
           description: >
-            The number of the market in its slot. A market that ends before its
-            end date gets a successor with the next number.
+            The number of the market in its slot. In `n10` and `n20`, the next
+            market has the next number and can be open before this one ends. A
+            wide market gets a successor with the next number only when it ends
+            before its end date.
         lower:
           type: integer
           format: int64
@@ -7430,7 +7432,7 @@ components:
       enum: [autoBookmark, resolutionNotices, creationNotices]
       description: >
         `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the
-        verified resolution, numeric end or wide successor of a bookmarked market. `creationNotices`: a new
+        verified resolution, numeric end or successor of a bookmarked market. `creationNotices`: a new
         market of a followed creator.
 
     AccountSettings:
@@ -7509,7 +7511,7 @@ components:
         `resolved`: the verified resolution of a bookmarked market.
         `created`: a new market of a followed creator.
         `ended`: the first stop or result of a bookmarked numeric market.
-        `successor`: a new current wide market replaces a bookmarked market in the same feed.
+        `successor`: a new current market replaces a bookmarked market in the same series.
 
     AccountNotice:
       type: object
@@ -7533,7 +7535,7 @@ components:
           description: Required for ended and successor only.
         slot:
           type: string
-          description: Required for ended and successor only. A successor has a dated wide slot.
+          description: Required for ended and successor only.
         reason:
           type: string
           nullable: true

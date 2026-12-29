@@ -102,9 +102,10 @@ test('sale and purchase sizes respect every bound', () => {
   assert.equal(rollSize(7, 9), 7)
 })
 
-function wallet() {
-  const markets = [1, 2].map((i) => {
-    const oracleEventId = 'usd1-w209' + i + '03251500-000001',
+function wallet(names = ['w209103251500-000001', 'w209203251500-000001']) {
+  const markets = names.map((name, n) => {
+    const i = n + 1
+    const oracleEventId = 'usd1-' + name,
       oraclePubkey = 'ab'.repeat(32)
     const numeric = {
       ...terms(200),
@@ -203,6 +204,21 @@ test('uncertain refusal blocks a second call, late application buys first', asyn
   await run()
   assert.deepEqual(orders[1].slice(0, 2), ['Buy', 2])
 })
+for (const [from, to, moves] of [
+  ['n10-000008', 'n10-000009', true],
+  ['n20-000099', 'n20-000100', true],
+  ['n10-000008', 'n20-000009', false],
+  ['n10-000008', 'w209203251500-000001', false],
+  ['w209103251500-000001', 'n10-000009', false],
+  ['n10-000009', 'n10-000008', false],
+  ['w209203251500-000001', 'w209103251500-000001', false],
+])
+  test(`a position ${moves ? 'moves' : 'does not move'} from ${from} to ${to}`, async () => {
+    const f = wallet([from, to])
+    if (moves) assert.equal((await f.run()).status, 'done')
+    else await assert.rejects(f.run(), { reason: 'market' })
+  })
+
 test('the target cannot change between preview and start', async () => {
   const { a, preview, old, orders } = wallet()
   const p = await preview()

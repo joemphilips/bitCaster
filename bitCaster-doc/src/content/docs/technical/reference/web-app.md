@@ -132,7 +132,7 @@ The following settings apply to every browser of the account. All three are on b
 | Setting | Effect |
 | --- | --- |
 | **Bookmark markets I trade in** (`autoBookmark`) | The app and CLI request a bookmark when they receive order acceptance from the engine. No fill is necessary. |
-| `resolutionNotices` | Get a notice when a bookmarked market has a verified result (`resolved`). The end of trading alone sends no such notice. For a bookmarked Futures market, get a notice when it ends (`ended`) and, for 1x, when the next market opens (`successor`). |
+| `resolutionNotices` | Get a notice when a bookmarked market has a verified result (`resolved`). The end of trading alone sends no such notice. For a bookmarked Futures market, get a notice when it ends (`ended`) and when the next market opens (`successor`). |
 | `creationNotices` | Get a notice when a user you follow creates a market (`created`). The engine checks `creatorPubkey`. Acting only as the oracle does not qualify. |
 
 If you remove a bookmark, the next accepted order in that market can add it again.

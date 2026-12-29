@@ -258,12 +258,13 @@ bitcaster-cli order fee-preview --market "${cid}-LO" --outcome LO --side Sell --
 bitcaster-cli order submit --market "${cid}-LO" --outcome LO --side Sell --price 490000 --amount-msat 1000000 --fee-consent-file sell.json
 ```
 
-## Move a wide position to the next market
+## Move a position to the next market
 
 A roll uses separate sales and purchases during the overlap. It can stop after a sale.
-Use the source route. Both wide markets must be before their deadlines with no end or result.
+Use the source route. Both markets must be before their deadlines with no end or result.
+They must have the same slot `n10` or `n20`, or both a wide slot.
 Both `currentConditionId` values must point to the later market.
-Check matching feed, oracle key, unit and precision. Narrow positions cannot roll.
+Check matching feed, oracle key, unit and precision.
 
 ```sh
 bitcaster-cli order roll --market "${cid}-HI" --shares 2

@@ -73,35 +73,32 @@ describe("the names of a numeric market", () => {
     expect(futuresPath("usd", "ab")).toBe("/futures/usd?market=ab");
   });
 
-  it("names a range by its leverage at the start and sorts the ranges of one asset", () => {
-    const of = (feed: string, slot: string, endsAt: string) =>
-      ({ facts: { ...facts, feed, slot, endsAt } }) as NumericMarketDetail;
-    const wideLate = of("usd1", "w202706251500", "2027-06-25T15:00:00Z");
-    const wide = of("usd1", "w202703261500", "2027-03-26T15:00:00Z");
-    const five = of("usd1", "n20", "2027-01-01T15:00:00Z");
-    const ten = of("usd1", "n10", "2027-01-01T15:00:00Z");
-    const other = of("eth1", "n10", "2027-01-01T15:00:00Z");
+  it("names a range by its leverage at the start and keeps the current market of each range", () => {
+    const of = (feed: string, slot: string, id: string, currentConditionId = id) =>
+      ({ id, currentConditionId, facts: { ...facts, feed, slot } }) as NumericMarketDetail;
+    const wide = of("usd1", "w202706251500", "wide");
+    const five = of("usd1", "n20", "five");
+    const ten = of("usd1", "n10", "ten");
+    const older = [
+      of("usd1", "w202703261500", "older wide", "wide"),
+      of("usd1", "n10", "older ten", "ten"),
+    ];
+    const other = of("eth1", "n10", "other");
     expect([ten, five, wide].map(({ facts }) => rangeLeverage(facts))).toEqual([10, 5, 1]);
-    expect(marketsOfAsset([wideLate, five, other, wide, ten], "usd")).toEqual([
-      ten,
-      five,
-      wide,
-      wideLate,
-    ]);
+    expect(marketsOfAsset([...older, wide, five, other, ten], "usd")).toEqual([ten, five, wide]);
   });
 });
 
 describe("the next market of a series", () => {
   const next = { end: null, result: null, currentConditionId: "22".repeat(32) };
   it.each([
-    ["w202703261500", {}, true],
-    ["w202703261500", { currentConditionId: market.id }, false],
-    ["w202703261500", { currentConditionId: null }, false],
-    ["w202703261500", { end: {} }, false],
-    ["w202703261500", { result: 0 }, false],
-    ["n10", {}, false],
-  ])("%s %o: %s", (slot, change, expected) => {
-    expect(hasNextMarket(market.id, { slot }, { ...next, ...change })).toBe(expected);
+    [{}, true],
+    [{ currentConditionId: market.id }, false],
+    [{ currentConditionId: null }, false],
+    [{ end: {} }, false],
+    [{ result: 0 }, false],
+  ])("%o: %s", (change, expected) => {
+    expect(hasNextMarket(market.id, { ...next, ...change })).toBe(expected);
   });
 });
 

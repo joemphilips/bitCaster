@@ -149,8 +149,7 @@ export function decodeAccountNotices(value: unknown): AccountNotice[] {
           throw new Error('notices response is invalid')
       }
       const facts = { noticeId, conditionId, occurredAt, feed, slot }
-      if (kind === 'successor' && slot.startsWith('w') && reason === undefined)
-        return { ...facts, kind }
+      if (kind === 'successor' && reason === undefined) return { ...facts, kind }
       if (
         kind === 'ended' &&
         (reason === null || reason === 'knock-out' || reason === 'end-date' || reason === 'outage')

@@ -6,7 +6,7 @@ import {
   activeBrowserWalletScopeId,
   subscribeBrowserWalletActivation,
 } from "@/lib/browserWalletProfile";
-import { hasNextMarket } from "@/lib/numericMarket";
+import { hasNextMarket, rangeLeverage } from "@/lib/numericMarket";
 import { useAutomaticRollStore } from "@/stores/automaticRoll";
 import { useFuturesStore } from "@/stores/futures";
 import { useRollsStore } from "@/stores/rolls";
@@ -15,7 +15,7 @@ import { useRollsStore } from "@/stores/rolls";
 const tried = new Set<string>();
 
 /**
- * Moves the positions of the wallet to the next market after each read of the open markets,
+ * Moves the 1x positions of the wallet to the next market after each read of the open markets,
  * when the user turned it on. The next market opens four weeks before the end of the first one.
  */
 export function useAutomaticRoll(): void {
@@ -37,7 +37,9 @@ export function useAutomaticRoll(): void {
     if (!enabled || signer === null || markets === null) return;
     let active = true;
     void (async () => {
-      for (const market of markets.filter((m) => hasNextMarket(m.id, m.facts, m)))
+      for (const market of markets.filter(
+        (m) => rangeLeverage(m.facts) === 1 && hasNextMarket(m.id, m),
+      ))
         for (const side of NUMERIC_OUTCOMES) {
           const marketId = `${market.id}-${side}`;
           const key = `${scopeId} ${marketId}`;

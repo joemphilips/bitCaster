@@ -391,6 +391,9 @@ it("moves by itself only for the wallet that turned it on, and only from an old 
     onProgress(progress({ status: "running" }));
     return progress({ status: "done", canContinue: false });
   });
+  const narrow = market("c".repeat(64), "2027-03-26T15:00:00Z", 2_000_000);
+  narrow.facts.slot = "n10";
+  useFuturesStore.setState({ markets: [narrow, ...markets] });
   const { rerender, unmount } = renderHook(() => useAutomaticRoll());
   await act(async () => {});
   expect(wallet.preview).not.toHaveBeenCalled();

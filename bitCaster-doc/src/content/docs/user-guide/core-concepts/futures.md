@@ -43,11 +43,11 @@ A market can also end early, when the oracle measures a price at the top or the 
 
 To collect, open your [Portfolio](https://bitcaster.market/portfolio) and choose **Cash out**. This works as soon as the oracle has published the result.
 
-## Keep a 1x position for longer
+## Keep a position for longer
 
-The next 1x market opens four weeks before the current one ends. You can then choose **Move to the next market** in your portfolio. The app sells your shares, then tries to buy the next ones with the sats. If the second step fails, you keep the sats. In calm times this costs about 3 sats for each share, plus the mint's fees. It can cost more. If you turn on the automatic move in Settings, the app tries it for you while it is open.
+The next market opens before the current one ends: 24 hours before for 10x and 5x, and four weeks before for 1x. You can then choose **Move to the next market** in your portfolio. The app sells your shares, then tries to buy the next ones with the sats. If the second step fails, you keep the sats. In calm times this costs about 3 to 8 sats for each share, plus the mint's fees. It can cost more. For 1x, you can turn on the automatic move in Settings. The app then tries it for you while it is open.
 
-10x and 5x positions cannot move. Cash out and buy again in the new market.
+After the end of a market, cash out and buy again in the new one.
 
 ## Whom you trade with
 

@@ -244,7 +244,7 @@ export function enrichPositionWithCatalogue(
           ended: numericEnd(numericStatus),
           next:
             !!numericStatus &&
-            hasNextMarket(market.conditionId, numeric, {
+            hasNextMarket(market.conditionId, {
               ...numericStatus,
               result: numericStatus.resultValue,
             }),

@@ -42,16 +42,20 @@ Bounds are integers in the unit of the feed. The minimum width is 10,000 units.
 The oracle event ID is `<feed>-<slot>-<generation>`. A wide slot includes the UTC end date.
 The generation starts at `000001` and increases within the slot.
 For example, `usd1-n10-000042` is generation 42 in the 10x dollar series.
-A new narrow market takes the first Friday deadline at least 24 hours after its print.
+A new narrow market takes the first Friday deadline more than 24 hours after its print.
+The next narrow market thus opens 24 hours before the current one ends. Both stay open until their own ends.
 A wide slot opens 28 days before the preceding slot ends.
-If the series starts during this overlap, it starts with the later slot.
+If the wide series starts during this overlap, it starts with the later slot.
 
 ## Successors and knock-outs
 
 A knock-out ends a market permanently. The same valid print can end a market and set the center of its successor.
 Use the actual index for the new center, even when the index jumped past the bound.
 
-- A narrow successor keeps the same slot. It keeps the deadline if at least 24 hours remain.
+- A narrow successor keeps the same slot and takes the next generation.
+  After a knock-out more than 24 hours before the deadline, a new market with the same deadline opens.
+  In the last 24 hours, the next market is already open and takes its place.
+  If it also ended, a new market with the next deadline opens.
 - A wide successor keeps the same slot after a knock-out before the overlap.
   During the overlap, a knock-out of the earlier market finishes its slot.
   The later market takes its place. If both end on that print, only the later slot gets a replacement.

@@ -131,11 +131,12 @@ export function FuturesAssetPage() {
     () => (markets && asset ? marketsOfAsset(markets, asset) : null),
     [asset, markets],
   );
-  const listed = open?.find(({ id }) => id === requested);
+  // An older market of a range stays open for its holders.
+  const listed = markets?.find(({ id }) => id === requested);
   if (listed && listed !== shown?.market) setShown({ id: listed.id, market: listed });
   // An ended market is not in the list. A market that ends on this page stays.
   const missing =
-    requested !== null && open !== null && !listed && shown?.id !== requested ? requested : null;
+    requested !== null && markets !== null && !listed && shown?.id !== requested ? requested : null;
   useEffect(() => {
     if (missing === null) return;
     let cancelled = false;

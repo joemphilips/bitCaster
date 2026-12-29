@@ -160,6 +160,7 @@ test('numeric notices preserve all end reasons and the successor destination', a
   const notices = [
     ended,
     successor,
+    { ...successor, slot: 'n20' },
     { ...ended, reason: 'knock-out' },
     { ...ended, slot: 'n20', reason: 'outage' },
     { ...ended, slot: successor.slot, reason: 'end-date' },
@@ -175,7 +176,6 @@ for (const [name, bad] of Object.entries({
   'slot width': { ...ended, slot: 'n30' },
   'wide date': { ...successor, slot: 'w202702291500' },
   'wide hour': { ...successor, slot: 'w202802152400' },
-  'narrow successor': { ...successor, slot: 'n20' },
   'successor reason': { ...successor, reason: null },
   'missing reason': { ...ended, reason: undefined },
   'unknown reason': { ...ended, reason: 'KnockOut' },

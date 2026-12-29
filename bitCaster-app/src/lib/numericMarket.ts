@@ -38,14 +38,12 @@ export function rangeLeverage({ slot }: Pick<NumericFacts, "slot">): number {
   return slot === "n10" ? 10 : slot === "n20" ? 5 : 1;
 }
 
-/** Only a market with the wide range has a next market to which a position can move. */
+/** The next market of a range opens before the end of this one. A position can move to it. */
 export function hasNextMarket(
   id: string,
-  facts: Pick<NumericFacts, "slot">,
   now: { end: unknown; result: number | null; currentConditionId: string | null },
 ): boolean {
   return (
-    rangeLeverage(facts) === 1 &&
     now.end === null &&
     now.result === null &&
     now.currentConditionId !== null &&
@@ -70,14 +68,14 @@ export function futuresFeedTitle(
   return asset && `${t(`futures.assets.${asset}`)} ${rangeLeverage(facts)}x`;
 }
 
-/** The markets of one asset, the highest leverage first and then the earliest end. */
+/** The current market of each range of one asset, the highest leverage first. */
 export function marketsOfAsset(markets: readonly NumericMarketDetail[], asset: FuturesAsset) {
   return markets
-    .filter(({ facts }) => futuresAsset(facts) === asset)
-    .sort(
-      ({ facts: a }, { facts: b }) =>
-        rangeLeverage(b) - rangeLeverage(a) || Date.parse(a.endsAt) - Date.parse(b.endsAt),
-    );
+    .filter(
+      ({ id, facts, currentConditionId }) =>
+        futuresAsset(facts) === asset && currentConditionId === id,
+    )
+    .sort(({ facts: a }, { facts: b }) => rangeLeverage(b) - rangeLeverage(a));
 }
 
 /**
