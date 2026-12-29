@@ -135,6 +135,8 @@ export function decodeAccountNotices(value: unknown): AccountNotice[] {
     if (notice.noticeId !== noticeId || (kind !== 'created' && notice.creatorPubkey != null))
       throw new Error('notices response is invalid')
     const occurredAt = time(notice.occurredAt, 'notices')
+    if (kind !== 'successor' && 'previousEndsAt' in notice)
+      throw new Error('notices response is invalid')
     if (kind === 'ended' || kind === 'successor') {
       const feed = text(notice.feed, /^[a-z]{1,16}[1-9][0-9]{0,3}$/, 'notices')
       const slot = text(notice.slot, /^(n10|n20|w\d{12})$/, 'notices')
@@ -149,7 +151,11 @@ export function decodeAccountNotices(value: unknown): AccountNotice[] {
           throw new Error('notices response is invalid')
       }
       const facts = { noticeId, conditionId, occurredAt, feed, slot }
-      if (kind === 'successor' && reason === undefined) return { ...facts, kind }
+      if (kind === 'successor' && reason === undefined) {
+        const previousEndsAt =
+          notice.previousEndsAt === null ? null : time(notice.previousEndsAt, 'notices')
+        return { ...facts, kind, previousEndsAt }
+      }
       if (
         kind === 'ended' &&
         (reason === null || reason === 'knock-out' || reason === 'end-date' || reason === 'outage')

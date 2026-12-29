@@ -1497,6 +1497,7 @@
     "futuresEndedEarly": "{{market}} ended early",
     "futuresEnded": "{{market}} ended",
     "futuresNext": "The next {{market}} market opened",
+    "futuresMove": "{{market}} ends {{time}}. Positions can now move to the next market.",
     "futuresNews": "News about a Futures market",
     "positionWon": "You won your bet on “{{market}}”. Please cash it.",
     "positionLost": "You lost your bet on “{{market}}” 😢"

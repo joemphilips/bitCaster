@@ -138,11 +138,12 @@ describe("readAccountNotices", () => {
       occurredAt: `2026-12-1${id}T10:00:00Z`,
       ...facts,
     });
+    const end = new Date(new Date().getFullYear() + 1, 0, 8, 12);
     const fake = engine({
       notices: [
-        notice("6", "successor", "n10"),
-        notice("5", "successor", "n20"),
-        notice("4", "successor", "w202706251500"),
+        notice("6", "successor", "n10", { previousEndsAt: end.toISOString() }),
+        notice("5", "successor", "n20", { previousEndsAt: null }),
+        notice("4", "successor", "w202706251500", { previousEndsAt: "2026-12-14T10:00:01Z" }),
         notice("3", "ended", "n10", { reason: "knock-out" }),
         notice("2", "ended", "n20", { reason: "end-date" }),
         notice("1", "ended", "w202703261500", { reason: null }),
@@ -154,7 +155,7 @@ describe("readAccountNotices", () => {
     await readAccountNotices(signer);
 
     expect(texts()).toEqual([
-      "The next US dollar 10x market opened",
+      "US dollar 10x ends Jan 8, 12:00 PM. Positions can now move to the next market.",
       "The next US dollar 5x market opened",
       "The next US dollar 1x market opened",
       "US dollar 10x ended early",

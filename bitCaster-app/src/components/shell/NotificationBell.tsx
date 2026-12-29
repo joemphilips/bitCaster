@@ -35,7 +35,7 @@ import { assertNever } from "@/lib/enumDiscipline";
 import { splitMarketId } from "@/lib/orderStatus";
 import { portfolioClosedPositionHref } from "@/lib/portfolioRoute";
 import { formatTimeAgo } from "@/lib/format";
-import { formatNotificationText, notificationMarketName } from "@/lib/notificationText";
+import { formatNotificationText, moveUntil, notificationMarketName } from "@/lib/notificationText";
 
 interface NotificationBellProps {
   /** Called when the user picks a notification — parent handles routing. */
@@ -344,6 +344,7 @@ function notificationHref(n: Notification): string | null {
     case "futures_ended":
     case "futures_ended_early":
     case "futures_next": {
+      if (moveUntil(n) !== null) return "/portfolio";
       const conditionId = n.conditionId || n.marketId;
       return conditionId ? `/markets/${conditionId}` : null;
     }

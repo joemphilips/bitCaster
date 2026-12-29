@@ -109,7 +109,13 @@ export async function readAccountNotices(signer: NDKSigner, signal?: AbortSignal
           marketTitle: titles.get(notice.conditionId),
           creatorName: notice.creatorPubkey ? names.get(notice.creatorPubkey) : undefined,
           futures:
-            notice.feed && notice.slot ? { feed: notice.feed, slot: notice.slot } : undefined,
+            notice.feed && notice.slot
+              ? {
+                  feed: notice.feed,
+                  slot: notice.slot,
+                  previousEndsAt: notice.previousEndsAt,
+                }
+              : undefined,
           filledAmountSubunits: 0,
           remainingAmountSubunits: 0,
           unit: "sat",

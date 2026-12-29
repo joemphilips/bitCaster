@@ -155,6 +155,42 @@ describe("NotificationBell Futures", () => {
   });
 });
 
+describe("NotificationBell move of a Futures position", () => {
+  const next = (previousEndsAt: string | null): Notification => ({
+    ...persistedBareMarketClosed(),
+    id: `${COND}-successor`,
+    kind: "futures_next",
+    futures: { feed: "usd1", slot: "n10", previousEndsAt },
+  });
+
+  it("names the end and opens the portfolio while a position can move", async () => {
+    const end = new Date(new Date().getFullYear() + 1, 0, 8, 12);
+    useNotificationsStore.getState().add(next(end.toISOString()));
+    const onNavigate = vi.fn();
+    openBell(onNavigate);
+    expect(
+      screen.getByText(
+        "US dollar 10x ends Jan 8, 12:00 PM. Positions can now move to the next market.",
+      ),
+    ).toBeVisible();
+    await act(() => i18n.changeLanguage("ja"));
+    fireEvent.click(
+      screen.getByText(
+        "米ドル 10xは1月8日 12:00に終了します。ポジションを次のマーケットに移せます。",
+      ),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("/portfolio");
+  });
+
+  it.each([null, "2026-01-08T15:00:00Z"])("names only the next market after %s", (end) => {
+    useNotificationsStore.getState().add(next(end));
+    const onNavigate = vi.fn();
+    openBell(onNavigate);
+    fireEvent.click(screen.getByText("The next US dollar 10x market opened"));
+    expect(onNavigate).toHaveBeenCalledWith(`/markets/${COND}`);
+  });
+});
+
 describe("NotificationBell on-chain deposits", () => {
   it.each([
     [

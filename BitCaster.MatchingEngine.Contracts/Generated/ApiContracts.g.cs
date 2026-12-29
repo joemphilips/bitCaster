@@ -5217,7 +5217,7 @@ namespace BitCaster.MatchingEngine.Contracts
     public partial class AccountNotice
     {
         [System.Text.Json.Serialization.JsonConstructor]
-        public AccountNotice(string @conditionId, string? @creatorPubkey, string? @feed, AccountNoticeKind @kind, string @noticeId, System.DateTimeOffset @occurredAt, AccountNoticeReason? @reason, string? @slot)
+        public AccountNotice(string @conditionId, string? @creatorPubkey, string? @feed, AccountNoticeKind @kind, string @noticeId, System.DateTimeOffset @occurredAt, System.DateTimeOffset? @previousEndsAt, AccountNoticeReason? @reason, string? @slot)
         {
             this.NoticeId = @noticeId;
             this.Kind = @kind;
@@ -5226,6 +5226,7 @@ namespace BitCaster.MatchingEngine.Contracts
             this.Feed = @feed;
             this.Slot = @slot;
             this.Reason = @reason;
+            this.PreviousEndsAt = @previousEndsAt;
             this.OccurredAt = @occurredAt;
         }
 
@@ -5266,6 +5267,12 @@ namespace BitCaster.MatchingEngine.Contracts
         [System.Text.Json.Serialization.JsonPropertyName("reason")]
         [System.Text.Json.Serialization.JsonConverter(typeof(BitCaster.MatchingEngine.Contracts.Json.OpenApiJsonStringEnumConverter<AccountNoticeReason>))]
         public AccountNoticeReason? Reason { get; }
+
+        /// <summary>
+        /// Successor only. The scheduled end of the market before it, while that market was open at `occurredAt`. A position can move until then or until an early end. Null when it had ended.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("previousEndsAt")]
+        public System.DateTimeOffset? PreviousEndsAt { get; }
 
         [System.Text.Json.Serialization.JsonPropertyName("occurredAt")]
         public System.DateTimeOffset OccurredAt { get; }

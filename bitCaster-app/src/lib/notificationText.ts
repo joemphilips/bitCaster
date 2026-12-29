@@ -1,4 +1,6 @@
 import { DEFAULT_SAT_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
+import i18n from "@/i18n";
+import { formatClockTime } from "@/lib/format";
 import { formatAmount } from "@/lib/formatAmount";
 import { splitMarketId } from "@/lib/orderStatus";
 import { futuresFeedTitle } from "@/lib/numericMarket";
@@ -25,6 +27,12 @@ function futuresTextKey(kind: Notification["kind"]): string | null {
   return kind === "futures_next" ? "notification.futuresNext" : null;
 }
 
+/** The end of the market whose position can still move to the market of `n`, or null. */
+export function moveUntil(n: Notification): number | null {
+  const end = n.kind === "futures_next" ? Date.parse(n.futures?.previousEndsAt ?? "") : NaN;
+  return end > Date.now() ? end : null;
+}
+
 /**
  * Text of one notification in the active language. The bell and the order
  * toast use it, so the same event reads the same in both places.
@@ -36,7 +44,14 @@ export function formatNotificationText(n: Notification, t: Translate): string {
   if (futuresKey) {
     // A feed that this version does not know has no name.
     const name = n.futures && futuresFeedTitle(n.futures, t);
-    return name ? t(futuresKey, { market: name }) : t("notification.futuresNews");
+    if (!name) return t("notification.futuresNews");
+    const end = moveUntil(n);
+    return end === null
+      ? t(futuresKey, { market: name })
+      : t("notification.futuresMove", {
+          market: name,
+          time: formatClockTime(end, Date.now(), i18n.resolvedLanguage ?? "en"),
+        });
   }
   const market = notificationMarketName(n);
   // Order amounts are share face subunits. Order entries stored before the

@@ -21,7 +21,10 @@ const ALLOWED_SCOPE_MEMBERS = [
   "registration",
 ];
 
-type Shown = { title: string; options: { tag?: string; data?: unknown; lang?: string } };
+type Shown = {
+  title: string;
+  options: { body?: string; tag?: string; data?: unknown; lang?: string };
+};
 type Listener = (event: object) => void;
 
 class FakeWindow {
@@ -39,6 +42,13 @@ class FakeWindow {
     if (this.navigateFails) throw new TypeError("not controlled");
     this.url = url;
     return this;
+  }
+}
+
+const NOW = Date.UTC(2027, 0, 7, 12);
+class FixedDate extends Date {
+  static now() {
+    return NOW;
   }
 }
 
@@ -87,7 +97,7 @@ function startWorker({
       return Reflect.get(target, key);
     },
   });
-  runInNewContext(WORKER_SCRIPT, { self, URL });
+  runInNewContext(WORKER_SCRIPT, { self, URL, Date: FixedDate });
 
   // Dispatches like the browser: a listener must not throw, and the work that it passes
   // to waitUntil must settle without a rejection.
@@ -173,6 +183,30 @@ describe("push", () => {
       expect(worker.opened).toEqual([MARKET_URL]);
     }
   });
+
+  it.each([
+    ["en", "Gold 10x ends Jan 8, 12:00 PM", "Positions can now move to the next market."],
+    ["ja", "金 10xは1月8日 12:00に終了します", "ポジションを次のマーケットに移せます。"],
+  ])("says in %s that a position can move, and opens the portfolio", async (lang, title, body) => {
+    const worker = startWorker({ appLanguage: lang });
+    const previousEndsAt = new Date(2027, 0, 8, 12).toISOString();
+    await worker.push(payload({ ...successor, slot: "n10", previousEndsAt }));
+    expect(worker.shown[0]).toMatchObject({ title, options: { body, tag: successor.noticeId } });
+    await worker.click(worker.shown[0].options.data);
+    expect(worker.opened).toEqual([`${ORIGIN}/portfolio`]);
+  });
+
+  it.each([null, "soon", 4102444800000, { toString: 0 }, new Date(NOW).toISOString()])(
+    "names only the next market when no position can move: %s",
+    async (previousEndsAt) => {
+      const worker = startWorker();
+      await worker.push(payload({ ...successor, previousEndsAt }));
+      expect(worker.shown[0].title).toBe("The next Gold 1x market is open");
+      expect(worker.shown[0].options.body).toBeUndefined();
+      await worker.click(worker.shown[0].options.data);
+      expect(worker.opened).toEqual([MARKET_URL]);
+    },
+  );
 
   it("shows a resolution with its title and outcome, tagged with the notice ID", async () => {
     const worker = startWorker();

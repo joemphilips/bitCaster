@@ -3048,6 +3048,11 @@ export interface components {
        * @enum {string|null}
        */
       reason?: 'knock-out' | 'end-date' | 'outage' | null
+      /**
+       * Format: date-time
+       * @description Successor only. The scheduled end of the market before it, while that market was open at `occurredAt`. A position can move until then or until an early end. Null when it had ended.
+       */
+      previousEndsAt?: string | null
       /** Format: date-time */
       occurredAt: string
     }

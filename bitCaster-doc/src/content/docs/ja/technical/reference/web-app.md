@@ -95,7 +95,7 @@ Nostr でログインしていない場合、ポートフォリオはこのリ�
 取り込みに成功するまで、マーケット作成通知には最後に取り込んだリストを使います。
 プロフィールには Nostr のフォロワー数だけを表示します。
 
-Web Push ではアプリを閉じていても 2 種類の通知を受け取れます。
+Web Push ではアプリを閉じていても通知を受け取れます。
 次の 3 つの設定はアカウントのすべてのブラウザーに適用されます。初期設定はすべてオンです。
 
 | 設定 | 動作 |
@@ -126,11 +126,15 @@ iOS で Web Push を使うにはアプリのインストールが必要です。
 保存済みの `market_closed` 通知は引き続き表示できます。アプリはこの通知を新たに追加しません。
 ベルには、[検出したオンチェーンの送金](/ja/technical/reference/payments/#入金)と残高への反映も表示します。どちらも Web Push では送りません。
 
-Web Push の JSON には `kind`（`resolved` または `created`）と、小文字の 16 進数 64 桁の `conditionId` が必要です。
+Web Push の JSON には `kind` と、小文字の 16 進数 64 桁の `conditionId` が必要です。
 `noticeId` は `{conditionId}-{kind}` と一致する必要があります。条件を満たさない場合は一般的な通知を表示します。
-Web Push には必ず `title` と、`resolved` なら `outcome`、`created` なら `creatorName` が含まれます。
+`resolved` には `title` と `outcome`、`created` には `title` と `creatorName` が含まれます。
 各テキストは 1 行 100 Unicode コードポイントまでです。片方がなければ一般的な通知を表示します。
-プッシュ通知のリンク先は `/markets/{conditionId}` です。無効な通知の場合はホームページが開きます。
+先物の通知には `feed` と `slot` が含まれます。`ended` のみに `reason` が含まれ、値は null の場合があります。
+Web Push と最近の通知の取得では、`successor` のみに `previousEndsAt` が含まれます。
+値は直前のマーケットの終了予定時刻です。通知の発生時点ですでに終了していた場合は null です。
+早期終了しない限り、その時刻までポジションを移せます。
+プッシュ通知のリンク先は `/markets/{conditionId}` です。まだポジションを移せる間は、`successor` の通知からポートフォリオが開きます。無効な通知の場合はホームページが開きます。
 サービスワーカーはウォレットにアクセスせずに通知を表示します。
 
 ### 通知のプライバシー

@@ -126,7 +126,7 @@ Other Nostr clients share this list. The app tries to import changes when you lo
 Until the import succeeds, market creation notices use the last imported list.
 Profiles show only the Nostr follower count.
 
-Web Push can deliver two kinds of notices even when the app is closed.
+Web Push can deliver notices even when the app is closed.
 The following settings apply to every browser of the account. All three are on by default.
 
 | Setting | Effect |
@@ -158,11 +158,15 @@ Delivery can be late or fail. The bell checks for recent notices even without We
 It can still show saved `market_closed` notices. The app no longer adds them.
 The bell also shows each [detected on-chain payment](/technical/reference/payments/#deposit) and each credit. Web Push sends neither.
 
-The Web Push JSON payload must specify `kind` (`resolved` or `created`) and a `conditionId` of 64 lowercase hexadecimal digits.
+The Web Push JSON payload must specify `kind` and a `conditionId` of 64 lowercase hexadecimal digits.
 `noticeId` must equal `{conditionId}-{kind}`. Otherwise the app shows a generic notice.
-Web Push always includes `title` and either `outcome` for `resolved` or `creatorName` for `created`.
+The `resolved` and `created` payloads include `title` and either `outcome` for `resolved` or `creatorName` for `created`.
 The app limits each text field to 100 Unicode code points on one line. If either field is missing, the app shows a generic notice.
-The link in a push notice points to `/markets/{conditionId}`. An invalid notice opens the home page.
+Futures notices include `feed` and `slot`. Only `ended` includes `reason`, which can be null.
+Only `successor` includes `previousEndsAt` in Web Push and the catch-up read.
+It gives the scheduled end of the previous market or null if that market had ended when the notice occurred.
+You can move your position until that time unless the market ends early.
+The link in a push notice points to `/markets/{conditionId}`. While a position can still move, a `successor` notice opens the Portfolio. An invalid notice opens the home page.
 The service worker displays the notice without accessing your wallet.
 
 ### Notification privacy

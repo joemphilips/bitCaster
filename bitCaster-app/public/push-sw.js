@@ -5,7 +5,7 @@
 // that it reads is the app language entry that the app writes (src/lib/serviceWorkerLanguage.ts).
 // The push payload is untrusted. A payload that does not name a known notice shows a generic
 // notice. A click opens only a market route that this script builds from a valid condition
-// ID, else the home page.
+// ID, the portfolio when a position can move, else the home page.
 (() => {
   const CONDITION_ID = /^[0-9a-f]{64}$/;
   const KINDS = ["resolved", "created", "ended", "successor"];
@@ -22,6 +22,10 @@
       endedEarly: (market) => `${market} ended early`,
       ended: (market) => `${market} ended`,
       successor: (market) => `The next ${market} market is open`,
+      move: (market, time) => [
+        `${market} ends ${time}`,
+        "Positions can now move to the next market.",
+      ],
       generic: "bitCaster has a new notice",
     },
     ja: {
@@ -31,6 +35,10 @@
       endedEarly: (market) => `${market}のマーケットが早期終了しました`,
       ended: (market) => `${market}のマーケットが終了しました`,
       successor: (market) => `次の${market}のマーケットが始まりました`,
+      move: (market, time) => [
+        `${market}は${time}に終了します`,
+        "ポジションを次のマーケットに移せます。",
+      ],
       generic: "bitCaster に新しいお知らせがあります",
     },
   };
@@ -103,7 +111,16 @@
     }
   };
 
-  const noticeOf = (payload, text) => {
+  const endTime = (end, lang) =>
+    new Date(end).toLocaleString(lang, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+
+  const noticeOf = (payload, lang) => {
+    const text = TEXT[lang];
     const { noticeId, kind, conditionId } = payload;
     if (
       !KINDS.includes(kind) ||
@@ -114,6 +131,14 @@
       return { title: text.generic, tag: GENERIC_TAG, data: {} };
     const heading = headingOf(kind, payload, text);
     if (!heading) return { title: text.generic, tag: GENERIC_TAG, data: {} };
+    // A position in the market before it can move until that market ends.
+    const { previousEndsAt } = payload;
+    const end =
+      kind === "successor" && typeof previousEndsAt === "string" ? Date.parse(previousEndsAt) : NaN;
+    if (end > Date.now()) {
+      const [title, body] = text.move(futuresName(payload, text), endTime(end, lang));
+      return { title, body, tag: noticeId, data: { move: true } };
+    }
     // The notice ID is the tag, so a repeat of the notice replaces it.
     return { title: heading, tag: noticeId, data: { conditionId } };
   };
@@ -122,8 +147,9 @@
     event.waitUntil(
       (async () => {
         const lang = await language();
-        const notice = noticeOf(readPayload(event.data), TEXT[lang]);
+        const notice = noticeOf(readPayload(event.data), lang);
         await self.registration.showNotification(notice.title, {
+          body: notice.body,
           tag: notice.tag,
           data: notice.data,
           lang,
@@ -134,6 +160,7 @@
   });
 
   const routeOf = (data) => {
+    if (data?.move === true) return "/portfolio";
     const conditionId = data?.conditionId;
     return typeof conditionId === "string" && CONDITION_ID.test(conditionId)
       ? `/markets/${conditionId}`

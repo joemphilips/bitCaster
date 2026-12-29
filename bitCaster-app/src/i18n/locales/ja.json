@@ -1484,6 +1484,7 @@
     "futuresEndedEarly": "{{market}}のマーケットが早期終了しました",
     "futuresEnded": "{{market}}のマーケットが終了しました",
     "futuresNext": "次の{{market}}のマーケットが始まりました",
+    "futuresMove": "{{market}}は{{time}}に終了します。ポジションを次のマーケットに移せます。",
     "futuresNews": "先物マーケットのお知らせ",
     "positionWon": "「{{market}}」の予想が当たりました！換金してください。",
     "positionLost": "「{{market}}」の予想は外れました 😢"

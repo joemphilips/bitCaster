@@ -144,8 +144,11 @@ export interface Notification {
   conditionId?: string;
   /** The shown name of the creator (ADR-057) of a market_created entry. Absent when the name was unknown. */
   creatorName?: string;
-  /** The market of a futures kind. The bell makes its name in the active language. */
-  futures?: Pick<NumericFacts, "feed" | "slot">;
+  /**
+   * The market of a futures kind. The bell makes its name in the active language. `previousEndsAt` of a
+   * `futures_next` entry is the end of the market before it, when that market was still open.
+   */
+  futures?: Pick<NumericFacts, "feed" | "slot"> & { previousEndsAt?: string | null };
   /** Unix ms the market was observed closed. */
   closedAt?: number;
 }
