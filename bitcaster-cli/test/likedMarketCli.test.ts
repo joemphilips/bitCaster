@@ -139,6 +139,7 @@ const NOTICES = [
     occurredAt: NOTICE.occurredAt,
     feed: 'usd1',
     slot: 'w202706251500',
+    previousEndsAt: '2027-03-26T15:00:00+00:00',
   },
 ]
 
