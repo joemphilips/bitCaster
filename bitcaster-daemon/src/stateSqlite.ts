@@ -83,6 +83,7 @@ export function configureDaemonStateSqlite(database: DatabaseSync): void {
     PRAGMA synchronous = FULL;
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 5000;
+    PRAGMA temp_store = MEMORY; -- a read-only container has no temporary folder
   `)
 }
 

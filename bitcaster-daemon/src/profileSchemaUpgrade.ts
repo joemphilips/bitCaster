@@ -344,7 +344,7 @@ export async function upgradeDaemonProfileSchema(
   }
   const database = new DatabaseSync(path, { allowExtension: false })
   try {
-    database.exec('PRAGMA busy_timeout = 5000')
+    database.exec('PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY')
     return upgradeOpenProfileDatabase(database)
   } finally {
     database.close()

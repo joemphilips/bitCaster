@@ -183,6 +183,7 @@ test('range authority survives restart and injected rollback exposes no partial 
         (database.prepare('PRAGMA synchronous').get() as { synchronous: number }).synchronous,
         2,
       )
+      assert.equal(database.prepare('PRAGMA temp_store').get()?.temp_store, 2)
       database.exec('PRAGMA ignore_check_constraints = ON')
       try {
         database
