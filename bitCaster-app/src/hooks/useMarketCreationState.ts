@@ -83,23 +83,11 @@ type RegistrationFeePrompt = {
 };
 type RegistrationFeeTopUpStage = "closed" | "modal" | "overlay";
 
+/** Read the settings again before each payment, because the mint can change its fee. */
 async function activeMintCapabilities() {
-  const wallet = useWalletStore.getState();
-  let mint = wallet.mints.find((candidate) => candidate.url === wallet.activeMintUrl);
-  let capabilities = detectMintCapabilities(mint?.info);
-  if (!mint && wallet.activeMintUrl) {
-    await refreshMintInfoWithoutActivating(wallet.activeMintUrl);
-    const refreshed = useWalletStore.getState();
-    mint = refreshed.mints.find((candidate) => candidate.url === refreshed.activeMintUrl);
-    capabilities = detectMintCapabilities(mint?.info);
-  }
-  if (mint && !capabilities.ctfSettings) {
-    await refreshMintInfoWithoutActivating(mint.url);
-    const refreshed = useWalletStore.getState();
-    mint = refreshed.mints.find((candidate) => candidate.url === refreshed.activeMintUrl);
-    capabilities = detectMintCapabilities(mint?.info);
-  }
-  return capabilities;
+  await refreshMintInfoWithoutActivating(useWalletStore.getState().activeMintUrl);
+  const { mints, activeMintUrl } = useWalletStore.getState();
+  return detectMintCapabilities(mints.find((mint) => mint.url === activeMintUrl)?.info);
 }
 
 function defaultYesNoOutcomes(): WizardOutcome[] {
@@ -780,7 +768,7 @@ export function useMarketCreationState() {
   );
 
   const submitMarket = useCallback(
-    async (options: { registrationFeeConfirmed: boolean; resume?: boolean }) => {
+    async (options: { confirmedFee?: number; resume?: boolean } = {}) => {
       if (isSubmitting) return;
       setCreationStep(
         options.resume && currentRetainedRecord
@@ -831,7 +819,9 @@ export function useMarketCreationState() {
           if (!isCurrentDraftThumbnail(draft.thumbnailId))
             throw new Error(t("marketCreation.creationStorageUnavailable"));
           await prepareMarketCreationRequest(normalized.metadata, thumbnail);
-          const capabilities = await activeMintCapabilities();
+          const capabilities = await activeMintCapabilities().catch(() => {
+            throw new Error(t("marketCreation.creationIncompleteError"));
+          });
           if (!capabilities.ctfSettings)
             throw new Error(
               capabilities.ctf
@@ -855,7 +845,7 @@ export function useMarketCreationState() {
                 ),
               }),
             );
-          if (feeAmount > 0 && !options.registrationFeeConfirmed) {
+          if (feeAmount > 0 && feeAmount !== options.confirmedFee) {
             const balance = await getAvailableRegularBalanceSubunits(
               session.binding.mintUrl,
               normalized.metadata.baseAsset,
@@ -1017,11 +1007,11 @@ export function useMarketCreationState() {
   );
 
   const onCreateMarket = useCallback(async () => {
-    await submitMarket({ registrationFeeConfirmed: false });
+    await submitMarket();
   }, [submitMarket]);
 
   const onResumeCreation = useCallback(async () => {
-    await submitMarket({ registrationFeeConfirmed: false, resume: true });
+    await submitMarket({ resume: true });
   }, [submitMarket]);
 
   const onDismissCreationError = useCallback(() => {
@@ -1066,8 +1056,8 @@ export function useMarketCreationState() {
 
   const onConfirmRegistrationFee = useCallback(async () => {
     setRegistrationFeePrompt(null);
-    await submitMarket({ registrationFeeConfirmed: true });
-  }, [submitMarket]);
+    await submitMarket({ confirmedFee: registrationFeePrompt?.feeSubunits });
+  }, [submitMarket, registrationFeePrompt]);
 
   const onCancelRegistrationFee = useCallback(() => {
     setRegistrationFeePrompt(null);
@@ -1085,7 +1075,7 @@ export function useMarketCreationState() {
   const onRegistrationFeeTopUpSuccess = useCallback(async () => {
     setRegistrationFeeTopUpStage("closed");
     setRegistrationFeeTopUp(null);
-    await submitMarket({ registrationFeeConfirmed: false });
+    await submitMarket();
   }, [submitMarket]);
 
   return {

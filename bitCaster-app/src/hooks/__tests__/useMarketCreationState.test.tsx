@@ -2090,6 +2090,37 @@ describe("useMarketCreationState – onCreateMarket", () => {
     expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
   });
 
+  it("asks for the present fee of the mint, not for the stored one", async () => {
+    const fees = mockWalletState.mints[0].info.nuts.CTF.registration_fees[0];
+    const result = await setupDraftForSubmission();
+    mockRefreshMintInfoWithoutActivating.mockImplementation(async () => {
+      Object.assign(fees, { registration_fee_base: 0, registration_fee_per_keyset: 200 });
+    });
+    await act(() => result.current.onCreateMarket());
+    expect(result.current.registrationFeePrompt?.feeSubunits).toBe(400);
+
+    mockRefreshMintInfoWithoutActivating.mockImplementation(async () => {
+      fees.registration_fee_per_keyset = 300;
+    });
+    await act(() => result.current.onConfirmRegistrationFee());
+    expect(result.current.registrationFeePrompt?.feeSubunits).toBe(600);
+    expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
+
+    await act(() => result.current.onConfirmRegistrationFee());
+    expect(mockRegisterConditionWithFee).toHaveBeenCalledTimes(1);
+  });
+
+  it("pays nothing when the mint does not give its present fee", async () => {
+    mockRefreshMintInfoWithoutActivating.mockRejectedValue(new Error("offline"));
+    const result = await setupDraftForSubmission();
+    await act(() => result.current.onCreateMarket());
+    expect(result.current.submitError).toBe(
+      "The market could not be listed. Try again in a few minutes.",
+    );
+    expect(result.current.registrationFeePrompt).toBeNull();
+    expect(mockRegisterConditionWithFee).not.toHaveBeenCalled();
+  });
+
   it("omits client-defined collections when the mint default policy is all", async () => {
     mockWalletState.mints[0].info.nuts.CTF.default_keyset_creation = "all";
     const result = await setupDraftForSubmission();
