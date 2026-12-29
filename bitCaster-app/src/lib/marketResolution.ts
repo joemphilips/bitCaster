@@ -18,6 +18,19 @@ export const MARKET_RESOLUTION_LABEL_KEYS = {
   resolved: "marketStatus.resolved",
 } as const satisfies Record<Exclude<MarketResolutionState, "open">, string>;
 
+/** Trading has closed. An engine state that is still loading does not count as closed. */
+export function isMarketClosed(state: MarketState | null | undefined): boolean {
+  if (state == null) return false;
+  switch (state) {
+    case "open":
+      return false;
+    case "closed":
+      return true;
+    default:
+      return assertNever(state);
+  }
+}
+
 /** An engine final outcome is known when it has a visible character. */
 export function isMarketOutcomeKnown(finalOutcome: string | null | undefined): boolean {
   return !!finalOutcome?.trim();

@@ -3,6 +3,7 @@ import { formatPricePercentage } from "@bitcaster/client-sdk/marketUnits";
 import { Heart } from "lucide-react";
 import { HorizontalPager } from "@/components/common/HorizontalPager";
 import { useLikedMarkets } from "@/hooks/useLikedMarkets";
+import { isMarketClosed } from "@/lib/marketResolution";
 import { futuresTitle } from "@/lib/numericMarket";
 import type { Market } from "@/types/market";
 
@@ -109,7 +110,7 @@ function LikedMarketCard({ market, onClick }: { market: Market; onClick: () => v
         </p>
         {market.numeric && (
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {market.state === "closed"
+            {isMarketClosed(market.state)
               ? t("market.endTitle")
               : market.closingDate &&
                 new Date(market.closingDate).toLocaleDateString(i18n.language, {

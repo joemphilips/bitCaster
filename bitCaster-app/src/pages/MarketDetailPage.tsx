@@ -60,6 +60,7 @@ import { displaySharesToFaceSubunits, faceSubunitsToDisplayShares } from "@/lib/
 import { tradeSelectionForCard, tradeSelectionForRetry } from "@/lib/tradeRetrySelection";
 import type { MarketCardSelection } from "@/types/market";
 import { assertNever } from "@/lib/enumDiscipline";
+import { isMarketClosed } from "@/lib/marketResolution";
 import { addOrderAcceptedNotification } from "@/lib/orderNotifications";
 import {
   outcomeLabels,
@@ -196,21 +197,8 @@ type MarketDetailRequest = {
   request: Promise<MarketDetailLoadResult>;
 };
 
-function isEngineMarketClosed(state: MarketDetailType["state"]): boolean {
-  if (state == null) return false;
-
-  switch (state) {
-    case "open":
-      return false;
-    case "closed":
-      return true;
-    default:
-      return assertNever(state);
-  }
-}
-
 function isClosedForTrading(market: MarketDetailType): boolean {
-  return isEngineMarketClosed(market.state);
+  return isMarketClosed(market.state);
 }
 
 export function assertMarketAcceptsOrders(market: MarketDetailType): void {
@@ -1679,8 +1667,7 @@ export function MarketDetailPage() {
         expectedRouteId: routeId,
       });
       // A closed market join also repeats the status after sending empty depth.
-      const alreadyClosed =
-        isEngineMarketClosed(market?.state) && isEngineMarketClosed(status.state);
+      const alreadyClosed = isMarketClosed(market?.state) && isMarketClosed(status.state);
       loadMarket({ showLoading: false, refreshBooks: alreadyClosed ? undefined : "all" });
     },
     [isCurrentRoute, loadMarket, market?.id, market?.state],

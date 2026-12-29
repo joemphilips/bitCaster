@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { marketResolutionState } from "../marketResolution";
+import { isMarketClosed, marketResolutionState } from "../marketResolution";
 
 describe("marketResolutionState", () => {
   it.each([
@@ -32,5 +32,20 @@ describe("marketResolutionState", () => {
 
   it("refuses an engine state that the contract does not define", () => {
     expect(() => marketResolutionState("paused" as never, undefined)).toThrow();
+  });
+});
+
+describe("isMarketClosed", () => {
+  it.each([
+    ["closed", true],
+    ["open", false],
+    [null, false],
+    [undefined, false],
+  ] as const)("gives for the state %s the answer %s", (state, closed) => {
+    expect(isMarketClosed(state)).toBe(closed);
+  });
+
+  it("refuses an engine state that the contract does not define", () => {
+    expect(() => isMarketClosed("paused" as never)).toThrow();
   });
 });
