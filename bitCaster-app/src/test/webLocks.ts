@@ -21,10 +21,11 @@ export function createTestLockManager(): TestLockManager {
     counts.set(name, (counts.get(name) ?? 0) + change);
   const request = (name: string, ...rest: unknown[]): Promise<unknown> => {
     const callback = rest[rest.length - 1] as LockGrantedCallback<unknown>;
-    const signal = rest.length > 1 ? (rest[0] as LockOptions).signal : undefined;
+    const { signal, ifAvailable } = (rest.length > 1 ? rest[0] : {}) as LockOptions;
     for (const arrived of arrivals.get(name)?.splice(0) ?? []) arrived();
     if (signal?.aborted) return Promise.reject(signal.reason);
     const previous = tails.get(name);
+    if (ifAvailable && previous !== undefined) return Promise.resolve(callback(null));
     if (previous !== undefined) count(waiting, name, 1);
     let state: "waiting" | "granted" | "abandoned" = "waiting";
     const granted = new Promise<void>((grant, refuse) => {

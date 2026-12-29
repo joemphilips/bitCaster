@@ -1,6 +1,5 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
-import { locks } from "node:worker_threads";
 import { deriveConditionalKeysetId } from "@cashu/cashu-ts";
 import { loadCtfRangeMintMetadata } from "@bitcaster/client-sdk/ctfRangeMintMetadata";
 import { buildPersistedCtfRangeOrderPreparation } from "@bitcaster/client-sdk/ctfRangeOrderProtocol";
@@ -27,6 +26,7 @@ import {
   refusedNumericPreview,
 } from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
 import { mulberry32 } from "../../../../bitcaster-client-sdk/test/support/changedSample";
+import { createTestLockManager } from "@/test/webLocks";
 import { db, BitcasterDB, activateBrowserWalletDatabase } from "@/stores/proof-db";
 import {
   browserRollStore,
@@ -189,7 +189,7 @@ async function submit(input: BrowserCtfRangeOrderSubmission) {
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.spyOn(Date, "now").mockReturnValue((wide.end - 1000) * 1000);
-  vi.stubGlobal("navigator", { locks });
+  vi.stubGlobal("navigator", { locks: createTestLockManager() });
   mock.wallet.activeMintUrl = mint + "/";
   setActiveBrowserWalletProfile(mock.wallet.mnemonic);
   scopeId = requireActiveBrowserWalletScopeId();
