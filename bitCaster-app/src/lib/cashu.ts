@@ -1271,8 +1271,11 @@ function registerCounterRecoveryConditionalKeyset(
 
 const COUNTER_RECOVERY_DERIVATION_PAGE_SIZE = DURABLE_CUSTODY_RECOVERY_PAGE_LIMIT_MAX;
 
-function keysetCashuUnit(keyset: RecoverableMintKeyset): CashuProofUnit {
-  return parseCashuProofUnit(keyset.unit) ?? defaultCollateralUnit(DEFAULT_MARKET_BASE_ASSET);
+/** The unit of a keyset, or null for a unit that this wallet does not hold, such as usd. */
+function keysetCashuUnit(keyset: RecoverableMintKeyset): CashuProofUnit | null {
+  return typeof keyset.unit !== "string"
+    ? defaultCollateralUnit(DEFAULT_MARKET_BASE_ASSET)
+    : parseCashuProofUnit(keyset.unit);
 }
 
 function requireValidCounterRecoveryResult(lastCounterWithSignature: number | undefined): void {
@@ -1684,7 +1687,7 @@ async function recoverKeysetCountersForMintCore(
       keysets
         .map(keysetCashuUnit)
         .filter(
-          (unit) =>
+          (unit): unit is "msat" =>
             unit === "msat" &&
             (requestedBaseAsset === null ||
               COLLATERAL_UNIT_REGISTRY[unit].baseAsset === requestedBaseAsset) &&

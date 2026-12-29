@@ -160,6 +160,12 @@ describe("PositionsList funder shares", () => {
     ).toBeEnabled();
   });
 
+  it("shows no unfinished claim while the claim runs", () => {
+    const funderShares = [share("a", { cashOutPending: true })];
+    renderList({ funderShares, positionAction: { positionId: funderShares[0].id, kind: "claim" } });
+    expect(within(rowOf("Market a")).queryByText(/The claim is not finished/)).toBeNull();
+  });
+
   it("counts shares in both tabs, first when the user can act and last when not", () => {
     const positions = [position("x", "active"), position("y", "closed")];
     const funderShares = [share("a", { status: "active" }), share("b"), share("c")];
