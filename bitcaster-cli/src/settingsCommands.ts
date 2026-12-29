@@ -292,7 +292,9 @@ export function registerDaemonCommand(
 
   daemon
     .command('init')
-    .description('Initialize daemon profile, wallet seed, Nostr key, and endpoints.')
+    .description(
+      'Initialize daemon profile, wallet seed, Nostr key, and endpoints. Without a seed option, the new wallet has no recovery phrase.',
+    )
     .option('--wallet-seed-hex-file <path>', 'File containing wallet seed hex', singleUse)
     .addOption(
       new Option(
@@ -305,7 +307,7 @@ export function registerDaemonCommand(
     .addOption(
       new Option(
         '--new-recovery-phrase-file <path>',
-        'New owner-only file for a new 12-word phrase; the phrase is not printed',
+        'New owner-only file for a new 12-word phrase; the phrase is not printed. Copy it to paper: the CLI cannot export it later',
       )
         .argParser(singleUse)
         .conflicts(['walletSeedHexFile']),
@@ -322,7 +324,7 @@ export function registerDaemonCommand(
     )
     .addHelpText(
       'after',
-      '\nExamples:\n  bitcaster-cli daemon init\n  bitcaster-cli daemon init --new-recovery-phrase-file ./phrase.txt\n  bitcaster-cli daemon init --recovery-phrase-file ./phrase.txt',
+      '\nExamples:\n  bitcaster-cli daemon init --new-recovery-phrase-file ./phrase.txt\n  bitcaster-cli daemon init --recovery-phrase-file ./phrase.txt\n  bitcaster-cli daemon init',
     )
     .action(async (options: DaemonInitOptions) => {
       // Report a socket path over the Unix limit here, not as the failed daemon command.
