@@ -709,6 +709,21 @@ describe("recoverKeysetCountersForMint — idempotency", () => {
     expect(r.scannedKeysets).toEqual([KEYSET_ID, ALT_KEYSET_ID]);
   });
 
+  it.each(["sat", "usd"])("leaves a %s keyset of another mint out of the scan", async (unit) => {
+    mocks.wallet.mint.getKeySets.mockResolvedValueOnce({
+      keysets: [
+        { id: KEYSET_ID, unit: "msat" },
+        { id: ALT_KEYSET_ID, unit },
+      ],
+    });
+    mocks.scanSeedCountersForAdmission.mockResolvedValueOnce(scanResult([], 2));
+
+    const r = await cashu.recoverKeysetCountersForMint("https://mint.test", { baseAsset: "sat" });
+
+    expect(r).toEqual({ scannedKeysets: [KEYSET_ID], complete: true, failed: false });
+    expect(mocks.scanSeedCountersForAdmission).toHaveBeenCalledOnce();
+  });
+
   it("preserves the msat unit while recovering a sat-market keyset", async () => {
     mocks.wallet.mint.getKeySets.mockResolvedValueOnce({
       keysets: [{ id: KEYSET_ID, unit: "msat" }],
