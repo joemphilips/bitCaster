@@ -8,7 +8,7 @@ import i18n from "@/i18n";
 import { MarketHeader } from "../MarketHeader";
 import { ToastContainer } from "@/components/ui/Toast";
 import { useToastStore } from "@/stores/toast";
-import type { YesNoMarketDetail } from "@/types/market-detail";
+import type { NumericMarketDetail, YesNoMarketDetail } from "@/types/market-detail";
 import { fetchPublicNostrProfile } from "@/lib/nostr";
 import { defaultProfileIconSource } from "@/test/defaultProfileIcon";
 
@@ -261,6 +261,16 @@ describe("MarketHeader", () => {
 
     expect(writeText).toHaveBeenCalledWith(oracleNpub);
     expect(await screen.findByRole("status")).toHaveTextContent("Oracle Nostr ID copied.");
+  });
+
+  it("names our oracle in a numeric market, which has no Nostr profile", async () => {
+    const market = { ...makeMarket(), type: "numeric" } as unknown as NumericMarketDetail;
+    render(<MarketHeader market={market} />, { wrapper: MemoryRouter });
+
+    await waitFor(() => expect(fetchPublicNostrProfile).toHaveBeenCalled());
+    expect(await screen.findByText("bitCaster")).toBeInTheDocument();
+    expect(screen.queryByText("Identity unknown")).not.toBeInTheDocument();
+    expect(screen.queryByText(shortOracleNpub)).not.toBeInTheDocument();
   });
 
   it("reports success only after the oracle clipboard write completes", async () => {

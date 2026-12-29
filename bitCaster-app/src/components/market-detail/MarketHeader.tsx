@@ -92,11 +92,13 @@ export function MarketHeader({ market, onShare, extra }: MarketHeaderProps) {
   const oracleProfile =
     profile.status === "ready" && profile.value?.pubkey === oracleHex ? profile.value : null;
   // An empty sanitized name has no visible character, so the label falls back to the key.
-  const oracleName = sanitizeNostrDisplayText(
+  const profileName = sanitizeNostrDisplayText(
     oracleProfile?.displayName,
     MAX_NOSTR_PROFILE_NAME_CHARACTERS,
     { singleLine: true },
   );
+  // Only our own oracle makes numeric markets. Its key has no Nostr profile.
+  const oracleName = profileName || (market.type === "numeric" ? "bitCaster" : "");
   const oracleLabel =
     oracleName || (oracleNpub ? formatShortNpub(oracleNpub) : t("market.oraclePubkeyUnavailable"));
   const mintIconUrl = activeMint
