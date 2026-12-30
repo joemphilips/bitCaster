@@ -1272,7 +1272,9 @@ describe("active settlement progress", () => {
       expect(within(region).getByText(en.settlementProgress.completed)).toBeVisible();
       expect(currentStep()).toBeNull();
       expect(within(region).getAllByText("done")).toHaveLength(4);
-      expect(screen.getByRole("status")).toHaveTextContent("Trade complete: Alpha");
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("Trade complete: Alpha"),
+      );
 
       expect(
         within(region).queryByRole("button", { name: en.settlementProgress.refresh }),

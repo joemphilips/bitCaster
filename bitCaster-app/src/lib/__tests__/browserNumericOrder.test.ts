@@ -13,6 +13,7 @@ import {
 } from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
 import * as orders from "../browserCtfRangeOrderSubmission";
 import { loadMarketCatalogue } from "../marketCatalogueBatches";
+import { createTestLockManager } from "@/test/webLocks";
 
 const mocks = vi.hoisted(() => ({
   getMarketRegistration: vi.fn(),
@@ -114,11 +115,13 @@ it("checks changed mint facts and every fresh registration, including with cache
       }),
     ).rejects.toThrow(/fill completely/);
   }
+  vi.stubGlobal("navigator", { locks: createTestLockManager() });
   for (const orderComment of [{ comment: {} }, { nostrNote: {} }, { nostrNoteDeletion: {} }]) {
     await expect(
       orders.submitBrowserCtfRangeOrder({ ...input, orderComment } as never),
     ).rejects.toMatchObject({ code: "order-invalid-comment" });
   }
+  vi.unstubAllGlobals();
 });
 it("pays the preparation fee of a whole LO sale from sats", async () => {
   mocks.mint.mockReturnValue(numericMint());
