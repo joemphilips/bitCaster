@@ -120,7 +120,7 @@ export async function reopenManagedConditionRetirement(input: {
   readonly binding: ManagedConditionInventoryBinding
   readonly observedAtMs: number
   readonly assertStartable: (database: DatabaseSync) => void
-}): Promise<PersistedManagedConditionInventory | null> {
+}): Promise<PersistedManagedConditionInventory> {
   return withDurableCustodyUnitOfWork(profileDir(), input.fence, input.observedAtMs, (database) => {
     if (readConditionProofCounts(database, input.binding).available !== 0) {
       input.assertStartable(database)
@@ -139,7 +139,9 @@ export async function reopenManagedConditionRetirement(input: {
           encodeParent(input.binding.canonicalParentCollectionId),
         )
     }
-    return loadManagedConditionInventoryFromDatabase(database, input.binding)
+    const current = loadManagedConditionInventoryFromDatabase(database, input.binding)
+    if (current === null) throw new Error('managed condition retirement is absent')
+    return current
   })
 }
 

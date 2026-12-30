@@ -244,15 +244,13 @@ export class NativePaymentRequestService {
               return
             }
             try {
-              const received = await this.#ops.receive(content)
-              if (received !== null) {
-                this.#invalidate()
-                this.#onReceived?.()
-              }
+              if ((await this.#ops.receive(content)) === null) return
             } catch {
-              this.#invalidate()
               this.#triggerCustodyRecovery()
             }
+            // A failed receive of several outcomes can have credited some of them.
+            this.#invalidate()
+            this.#onReceived?.()
           },
         }),
       )

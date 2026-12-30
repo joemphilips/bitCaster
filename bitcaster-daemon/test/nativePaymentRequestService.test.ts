@@ -264,6 +264,7 @@ test('pending funds gate refuses create and pauses admission; bounded manual rec
     f.control.failAfterMintEffect = true
     await f.receive()
     assert.equal(f.triggered(), 1)
+    assert.equal(f.notified(), 1, 'the retirement scan did not learn of a part of the payment')
     assert.equal((await f.service.status({ requestId: 'request' })).state, 'pending')
     f.readiness.updateManualRecovery({
       nonRetirementPending: true,

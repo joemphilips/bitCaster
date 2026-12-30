@@ -1283,6 +1283,21 @@ for (const way of ['automatic', 'explicit'] as const)
               resolution: common.resolution,
               walletDependencies: common.walletDependencies,
             })
+      // A fee read that fails starts nothing, so no funds command waits for it.
+      const failed = await retireResolvedDaemonConditions({
+        profile,
+        secrets: common.secrets,
+        fence,
+        resolution: common.resolution,
+        walletDependencies: {
+          ...common.walletDependencies,
+          resolveInputFeePpkByKeyset: async () => {
+            throw new Error('the mint did not answer')
+          },
+        },
+      })
+      assert.deepEqual([failed.results, failed.discoveryFailures.length], [[], 1])
+      assert.deepEqual(await resumeDaemonConditionRetirements(common), [])
       // The answer of the mint is lost once. The retirement is unfinished again.
       wallet.loseResponse = true
       if (way === 'explicit') await assert.rejects(redeem(), /lost mint response/)

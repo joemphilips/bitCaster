@@ -558,7 +558,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         paymentHasMore: paymentRecoveryPage.hasMore,
         pending: status.retryPending,
         blockingPending: accountRecoveryPending || status.blockingPending,
-        receivesRecovered: receiveRecovery.recoveredCount > 0,
+        receivesRecovered: receiveRecovery.recoveredCount + importRecovery.recoveredCount > 0,
       }
     }
     const initialNonRetirementRecovery = await recoverNonRetirementCustody()
