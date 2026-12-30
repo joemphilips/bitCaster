@@ -111,16 +111,14 @@ export function useNumericTrade({
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [quoteRefreshWait, setQuoteRefreshWait] = useState<"waiting" | "stopping" | null>(null);
-  // Only a waiting order has a controller here. An order on its way ends without the page.
-  const waiting = useRef<AbortController>(null);
-  const left = useRef(false);
-  useEffect(() => {
-    left.current = false;
-    return () => {
-      left.current = true;
-      waiting.current?.abort();
-    };
+  // An order can stop while it waits for a price. A request on its way ends without the form.
+  const stoppable = useRef<AbortController>(null);
+  const dropped = useRef(false);
+  const drop = useCallback(() => {
+    dropped.current = true;
+    stoppable.current?.abort();
   }, []);
+  useEffect(() => drop, [drop]);
   // A new value reads the fees and the Participation Score again.
   const [attempt, setAttempt] = useState(0);
   const [topUp, setTopUp] = useState<{ deficit: number } | null>(null);
@@ -238,6 +236,8 @@ export function useNumericTrade({
     setNotice(null);
     const clientOrderId = crypto.randomUUID();
     const controller = new AbortController();
+    stoppable.current = controller;
+    dropped.current = false;
     const walletId = browserWalletIdFromMnemonic(mnemonic);
     try {
       if (walletId === null) throw new Error("The active wallet is unavailable.");
@@ -249,10 +249,13 @@ export function useNumericTrade({
         consentedFeeFacts: feeFacts,
         reviewedPurchaseScore: costView.scoreCost?.purchaseScore ?? 0,
         signal: controller.signal,
+        onQuoted: () => {
+          stoppable.current = null;
+        },
         onQuotesRefreshing: () => {
-          // Nobody can stop the order after the user left the page.
-          if (left.current) return controller.abort();
-          waiting.current = controller;
+          // Nobody can stop the order after the user left the page or closed the form.
+          if (dropped.current) return controller.abort();
+          stoppable.current = controller;
           setQuoteRefreshWait("waiting");
         },
       });
@@ -299,9 +302,9 @@ export function useNumericTrade({
     } catch (error) {
       // The user stopped the order, and the engine refused nothing.
       if (
-        controller.signal.aborted &&
-        error instanceof BrowserCtfRangeOrderError &&
-        error.code === "order-submission-rejected"
+        error instanceof BrowserCtfRangeOrderError
+          ? error.stopCause === "user-cancelled"
+          : controller.signal.aborted
       )
         return;
       if (error instanceof ParticipationScoreConsentChangedError)
@@ -309,7 +312,7 @@ export function useNumericTrade({
       else if (error instanceof Error && error.message.includes(NO_NOSTR_SIGNER_ERROR)) openLogin();
       else setNotice(orderFailureNotice(error, t));
     } finally {
-      waiting.current = null;
+      stoppable.current = null;
       setQuoteRefreshWait(null);
       submittingRef.current = false;
       setSubmitting(false);
@@ -347,7 +350,7 @@ export function useNumericTrade({
     quoteRefreshWait,
     onCancelQuoteRefresh: () => {
       setQuoteRefreshWait("stopping");
-      waiting.current?.abort();
+      stoppable.current?.abort();
     },
     ...account,
     onTradeSelect: (selection) => {
@@ -355,6 +358,7 @@ export function useNumericTrade({
       setOutcome(selection.side === "hi" ? "HI" : "LO");
     },
     onTradeClear: () => {
+      drop();
       change();
       setOutcome(null);
       setShares(0);

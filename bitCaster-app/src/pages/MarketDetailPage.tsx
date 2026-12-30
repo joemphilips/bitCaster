@@ -2598,12 +2598,7 @@ export function MarketDetailPage() {
         // then records the wait as a refused request because no attempt
         // committed, but the engine refused nothing. Show no error; the
         // progress panel shows the order until its refund.
-        if (
-          quoteRefreshController?.signal.aborted === true &&
-          e instanceof BrowserCtfRangeOrderError &&
-          e.code === "order-submission-rejected"
-        )
-          return;
+        if (e instanceof BrowserCtfRangeOrderError && e.stopCause === "user-cancelled") return;
         if (e instanceof BrowserCtfRangeOrderError && e.code === "source-preparation-failed") {
           setRangeFeePreview(null);
           setFeeFactsRefreshGeneration((current) => current + 1);
@@ -3101,6 +3096,8 @@ export function MarketDetailPage() {
         }}
         onTradeClear={() => {
           tradeInputGenerationRef.current += 1;
+          // The form has the only button that stops a waiting order.
+          if (quoteRefreshWait) quoteRefreshAbortRef.current?.abort();
           clearCompletedTradeNotice();
           setTradeSelection(null);
           setTradeAmount(0);

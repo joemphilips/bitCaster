@@ -641,27 +641,52 @@ it("shows that an order waits for a new price, and stops it on request", async (
   expect(signal.aborted).toBe(true);
   expect(waiting).toHaveTextContent("Stopping the wait");
   await act(async () =>
-    refuse(new BrowserCtfRangeOrderError("order-submission-rejected", "stopped")),
+    refuse(
+      new BrowserCtfRangeOrderError("order-submission-rejected", "stopped", null, {
+        stopCause: "user-cancelled",
+      }),
+    ),
   );
   expect(screen.queryByTestId("trade-quotes-refreshing")).toBeNull();
   expect(screen.queryByTestId("trade-submit-status")).toBeNull();
 });
 
+it("shows a refusal of the engine that comes before the stop", async () => {
+  await draft(2);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  let refuse: (reason: Error) => void = () => undefined;
+  mocks.place.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(mocks.place).toHaveBeenCalledOnce());
+  act(() => mocks.place.mock.calls[0]![0].onQuotesRefreshing());
+  fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+  await act(async () =>
+    refuse(new BrowserCtfRangeOrderError("order-submission-rejected", "refused")),
+  );
+  expect(screen.getByTestId("trade-submit-status")).toBeInTheDocument();
+});
+
 it.each([
-  ["before", false],
-  ["during", true],
-])("sends no order again when the user leaves %s the wait", async (_, waits) => {
+  ["leaves", "before the last quote", [], true],
+  ["leaves", "during the request", ["onQuoted"], false],
+  ["leaves", "during the wait", ["onQuoted", "onQuotesRefreshing"], true],
+  ["closes the form", "before the last quote", [], true],
+  ["closes the form", "during the request", ["onQuoted"], false],
+  ["closes the form", "during the wait", ["onQuoted", "onQuotesRefreshing"], true],
+] as const)("sends no other order when the user %s %s", async (action, _, steps, stops) => {
   await draft(2);
   await waitFor(() => expect(confirm()).toBeEnabled());
   mocks.place.mockReturnValue(new Promise(() => undefined));
   fireEvent.click(confirm());
   await waitFor(() => expect(mocks.place).toHaveBeenCalledOnce());
-  const { signal, onQuotesRefreshing } = mocks.place.mock.calls[0]![0];
-  if (waits) act(() => onQuotesRefreshing());
-  cleanup();
-  // The first request on its way can still end.
-  expect(signal.aborted).toBe(waits);
-  onQuotesRefreshing();
+  const input = mocks.place.mock.calls[0]![0];
+  const { signal } = input;
+  act(() => steps.forEach((step) => input[step]()));
+  if (action === "leaves") cleanup();
+  else fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  // A request on its way can still end.
+  expect(signal.aborted).toBe(stops);
+  act(() => input.onQuotesRefreshing());
   expect(signal.aborted).toBe(true);
 });
 

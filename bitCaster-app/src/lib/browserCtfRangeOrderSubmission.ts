@@ -198,9 +198,13 @@ export async function previewBrowserNumericOrder(
   const review = await quote(limitPrice, signal);
   const limit = review.ticket?.request.price;
   async function place(
-    input: Omit<BrowserCtfRangeOrderSubmission, "market" | "ticket" | "orderComment">,
+    input: Omit<BrowserCtfRangeOrderSubmission, "market" | "ticket" | "orderComment"> & {
+      readonly onQuoted?: () => void;
+    },
   ) {
     const { preview, ticket } = await quote(limit, input.signal);
+    input.signal?.throwIfAborted();
+    input.onQuoted?.();
     const order = ticket ? await submitBrowserCtfRangeOrder({ ...input, market, ticket }) : null;
     return { preview, order };
   }

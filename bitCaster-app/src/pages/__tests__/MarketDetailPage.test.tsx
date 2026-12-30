@@ -2840,7 +2840,7 @@ describe("MarketDetailPage live market status", () => {
     },
   );
 
-  it.each(["cancel", "empty-book", "unmount", "route", "signer"] as const)(
+  it.each(["cancel", "clear", "empty-book", "unmount", "route", "signer"] as const)(
     "stops quote waiting on %s without starting another order",
     async (action) => {
       mocks.walletState.setupComplete = true;
@@ -2903,6 +2903,8 @@ describe("MarketDetailPage live market status", () => {
         } else if (action === "cancel") {
           fireEvent.click(within(waiting).getByRole("button", { name: "Stop waiting" }));
           expect(waiting).toHaveTextContent("Stopping the wait");
+        } else if (action === "clear") {
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
         } else if (action === "unmount") view.unmount();
         else if (action === "signer") {
           mocks.signerRevision += 1;
@@ -2952,7 +2954,9 @@ describe("MarketDetailPage live market status", () => {
         await new Promise<void>((resolve) => {
           finish = resolve;
         });
-        throw new BrowserCtfRangeOrderError("order-submission-rejected", refusal);
+        throw new BrowserCtfRangeOrderError("order-submission-rejected", refusal, null, {
+          stopCause: stop ? "user-cancelled" : null,
+        });
       });
       render(<MarketDetailPage />);
       await screen.findByRole("heading", { name: "Will it happen?" });

@@ -172,3 +172,17 @@ it("rechecks the confirmed limit before locking anything", async () => {
   });
   expect(mocks.previewNumericOrder.mock.lastCall![0].price).toBe(505000);
 });
+
+it("locks nothing when the user leaves during the last quote", async () => {
+  const review = await orders.previewBrowserNumericOrder(market, "LO", "Buy", NUMERIC_D);
+  const controller = new AbortController();
+  mocks.previewNumericOrder.mockImplementationOnce((r) => {
+    controller.abort();
+    return pricedNumericPreview(r, 505000);
+  });
+  const onQuoted = vi.fn();
+  await expect(
+    review.place!({ signal: controller.signal, onQuoted } as never),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(onQuoted).not.toHaveBeenCalled();
+});
