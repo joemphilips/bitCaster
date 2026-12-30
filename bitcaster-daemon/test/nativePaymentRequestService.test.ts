@@ -72,6 +72,7 @@ async function fixture() {
   let subscribed = 0
   let closed = 0
   let triggered = 0
+  let notified = 0
   let receive: ((content: string) => Promise<void>) | undefined
   const receiver: NativePaymentRequestReceiver = {
     nprofile: f.nprofile,
@@ -98,6 +99,9 @@ async function fixture() {
     triggerCustodyRecovery: () => {
       triggered++
     },
+    onReceived: () => {
+      notified++
+    },
   })
   const deps = {
     ...f.deps,
@@ -114,6 +118,7 @@ async function fixture() {
     subscribed: () => subscribed,
     closed: () => closed,
     triggered: () => triggered,
+    notified: () => notified,
     receive: async (content = message()) => {
       assert.ok(receive)
       await receive(content)
@@ -227,6 +232,7 @@ test('watch cancellation cleans up a waiting iterator but preserves request and 
     await streaming
     await f.receive()
     assert.equal((await f.service.status({ requestId: 'request' })).state, 'credited')
+    assert.equal(f.notified(), 1, 'the retirement scan did not learn of the payment')
     assert.equal(f.closed(), 0)
     const req = request(
       { method: 'wallet.request.watch', params: { requestId: 'request' } },

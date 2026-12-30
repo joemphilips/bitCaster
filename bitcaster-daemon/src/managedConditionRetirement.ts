@@ -72,6 +72,7 @@ import {
   listRetiringManagedConditionBindings,
   loadManagedConditionInventory,
   assertManagedConditionMutationFromDatabase,
+  reopenManagedConditionRetirement,
   startManagedConditionRetirement,
 } from './managedConditionInventorySqlite.ts'
 import {
@@ -351,7 +352,18 @@ function sharedRetirement(input: RetirementInput) {
 
 async function runRetirement(input: RetirementInput, conditionId: string) {
   const binding = inventoryBinding(input.fence, input.profile, conditionId)
-  const current = await loadManagedConditionInventory(binding)
+  const assertStartable = (database: DatabaseSync) => {
+    if (!custodyHoldsAvailableConditionProofsFromDatabase(database, binding))
+      throw new ConditionRetirementCustodyIncompleteError()
+  }
+  let current = await loadManagedConditionInventory(binding)
+  if (input.acknowledge && current?.state.state === 'retired')
+    current = await reopenManagedConditionRetirement({
+      fence: input.fence,
+      binding,
+      observedAtMs: Date.now(),
+      assertStartable,
+    })
   let verified: ReturnType<typeof verifyResolution> | null = null
   let currentResolution: () => Promise<MintConditionRecord>
   if (current === null) {
@@ -433,10 +445,6 @@ async function runRetirement(input: RetirementInput, conditionId: string) {
     async () => (await numericResult()) ?? resolvedOutcome,
     input.walletDependencies,
   )
-  const assertStartable = (database: DatabaseSync) => {
-    if (!custodyHoldsAvailableConditionProofsFromDatabase(database, binding))
-      throw new ConditionRetirementCustodyIncompleteError()
-  }
   if (!input.acknowledge) {
     if (current === null) await createDaemonStateSqliteSession(profileDir()).read(assertStartable)
     return result(conditionId, 'preview', preview)

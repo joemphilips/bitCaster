@@ -303,6 +303,11 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
   let wakeManagedConditionRetirements = async () => {
     retirementScanRequested = true
   }
+  const wakeConditionRetirementScan = () => {
+    void wakeManagedConditionRetirements().catch((error: unknown) => {
+      process.stderr.write(`Condition retirement wake failed: ${boundedErrorText(error)}\n`)
+    })
+  }
   const orderHub = new SignalROrderLifecycleConnection({
     observeOrderTimeline,
     engineBaseUrl: profile.engineBaseUrl,
@@ -471,9 +476,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         recover: recoverRangeOrders,
         onResult: (result) => {
           logRangeRecovery(result)
-          void wakeManagedConditionRetirements().catch((error: unknown) => {
-            process.stderr.write(`Condition retirement wake failed: ${boundedErrorText(error)}\n`)
-          })
+          wakeConditionRetirementScan()
         },
         onError: (error: Error) => {
           process.stderr.write(`Range recovery sweep failed: ${boundedErrorText(error)}\n`)
@@ -555,6 +558,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         paymentHasMore: paymentRecoveryPage.hasMore,
         pending: status.retryPending,
         blockingPending: accountRecoveryPending || status.blockingPending,
+        receivesRecovered: receiveRecovery.recoveredCount > 0,
       }
     }
     const initialNonRetirementRecovery = await recoverNonRetirementCustody()
@@ -590,6 +594,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       }),
       isCustodyReady: () => leaseFailure === undefined && readiness.isReady(),
       triggerCustodyRecovery: () => nonRetirementRecoveryLoop?.trigger(),
+      onReceived: wakeConditionRetirementScan,
       deps: { getCustodyFence: currentFence },
     })
     const refreshNativePaymentRequestReceiver = async () => {
@@ -661,6 +666,8 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       const generation = readiness.beginAutomaticNonRetirementScan()
       try {
         const result = await recoverNonRetirementCustody()
+        // A recovered receive can add outcome tokens. The scan watches and redeems them.
+        if (result.receivesRecovered) wakeConditionRetirementScan()
         if (
           !readiness.completeAutomaticNonRetirementScan(
             generation,
@@ -845,6 +852,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       onManualCustodyRecoveryStatus: (status) => {
         readiness.updateManualRecovery(status)
         nonRetirementRecoveryLoop?.accept({ pending: status.retryPending })
+        wakeConditionRetirementScan()
         if (readiness.isReady()) markCustodyReady()
       },
       onOutcomeProofsReceived: async (conditionId, outcomeSetId) => {

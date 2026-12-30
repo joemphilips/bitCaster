@@ -1266,6 +1266,49 @@ test('a retirement payout is custody funds that a send and an order can spend', 
   }
 })
 
+for (const way of ['automatic', 'explicit'] as const)
+  test(`winning tokens that arrive after the retirement are redeemed by an ${way} retirement`, async () => {
+    const fixture = await createRetirementFixture(1, 4)
+    const { directory, profile, fence, common, wallet, conditionId, hold } = fixture
+    try {
+      await retireDaemonConditionInventory({ ...common, acknowledge: true })
+      await hold(conditionId, 'YES', [{ secret: 'late-winning-input', amount: 2 }])
+      const redeem = () =>
+        way === 'explicit'
+          ? retireDaemonConditionInventory({ ...common, acknowledge: true })
+          : retireResolvedDaemonConditions({
+              profile,
+              secrets: common.secrets,
+              fence,
+              resolution: common.resolution,
+              walletDependencies: common.walletDependencies,
+            })
+      // The answer of the mint is lost once. The retirement is unfinished again.
+      wallet.loseResponse = true
+      if (way === 'explicit') await assert.rejects(redeem(), /lost mint response/)
+      else await redeem()
+      wallet.loseResponse = false
+      assert.deepEqual(await resumeDaemonConditionRetirements(common), [
+        { conditionId, error: null },
+      ])
+      assert.deepEqual(wallet.requests[2], wallet.requests[1])
+      assert.deepEqual(await custodyFacts(directory), {
+        regular: ['selectable/UNSPENT:2/6'],
+        outcome: ['spent/SPENT:2/6'],
+        redeems: ['reconciled:2'],
+        reservations: 0,
+      })
+      assert.deepEqual((await payoutAmounts(directory)).sort(), [2, 4])
+      // Nothing is left, so a later retirement asks the mint for nothing.
+      await redeem()
+      assert.deepEqual(await resumeDaemonConditionRetirements(common), [])
+      assert.equal(wallet.redeemCalls, 3)
+      assert.equal((await recoverSeed(fixture)).state, 'completed')
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
 test('a resumed retirement page sends the same request and admits the payout to custody', async () => {
   const fixture = await createRetirementFixture(1, 4)
   const { directory, profile, common, wallet, conditionId } = fixture

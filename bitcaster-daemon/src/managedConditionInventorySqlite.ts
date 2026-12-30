@@ -111,6 +111,38 @@ export async function startManagedConditionRetirement(input: {
   })
 }
 
+/**
+ * Winning tokens can arrive after the retirement is complete. The retirement
+ * then continues with its saved result. Without such tokens it stays complete.
+ */
+export async function reopenManagedConditionRetirement(input: {
+  readonly fence: CustodyScopeFence
+  readonly binding: ManagedConditionInventoryBinding
+  readonly observedAtMs: number
+  readonly assertStartable: (database: DatabaseSync) => void
+}): Promise<PersistedManagedConditionInventory | null> {
+  return withDurableCustodyUnitOfWork(profileDir(), input.fence, input.observedAtMs, (database) => {
+    if (readConditionProofCounts(database, input.binding).available !== 0) {
+      input.assertStartable(database)
+      database
+        .prepare(
+          `UPDATE daemon_managed_condition_inventory
+           SET state = 'retiring', revision = 1, retirement_completed_at_ms = NULL
+           WHERE scope_id = ? AND normalized_mint = ? AND unit = ?
+             AND condition_id = ? AND parent_collection_id = ? AND state = 'retired'`,
+        )
+        .run(
+          input.binding.scopeId,
+          input.binding.normalizedMint,
+          input.binding.unit,
+          input.binding.conditionId,
+          encodeParent(input.binding.canonicalParentCollectionId),
+        )
+    }
+    return loadManagedConditionInventoryFromDatabase(database, input.binding)
+  })
+}
+
 export async function completeManagedConditionRetirement(input: {
   readonly fence: CustodyScopeFence
   readonly binding: ManagedConditionInventoryBinding

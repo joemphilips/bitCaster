@@ -21,6 +21,9 @@ test('startup defers the first scan and numeric end or result wakes a due condit
   const exits: number[] = [],
     signals = new Map<string, () => void>()
   const realRetirement = await import('../src/managedConditionRetirement.ts')
+  const realWalletOps = await import('../src/walletOps.ts')
+  let recoveredReceives = 0
+  let recoveryPasses = 0
   // The startup range recovery defers work, so its loop runs again at once and
   // wakes the retirement scan while startup still resumes the retirements.
   let rangePasses = 0
@@ -136,6 +139,21 @@ test('startup defers the first scan and numeric end or result wakes a due condit
         },
       },
     })
+    mock.module(new URL('../src/walletOps.ts', import.meta.url).href, {
+      namedExports: {
+        ...realWalletOps,
+        recoverDurableWalletReceives: async () => {
+          recoveryPasses += 1
+          return {
+            recovered: [],
+            recoveredCount: recoveredReceives,
+            pending: [],
+            pendingCount: 0,
+            hasMore: false,
+          }
+        },
+      },
+    })
     mock.module(new URL('../src/conditionRetirementRetry.ts', import.meta.url).href, {
       namedExports: {
         createConditionRetirementRetry: () => ({
@@ -220,6 +238,23 @@ test('startup defers the first scan and numeric end or result wakes a due condit
       ['JoinNumericMarket', second],
       ['LeaveNumericMarket', second],
     ])
+    // A receive that recovery completes later can add outcome tokens. Only that pass wakes the scan.
+    const beforeRecovery = scans.length
+    for (const count of [0, 1]) {
+      recoveredReceives = count
+      const pass = recoveryPasses
+      options.triggerCustodyRecovery!()
+      await bounded(
+        until(() => recoveryPasses > pass),
+        'no custody recovery pass ran',
+      )
+    }
+    recoveredReceives = 0
+    await bounded(
+      until(() => scans.length > beforeRecovery),
+      'a recovered receive did not wake the retirement scan',
+    )
+    assert.equal(scans.length, beforeRecovery + 1)
     signals.get('SIGTERM')!()
     await bounded(
       new Promise<void>((resolve) => {
@@ -238,6 +273,10 @@ test('startup defers the first scan and numeric end or result wakes a due condit
     await rm(root, { recursive: true, force: true })
   }
 })
+
+async function until(check: () => boolean): Promise<void> {
+  while (!check()) await new Promise((resolve) => setImmediate(resolve))
+}
 
 /** A failed wait ends after 10 seconds instead of holding the test. */
 async function bounded<T>(promise: Promise<T>, message: string): Promise<T> {
