@@ -107,6 +107,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     composeStartupCustodyRecovery,
     createCustodyReadinessTracker,
     createNonRetirementCustodyRecoveryLoop,
+    nonRetirementRecoveryStatus,
     outgoingCashuRecoveryStatus,
   } = await import('./startupRecovery.ts')
   const { DaemonCtfRangeOrderCoordinator } = await import('./ctfRangeOrderCoordinator.ts')
@@ -539,36 +540,21 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         outgoingRecovery.hasMore ||
         invoiceRecovery.hasMore ||
         paymentRecoveryPage.hasMore
-      const blockingPending =
-        accountRecoveryPending ||
-        walletRecovery.pending.length > 0 ||
-        receiveRecovery.pending.length > 0 ||
-        receiveRecovery.pendingCount > 0 ||
-        receiveRecovery.hasMore ||
-        importRecovery.pendingCount > 0 ||
-        importRecovery.hasMore ||
-        positionClaimRecovery.pending.length > 0 ||
-        outgoingStatus.blockingPending ||
-        invoiceRecovery.blockingPending ||
-        paymentRecoveryPage.blockingPending
+      const status = nonRetirementRecoveryStatus({
+        wallet: walletRecovery,
+        receives: receiveRecovery,
+        imports: importRecovery,
+        positionClaims: positionClaimRecovery,
+        others: [outgoingStatus, invoiceRecovery, paymentRecoveryPage],
+      })
       return {
         recovery,
         hasMore,
         importHasMore: importRecovery.hasMore,
         invoiceHasMore: invoiceRecovery.hasMore,
         paymentHasMore: paymentRecoveryPage.hasMore,
-        pending:
-          walletRecovery.pending.length > 0 ||
-          receiveRecovery.pending.length > 0 ||
-          receiveRecovery.pendingCount > 0 ||
-          receiveRecovery.hasMore ||
-          importRecovery.pendingCount > 0 ||
-          importRecovery.hasMore ||
-          positionClaimRecovery.pending.length > 0 ||
-          outgoingStatus.retryPending ||
-          invoiceRecovery.retryPending ||
-          paymentRecoveryPage.retryPending,
-        blockingPending,
+        pending: status.retryPending,
+        blockingPending: accountRecoveryPending || status.blockingPending,
       }
     }
     const initialNonRetirementRecovery = await recoverNonRetirementCustody()

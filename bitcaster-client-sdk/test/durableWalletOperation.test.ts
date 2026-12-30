@@ -1798,7 +1798,9 @@ function runReceive(
 for (const operation of [conditionalReceiveOperation('rotate'), receiveOperation('rotate', 2, 2)]) {
   for (const mode of ['execute', 'recover'] as const)
     test('keyset refusal matrix ' + operation.asset + ' ' + mode, async () => {
-      for (const code of [12001, 12002, 11001, 11003, 11005, 12003, 20008, 50000, 0])
+      for (const code of [
+        0, 10001, 11001, 11003, 11005, 11014, 11015, 12001, 12002, 12003, 20008, 50000,
+      ])
         for (const answer of [
           'empty',
           'signed',
@@ -1853,7 +1855,7 @@ for (const operation of [conditionalReceiveOperation('rotate'), receiveOperation
               return { receive: answer === 'signed' ? receiveResult(operation).slice(0, 1) : [] }
             },
           }
-          const final = [11005, 12002, 12003, 20008].includes(code)
+          const final = [10001, 11005, 11014, 11015, 12002, 12003, 20008].includes(code)
           if (final && answer === 'empty')
             assert.equal((await runDurableWalletReceiveOperation(input)).state, 'keyset-changed')
           else await assert.rejects(runDurableWalletReceiveOperation(input))

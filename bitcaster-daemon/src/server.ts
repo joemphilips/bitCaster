@@ -174,7 +174,11 @@ import {
 } from '@bitcaster-market/client-sdk/marketUnits'
 import { signNativeTradeComment, signNativeTradeNote } from './nostrAuth.ts'
 import { CompleteSetSplitRefusedError, splitWalletCompleteSet } from './completeSetConversion.ts'
-import { composeStartupCustodyRecovery, outgoingCashuRecoveryStatus } from './startupRecovery.ts'
+import {
+  composeStartupCustodyRecovery,
+  nonRetirementRecoveryStatus,
+  outgoingCashuRecoveryStatus,
+} from './startupRecovery.ts'
 import type { ManualCustodyRecoveryStatus } from './startupRecovery.ts'
 import { OnchainDepositError, type NativeLightningOps } from './nativeLightningOps.ts'
 import type { DaemonRecoveryIndexStatus } from './daemonRecoveryIndex.ts'
@@ -1499,31 +1503,16 @@ async function dispatchCommand(
             ]
           : []),
       ])
+      const status = nonRetirementRecoveryStatus({
+        wallet,
+        receives,
+        imports,
+        positionClaims,
+        others: [outgoingStatus, invoiceRecovery, paymentRecovery],
+      })
       deps.onManualCustodyRecoveryStatus?.({
-        nonRetirementPending:
-          accountRecoveryPending ||
-          wallet.pending.length > 0 ||
-          receives.pending.length > 0 ||
-          receives.pendingCount > 0 ||
-          receives.hasMore ||
-          imports.pendingCount > 0 ||
-          imports.hasMore ||
-          outgoingStatus.blockingPending ||
-          positionClaims.pending.length > 0 ||
-          (invoiceRecovery?.blockingPending ?? false) ||
-          (paymentRecovery?.blockingPending ?? false),
-        retryPending:
-          accountRecoveryPending ||
-          wallet.pending.length > 0 ||
-          receives.pending.length > 0 ||
-          receives.pendingCount > 0 ||
-          receives.hasMore ||
-          imports.pendingCount > 0 ||
-          imports.hasMore ||
-          outgoingStatus.retryPending ||
-          positionClaims.pending.length > 0 ||
-          (invoiceRecovery?.retryPending ?? false) ||
-          (paymentRecovery?.retryPending ?? false),
+        nonRetirementPending: accountRecoveryPending || status.blockingPending,
+        retryPending: accountRecoveryPending || status.retryPending,
         retirementPending: retirements.some((entry) => entry.error !== null),
       })
       if (imports.hasMore || invoiceRecovery?.hasMore || paymentRecovery?.hasMore) {
