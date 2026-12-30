@@ -1,6 +1,6 @@
 ---
 title: 'Futures'
-description: 'Trade the price of a dollar or of ether in sats, without margin calls.'
+description: 'Trade the price of a US dollar in sats, without margin calls.'
 sidebar:
   order: 7
 ---

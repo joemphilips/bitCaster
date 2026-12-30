@@ -1,6 +1,6 @@
 ---
 title: '先物'
-description: 'ドルやイーサの sats 建て価格を、追証なしで取引できます。'
+description: '米ドルの sats 建て価格を、追証なしで取引できます。'
 sidebar:
   order: 7
 ---
