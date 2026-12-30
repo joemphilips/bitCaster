@@ -223,9 +223,9 @@ async function scoreToBuy(a: RollAdapter) {
 function progress({ row, totals, released, ended }: Snapshot, running = false, purchaseScore = 0) {
   const { recovering, ...amounts } = totals
   const saved = row.stopReason
+  const spent = !amounts.cash && row.orders.at(-1)?.kind === 'purchase'
   const done =
-    saved === 'done' ||
-    (amounts.sold === row.shares && (amounts.bought === amounts.goal || !amounts.cash))
+    saved === 'done' || (amounts.sold === row.shares && (amounts.bought === amounts.goal || spent))
   const active = running && !ended
   const status = recovering ? 'recovering' : done ? 'done' : active ? 'running' : 'stopped'
   const reason = ended ? 'market' : (saved ?? (released ? 'failed' : 'interrupted'))
@@ -345,6 +345,7 @@ async function choose(
   const buy = rollSize(t.goal - t.bought, t.cash)
   const purchase = await quote(a, row, next, false, buy, t.cash, flow, signal)
   if (purchase) return purchase
+  if (!s.released && row.orders.at(-1)?.kind === 'sale') throw new RollError('too-small')
   if (t.sold === row.shares) return null
   const sale = rollSize(row.shares - t.sold, await a.held(row.sourceConditionId, row.side))
   const order = await quote(a, row, old, true, sale, 0, flow, signal)

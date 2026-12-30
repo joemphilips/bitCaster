@@ -1262,7 +1262,7 @@ test(
   },
 )
 
-test('daemon keeps order-requested when the accepted response holds another artifact', async () => {
+test('daemon keeps order-requested on foreign or impossible FOK answers', async () => {
   const sourceProof = signedProof(OutputData.createRandomData(Amount.from(8_192), mintKeys())[0]!)
   await withDaemonProfile(
     {
@@ -1289,6 +1289,24 @@ test('daemon keeps order-requested when the accepted response holds another arti
         await assert.rejects(
           prepared.recordAccepted({ ...submittedOrder(), settlementCapability }),
           /foreign order admission response/,
+        )
+        assert.equal(await journalLifecycle(directory), 'order-requested')
+      }
+      for (const invalid of [
+        { status: 'partially_filled' },
+        { status: 'resting' },
+        { status: 'matched', remainingAmountSubunits: 1 },
+        { status: 'cancelled', remainingAmountSubunits: 0 },
+        { divisibility: 1_000_000 },
+        { baseAsset: 'usd' as never },
+      ] as const) {
+        await assert.rejects(
+          prepared.recordAccepted({
+            ...submittedOrder(),
+            ...invalid,
+            settlementCapability: accepted,
+          }),
+          /invalid immediate order response/,
         )
         assert.equal(await journalLifecycle(directory), 'order-requested')
       }
@@ -1906,11 +1924,8 @@ test('daemon consolidation replay does not restore successors consumed after com
       )
       await writeState(state)
       const result = await coordinator.recover(WALLET_SEED_HEX, client)
-      assert.equal(result.pending.length, 1)
-      assert.match(
-        result.pending[0]!.error,
-        /fresh range source preparation requires explicit fee consent/,
-      )
+      assert.deepEqual(result.pending, [])
+      assert.equal(await journalLifecycle(directory), 'terminal')
       assert.equal(preparations, 2)
       const replayed = await readState()
       assert.equal(
@@ -2006,27 +2021,20 @@ test('daemon resumes exact bounded consolidation without recreating its range ca
         now: () => 10_000,
       })
       const recoveredPass = await recoveredCoordinator.recover(WALLET_SEED_HEX, client)
-      assert.deepEqual(recoveredPass.recovered, [])
-      assert.equal(recoveredPass.pending.length, 1)
-      assert.match(
-        recoveredPass.pending[0]!.error,
-        /unsubmitted range authorization remains unspent/,
-      )
-      assert.equal(wallet.completeCalls, 2)
+      assert.deepEqual(recoveredPass.pending, [])
+      assert.equal(await journalLifecycle(directory), 'terminal')
+      assert.equal(wallet.completeCalls, 1)
       const recovered = await readState()
       assert.equal(recovered?.proofOperations[consolidationId]?.state, 'completed')
       assert.equal(recovered?.proofOperations[consolidationId]?.metadata.fees, 1)
-      assert.equal(
-        recovered?.proofOperations[(await counterRangeId(directory, 'client-order-1')) + ':source']
-          ?.state,
-        'completed',
-      )
+      assert.deepEqual(Object.keys(recovered!.proofOperations), [consolidationId])
+      assert.ok(recovered!.wallet.proofs.every((p) => p.state !== 'reserved'))
       assert.deepEqual(recovered?.orders, {})
     },
   )
 })
 
-test('daemon refuses a higher cumulative fee after a committed consolidation before further spend', async () => {
+test('daemon ends a completed consolidation without spending fresh proofs on restart', async () => {
   const sourceProofs = [2, 2, 2, 2].map((amount) => cashProof(amount))
   await withDaemonProfile(
     {
@@ -2111,8 +2119,9 @@ test('daemon refuses a higher cumulative fee after a committed consolidation bef
         now: () => 10_000,
       })
       const result = await restarted.recover(WALLET_SEED_HEX, client)
-      assert.equal(result.pending.length, 1)
-      assert.match(result.pending[0]!.error, /fee consent does not match/)
+      assert.deepEqual(result.pending, [])
+      assert.equal(await journalLifecycle(directory), 'terminal')
+      assert.equal(preparations, 2)
       assert.equal(wallet.completeCalls, 1)
       assert.equal(
         (await readState())?.proofOperations[
@@ -6256,7 +6265,44 @@ test('daemon reports a fixed message for a refund swap that fails without a mint
   )
 })
 
-test('daemon reports a fixed message and the bounded mint detail when a recovery source is refused', async () => {
+test('daemon recovery leaves a live preparation alone before it reserves funds', async () => {
+  const proof = cashProof(8192)
+  await withDaemonProfile(
+    {
+      prefix: 'bitcaster-live-prepare-',
+      incarnationId: 'range-live-prepare',
+      proofs: [proof],
+      asset: regularAsset(),
+    },
+    async ({ directory, fence }) => {
+      const wallet = new FakeWallet([proof])
+      const client = fakeEngineClient()
+      const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
+        createMint: () => fakeMint(),
+        createWallet: () => wallet,
+        now: () => 10000,
+        randomId: randomIds('live-preparation'),
+      })
+      const prepareSwap = wallet.prepareSwapToSend.bind(wallet)
+      wallet.prepareSwapToSend = async (...args) => {
+        // A conflicting call with this ID must not clear the first caller's guard.
+        await assert.rejects(
+          coordinator.prepare({ ...orderRequest(), consolidateProofs: true }, client),
+        )
+        const page = await coordinator.recover(WALLET_SEED_HEX, client)
+        assert.equal(page.pending.length, 1)
+        assert.equal(await journalLifecycle(directory), 'prepared')
+        assert.deepEqual((await readState())?.proofOperations, {})
+        return prepareSwap(...args)
+      }
+      await coordinator.prepare(orderRequest(), client)
+      assert.equal(wallet.completeCalls, 1)
+      assert.equal(await journalLifecycle(directory), 'order-requested')
+    },
+  )
+})
+
+test('daemon ends an abandoned preparation before a source commit', async () => {
   await withDaemonProfile(
     {
       prefix: 'bitcaster-range-refused-detail-',
@@ -6286,30 +6332,17 @@ test('daemon reports a fixed message and the bounded mint detail when a recovery
       )
       assert.equal((await mixedSourceCustody(directory)).lifecycle, 'prepared')
 
-      // Recovery prepares a fresh source. The mint refuses it with a code
-      // while every input is unspent, so the funds stay reserved.
-      const mint = mixedSourceMint({
-        convert: async () => {
-          throw new MintOperationError(11001, `Token already spent: ${'ab'.repeat(300)}`)
-        },
-      })
+      const mint = mixedSourceMint()
       const restarted = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
         createMint: () => mint,
         now: () => 10_000,
       })
       const result = await restarted.recover(WALLET_SEED_HEX, client)
 
-      assert.equal(mint.convertRequests.length, 1)
-      const source = await rangeSourceOperation()
-      assert.deepEqual(result.pending, [
-        {
-          operationId: source.operationId,
-          error: `range source rejection remains pending (${source.operationId})`,
-          mintError: { code: 11001, detail: 'Token already spent: …' },
-        },
-      ])
-      assert.deepEqual(restarted.recoveryStatus().pending, result.pending)
-      assert.equal((await mixedSourceCustody(directory)).sourceOperation, 'dispatch-intent')
+      assert.equal(mint.convertRequests.length, 0)
+      assert.deepEqual(result.pending, [])
+      assert.equal(await journalLifecycle(directory), 'terminal')
+      assert.deepEqual((await readState())?.proofOperations, {})
     },
   )
 })
@@ -6816,29 +6849,8 @@ for (const scenario of EXPIRY_BOUNDARY_CASES) {
   })
 }
 
-const FRESH_SELECTION_RESTART_CASES = [
-  {
-    name: 'current mint metadata permits fresh mixed selection',
-    metadataAvailable: true,
-    expected: {
-      conversions: 1,
-      pending: /unsubmitted range authorization remains unspent before expiry/,
-      wallet: { availableShares: 0, availableCash: 63, reservedShares: 0, reservedCash: 0 },
-    },
-  },
-  {
-    name: 'unavailable current mint metadata refuses fresh selection',
-    metadataAvailable: false,
-    expected: {
-      conversions: 0,
-      pending: /current mint metadata is unavailable/,
-      wallet: { availableShares: 1_000, availableCash: 64, reservedShares: 0, reservedCash: 0 },
-    },
-  },
-]
-
-for (const scenario of FRESH_SELECTION_RESTART_CASES) {
-  test(`daemon selects a new source after restart only with current metadata: ${scenario.name}`, async () => {
+for (const metadataAvailable of [true, false]) {
+  test(`daemon leaves new funds untouched on restart with metadata available: ${metadataAvailable}`, async () => {
     await withDaemonProfile(
       {
         prefix: 'bitcaster-range-mixed-fresh-',
@@ -6894,7 +6906,7 @@ for (const scenario of FRESH_SELECTION_RESTART_CASES) {
         await addAvailableProofs([cashProof(64)], regularAsset())
 
         const restartedMint = mixedSourceMint({
-          metadataAvailable: scenario.metadataAvailable,
+          metadataAvailable,
         })
         const restarted = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
           createMint: () => restartedMint,
@@ -6902,13 +6914,15 @@ for (const scenario of FRESH_SELECTION_RESTART_CASES) {
         })
         const result = await restarted.recover(WALLET_SEED_HEX, client)
 
-        assert.equal(result.pending.length, 1)
-        assert.match(result.pending[0]!.error, scenario.expected.pending)
-        assert.equal(restartedMint.convertRequests.length, scenario.expected.conversions)
-        if (scenario.metadataAvailable) {
-          assert.ok(restartedMint.metadataCallsAtConvert[0]! > 0)
-        }
-        assert.deepEqual(await walletSummary(), scenario.expected.wallet)
+        assert.deepEqual(result.pending, [])
+        assert.equal(await journalLifecycle(directory), 'terminal')
+        assert.equal(restartedMint.convertRequests.length, 0)
+        assert.deepEqual(await walletSummary(), {
+          availableShares: 1_000,
+          availableCash: 64,
+          reservedShares: 0,
+          reservedCash: 0,
+        })
       },
     )
   })
@@ -7983,11 +7997,11 @@ function boundCapability(
 }
 
 function submittedOrder(
-  remainingAmountSubunits = 1_000,
+  remainingAmountSubunits = 0,
 ): Awaited<ReturnType<EngineClientLike['submitOrder']>> {
   return {
     orderId: ORDER_ID,
-    status: 'resting',
+    status: 'matched',
     remainingAmountSubunits,
     fills: [],
     baseAsset: 'sat',

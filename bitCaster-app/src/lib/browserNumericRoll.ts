@@ -147,9 +147,8 @@ function adapter(
     async place(row, { ticket, fees, retryReady }, rollDeadline) {
       try {
         const clientOrderId = crypto.randomUUID();
-        const submit = () => {
-          if (signal.aborted || !current()) throw new sdk.RollError("interrupted");
-          return orders.submitBrowserCtfRangeOrder({
+        if (!signal.aborted && current()) {
+          await orders.submitBrowserCtfRangeOrder({
             market: marketFor(ticket.marketId),
             ticket,
             clientOrderId,
@@ -159,8 +158,7 @@ function adapter(
             signal,
             roll: { row, rollDeadline, retryReady },
           });
-        };
-        await navigator.locks.request(range.rollPreparationLock(clientOrderId), submit);
+        } else return "interrupted";
       } catch (e) {
         if (e instanceof ParticipationScoreConsentChangedError) return "score";
         if (e instanceof range.BrowserCtfRangeOrderError) {

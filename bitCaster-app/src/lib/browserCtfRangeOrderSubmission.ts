@@ -62,6 +62,7 @@ import {
   BrowserCtfRangeOrderCoordinator,
   BrowserCtfRangeOrderError,
   buildBrowserCtfRangeOrderPreparation,
+  orderPreparationLock,
   browserCtfRangeOrderErrorMessage,
   type BrowserCtfRangeMintError,
   type BrowserCtfRangeOrderErrorCode,
@@ -311,6 +312,11 @@ export async function previewBrowserCtfRangeOrderScore(input: {
 export async function submitBrowserCtfRangeOrder(
   input: BrowserCtfRangeOrderSubmission,
 ): Promise<SubmitOrderResponse> {
+  const lock = orderPreparationLock(input.clientOrderId);
+  return navigator.locks.request(lock, () => submitLocked(input));
+}
+
+async function submitLocked(input: BrowserCtfRangeOrderSubmission): Promise<SubmitOrderResponse> {
   if (
     input.market.type === "numeric" &&
     (input.orderComment?.comment != null ||

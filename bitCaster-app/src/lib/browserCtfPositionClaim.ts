@@ -9,6 +9,7 @@ import {
 } from "@bitcaster/client-sdk/durableCustody";
 import {
   buildKeysetRedeemOperationId,
+  UneconomicCtfRedeemError,
   type AuthenticatedCtfRedeemTerminalEvidence,
   type RedeemWallet,
   type RestoreOutputGroups,
@@ -359,6 +360,14 @@ async function claimWhileLocked(
             });
             operationRef = bound.operation.operationId;
           } catch (error) {
+            if (error instanceof UneconomicCtfRedeemError) {
+              // The payout is not more than the mint fee. The page stays in the wallet.
+              markTargetCovered(
+                exact,
+                leg.rows.map((row) => row.proofId),
+              );
+              continue;
+            }
             if (
               !(error instanceof BrowserCtfClaimBoundaryError) ||
               error.category !== "persisted-recovery"

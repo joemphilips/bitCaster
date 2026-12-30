@@ -94,6 +94,7 @@ import {
 import {
   CtfRangeOrderLookupSchedule,
   projectCtfRangeOrderAdmissionResponse,
+  requireImmediateFokResponse,
   recoverCtfRangeOrderRequest,
 } from '@bitcaster-market/client-sdk/ctfRangeOrderAdmission'
 import {
@@ -469,7 +470,8 @@ export class DaemonCtfRangeOrderCoordinator {
         clientOrderId: request.clientOrderId,
       },
     )
-    this.#preparing.add(request.clientOrderId)
+    const id = request.clientOrderId
+    this.#preparing.set(id, (this.#preparing.get(id) ?? 0) + 1)
     try {
       const observer = this.#dependencies.observeOrderTimeline
       const preparationIdentity = { clientOrderId: request.clientOrderId }
@@ -588,6 +590,7 @@ export class DaemonCtfRangeOrderCoordinator {
         admission: exactCapabilityRequest,
         recordAccepted: async (response) => {
           const capability = projectCtfRangeOrderAdmissionResponse(response, admissionIdentity)
+          requireImmediateFokResponse(response, authority.preparationInput)
           await this.#bindOrderAdmission(operation.operationId, capability)
           return response.settlementCapability!
         },
@@ -598,7 +601,9 @@ export class DaemonCtfRangeOrderCoordinator {
       finishPreparation('failed')
       throw error
     } finally {
-      this.#preparing.delete(request.clientOrderId)
+      const remaining = this.#preparing.get(id)! - 1
+      if (remaining) this.#preparing.set(id, remaining)
+      else this.#preparing.delete(id)
     }
   }
 
@@ -652,7 +657,7 @@ export class DaemonCtfRangeOrderCoordinator {
 
   readonly #terminal = new EventEmitter()
   /** Client order IDs that this process prepares now. */
-  readonly #preparing = new Set<string>()
+  readonly #preparing = new Map<string, number>()
 
   async waitForRollOrder(id: string, caller?: AbortSignal) {
     const controller = new AbortController()
@@ -1095,12 +1100,7 @@ export class DaemonCtfRangeOrderCoordinator {
         )
         return
       case 'prepared':
-        // An order that this process prepares now can still reserve its funds.
-        if (
-          !this.#preparing.has(preparationInput.request.clientOrderId) &&
-          (await this.#endUnfundedPreparation(preparationInput.operationId, true))
-        )
-          return
+        if (await this.#endUnfundedPreparation(preparationInput.operationId, true)) return
         break
       // A release 4 request with a lost stage reply waits for expiry and refund.
       case 'capability-requested':
@@ -1118,15 +1118,20 @@ export class DaemonCtfRangeOrderCoordinator {
       this.#storage,
       this.#mutation.bind(this),
     )
-    const consentedFeeFacts =
-      preparationRecord.feeConsentBytes === null
-        ? undefined
-        : decodeCtfRangeOrderFeeConsentArtifact(preparationRecord.feeConsentBytes)
-    const sourceResult = await this.#prepareWalletSource(
+    const existing = await getProofOperation(preparationInput.sourceOperationId)
+    const wallet = lazySourceWallet(authority, walletSeedHex, this.#dependencies)
+    if (existing === null) {
+      await resumeExistingConsolidations(authority, walletSeedHex, wallet, this.#dependencies)
+      if (!(await this.#endUnfundedPreparation(preparationInput.operationId, true)))
+        throw new Error('Range preparation is still pending')
+      return
+    }
+    const sourceResult = await resumeExistingSource(
+      existing,
       authority,
       walletSeedHex,
-      consentedFeeFacts,
-      consentedFeeFacts !== undefined,
+      wallet,
+      this.#dependencies,
     )
     const operation = completeCtfRangeOrderAuthorization({
       preparation: authority.preparation,
@@ -2687,8 +2692,6 @@ export class DaemonCtfRangeOrderCoordinator {
     authority: PreparedMintAuthority,
     walletSeedHex: string,
     consentedFeeFacts?: CtfRangeOrderFeeFacts,
-    allowFreshSource = true,
-    wallet?: CtfRangeWalletLike,
   ): Promise<SourceResult> {
     try {
       return await prepareOrResumeSource(
@@ -2696,8 +2699,6 @@ export class DaemonCtfRangeOrderCoordinator {
         walletSeedHex,
         this.#dependencies,
         consentedFeeFacts,
-        allowFreshSource,
-        wallet,
       )
     } catch (error) {
       if (error instanceof ProofConsolidationRequiredError) {
@@ -2725,7 +2726,7 @@ export class DaemonCtfRangeOrderCoordinator {
   }
 
   /** End a refused attempt's journal when it holds no funds, so it leaves no recovery work. */
-  async #endUnfundedPreparation(rangeOperationId: string, rollOnly = false) {
+  async #endUnfundedPreparation(rangeOperationId: string, recovering = false) {
     const mutation = this.#mutation()
     return withDurableCustodyUnitOfWork(
       this.#storage,
@@ -2733,18 +2734,13 @@ export class DaemonCtfRangeOrderCoordinator {
       mutation.observedAtMs,
       (database) => {
         const scopeId = mutation.fence.scopeId
-        if (rollOnly) {
-          const linked = database
-            .prepare(
-              "SELECT 1 FROM daemon_numeric_rolls, json_each(orders) WHERE value ->> 'operationId' = ?",
-            )
-            .get(rangeOperationId)
-          if (!linked) return
-          const links = readRangePreparationOperationLinks(database, scopeId, rangeOperationId)
-          if (links.source || links.consolidations.length) return
-        }
         const journal = readRangePreparation(database, scopeId, rangeOperationId)
         if (journal?.lifecycleState !== 'prepared') return
+        if (recovering) {
+          if (readRangePreparationOperationLinks(database, scopeId, rangeOperationId).source) return
+          if (this.#preparing.has(journal.clientOrderId))
+            throw new Error('Range preparation is active')
+        }
         if (rangePreparationHoldsReservedFunds(database, scopeId, rangeOperationId)) return
         transitionRangePreparation(database, {
           scopeId,
@@ -2913,10 +2909,8 @@ async function prepareOrResumeSource(
   walletSeedHex: string,
   dependencies: DaemonCtfRangeOrderCoordinatorDependencies,
   consentedFeeFacts?: CtfRangeOrderFeeFacts,
-  allowFreshSource = true,
-  providedWallet?: CtfRangeWalletLike,
 ): Promise<SourceResult> {
-  const wallet = lazySourceWallet(authority, walletSeedHex, dependencies, providedWallet)
+  const wallet = lazySourceWallet(authority, walletSeedHex, dependencies)
   const existing = await getProofOperation(authority.preparation.sourceOperationId)
   if (existing !== null) {
     return resumeExistingSource(existing, authority, walletSeedHex, wallet, dependencies)
@@ -2924,9 +2918,6 @@ async function prepareOrResumeSource(
   // Exact persisted work finishes before fresh selection. Fresh selection then
   // needs current mint limits and fee facts, never a bound from an old process.
   let round = await resumeExistingConsolidations(authority, walletSeedHex, wallet, dependencies)
-  if (!allowFreshSource) {
-    throw new Error('fresh range source preparation requires explicit fee consent')
-  }
   // Refuse before selection, so a sell that the earlier sell left short of
   // funds gets this refusal. Each reservation checks again in its transaction.
   const mutation = authority.mutation()
@@ -3004,12 +2995,10 @@ function lazySourceWallet(
   authority: PreparedMintAuthority,
   walletSeedHex: string,
   dependencies: DaemonCtfRangeOrderCoordinatorDependencies,
-  providedWallet: CtfRangeWalletLike | undefined,
 ): SourceWallet {
   // Loading a swap wallet is mint I/O. The mixed source and exact staged
   // recovery do not need it, so load it only for same-keyset work.
-  let loaded: Promise<CtfRangeWalletLike> | undefined =
-    providedWallet === undefined ? undefined : Promise.resolve(providedWallet)
+  let loaded: Promise<CtfRangeWalletLike> | undefined
   return () => {
     loaded ??= loadSourceWallet(authority, walletSeedHex, dependencies)
     return loaded

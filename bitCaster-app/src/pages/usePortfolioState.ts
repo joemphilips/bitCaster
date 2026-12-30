@@ -56,6 +56,7 @@ import { assertNever } from "@/lib/enumDiscipline";
 import { deriveDurableCustodyScopeId } from "@bitcaster/client-sdk/durableCustody";
 import {
   classifyHeldPosition,
+  numericResultAt as resultAt,
   summarizeHeldPositions,
 } from "@bitcaster/client-sdk/heldPositionStatus";
 import type {
@@ -1219,16 +1220,7 @@ export function usePortfolioState(): PortfolioState & {
           // attested outcome can classify this display row.
           const numeric = market?.numeric;
           const numericStatus = market?.numericStatus;
-          const resultAt = (attestedValue: number | null | undefined) =>
-            numeric && attestedValue != null
-              ? { attestedValue, loBound: numeric.lower, hiBound: numeric.upper }
-              : null;
-          const classification = classifyHeldPosition(
-            entry,
-            numeric
-              ? { state: market.state, finalOutcome: resultAt(numericStatus?.resultValue) }
-              : market,
-          );
+          const classification = classifyHeldPosition(entry, market);
           const historyOnly = classification.result === "history";
           const isClosed = classification.closed;
           const isWinner = classification.result === "winner";
@@ -1239,7 +1231,7 @@ export function usePortfolioState(): PortfolioState & {
           const index =
             isWinner || isLoser
               ? null
-              : resultAt(numericStatus?.end?.print?.index ?? numericStatus?.index?.value);
+              : resultAt(numeric, numericStatus?.end?.print?.index ?? numericStatus?.index?.value);
           const currentValueMsat = index
             ? Number(ctfNumericPayout(entry.outcomeCollection, BigInt(entry.amount), index))
             : isClosed && isWinner

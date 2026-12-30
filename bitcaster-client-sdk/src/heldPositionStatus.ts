@@ -135,6 +135,8 @@ export interface HeldPositionCustodyFacts {
 
 /** Catalogue facts for the position's market. */
 export interface HeldPositionMarketFacts {
+  numeric?: { lower: number; upper: number } | null
+  numericStatus?: { resultValue: number | null } | null
   state?: string | null
   /** The engine-verified result. Null until the result is verified. */
   finalOutcome?: CtfConditionResult | null
@@ -156,6 +158,15 @@ export interface HeldPositionStatus {
   claimableAmount: number
 }
 
+export function numericResultAt(
+  numeric: HeldPositionMarketFacts['numeric'],
+  attestedValue: number | null | undefined,
+): CtfNumericResult | null {
+  return numeric && attestedValue != null
+    ? { attestedValue, loBound: numeric.lower, hiBound: numeric.upper }
+    : null
+}
+
 export function classifyHeldPosition(
   custody: HeldPositionCustodyFacts,
   market: HeldPositionMarketFacts | undefined,
@@ -169,7 +180,9 @@ export function classifyHeldPosition(
   if (historyOnly) return { closed, result: 'history', claimableAmount: 0 }
   // A mint-verified loss is decided before the catalogue reports the outcome.
   if (custody.allVerifiedLosing) return { closed, result: 'loser', claimableAmount: 0 }
-  const result = market?.finalOutcome
+  const result = market?.numeric
+    ? numericResultAt(market.numeric, market.numericStatus?.resultValue)
+    : market?.finalOutcome
   const { status, claimableValue } = deriveWinner({
     isClosed: closed,
     finalOutcome: typeof result === 'string' ? result.trim() : result,

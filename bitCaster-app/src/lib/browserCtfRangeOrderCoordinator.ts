@@ -174,6 +174,7 @@ import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
 import {
   CtfRangeOrderLookupSchedule,
   projectCtfRangeOrderAdmissionResponse,
+  requireImmediateFokResponse,
   recoverCtfRangeOrderRequest,
 } from "@bitcaster/client-sdk/ctfRangeOrderAdmission";
 import {
@@ -646,7 +647,7 @@ export function buildBrowserCtfRangeOrderPreparation(input: {
 }
 
 // Source planning drops the profile lock. Hold this order's lock from before journal insertion.
-export const rollPreparationLock = (clientOrderId: string) =>
+export const orderPreparationLock = (clientOrderId: string) =>
   `bitcaster:roll-preparation:${clientOrderId}`;
 
 export class BrowserCtfRangeOrderCoordinator {
@@ -2362,41 +2363,20 @@ export class BrowserCtfRangeOrderCoordinator {
       journalRecord.rangeOperationId,
       this.#database,
     );
-    if (links.length === 0) {
-      const linked = await this.#database.numericRolls
-        .where("mint")
-        .equals(journalRecord.normalizedMint)
-        .filter((row) => row.orders.some((link) => link.operationId === preparation.operationId))
-        .first();
-      if (!linked) throw rangeError("recovery-pending");
-      // Never queue behind a preparer that may be waiting for our profile lock.
-      return (this.#lockManager ?? navigator.locks).request(
-        rollPreparationLock(journalRecord.clientOrderId),
-        { ifAvailable: true },
-        async (lock) => {
-          if (!lock || !(await this.#endUnfundedPreparation(scope, preparation)))
-            throw rangeError("recovery-pending");
-          return true;
-        },
-      );
-    }
-    for (const link of links) {
-      await this.#resumeConsolidation(preparation, seed, scope, owner, link.operationId);
-    }
-    const current = await this.#currentPreparation(journalRecord);
-    if (current.lifecycleState !== "prepared") throw rangeError("recovery-pending");
-    await transitionCtfRangePreparation(
-      {
-        scopeId: current.scopeId,
-        rangeOperationId: current.rangeOperationId,
-        expectedRevision: current.revision,
-        from: "prepared",
-        to: "terminal",
-        updatedAtMs: Math.max(this.#now(), current.updatedAtMs),
+    // Never queue behind a preparer that may be waiting for our profile lock.
+    return (this.#lockManager ?? navigator.locks).request(
+      orderPreparationLock(journalRecord.clientOrderId),
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) throw rangeError("recovery-pending");
+        for (const link of links) {
+          await this.#resumeConsolidation(preparation, seed, scope, owner, link.operationId);
+        }
+        if (!(await this.#endUnfundedPreparation(scope, preparation)))
+          throw rangeError("recovery-pending");
+        return true;
       },
-      this.#database,
     );
-    return true;
   }
 
   async #resumeConsolidation(
@@ -3173,7 +3153,7 @@ export class BrowserCtfRangeOrderCoordinator {
         submitted,
         ctfRangeOrderAdmissionIdentity(preparation, operation),
       );
-      submitted = requireImmediateSubmitResponse(submitted, preparation, capability.orderId);
+      requireImmediateFokResponse(submitted, preparation);
     } catch {
       throw rangeError("order-submission-uncertain");
     }
@@ -4391,48 +4371,6 @@ function preparationAsset(preparation: PersistedCtfRangeOrderPreparation): Durab
         conditionId: asset.conditionId,
         outcomeCollection: asset.outcomeCollection,
       };
-}
-
-function requireImmediateSubmitResponse(
-  response: SubmitOrderResponse,
-  preparation: PersistedCtfRangeOrderPreparation,
-  expectedOrderId: string,
-): SubmitOrderResponse {
-  if (
-    response.orderId !== expectedOrderId ||
-    response.baseAsset !== preparation.request.baseAsset ||
-    response.divisibility !== preparation.divisibility ||
-    response.remainingAmountSubunits !==
-      immediateFokRemainingAmount(response.status, preparation.request.amountSubunits)
-  ) {
-    throw new Error("engine returned an invalid immediate order response");
-  }
-  return response;
-}
-
-function immediateFokRemainingAmount(
-  status: SubmitOrderResponse["status"],
-  requestedAmountSubunits: number,
-): number | null {
-  switch (status) {
-    // FOK is all-or-nothing, so a refused FOK retains its complete request.
-    // The engine reports failed when it cannot process the order.
-    case "cancelled":
-    case "failed":
-      return requestedAmountSubunits;
-    case "matched":
-    case "filled":
-    case "expired":
-    case "evicted_capacity":
-    case "rejected_capacity":
-      return 0;
-    // A FOK never rests or partially fills.
-    case "resting":
-    case "partially_filled":
-      return null;
-    default:
-      return assertNever(status);
-  }
 }
 
 /** The user-visible code of a definitive refusal of the one-step order request. */

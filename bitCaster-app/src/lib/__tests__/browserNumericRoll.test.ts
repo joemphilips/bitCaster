@@ -670,7 +670,13 @@ it.each(["restart", "live tab"])("recovers a linked preparation after %s", async
     const counterStarts = { offer: 0, receive: 0 };
     const save = { context, preparation, intent, seed, createdAtMs: 1, counterStarts };
     await reserveRollOrder(input.roll!.row, () => counter.reserveCtfPreparationInContext(save));
-    if (mode === "live tab") during = await recover();
+    // This mock replaces the submission that holds the preparation lock.
+    if (mode === "live tab") {
+      during = await navigator.locks.request(
+        real.orderPreparationLock(input.clientOrderId),
+        recover,
+      );
+    }
     db.close();
     throw Error("tab closed");
   });

@@ -176,6 +176,37 @@ test('each ticket has its own tolerance, maximum, cash, goal and fees', async ()
   ])
   assert.deepEqual([p.sold, p.bought, p.goal, p.cash, p.status], [5, 4, 5, 499960, 'done'])
 })
+for (const shares of [2, 5]) {
+  test(`a settled sale stops before another sale or completion with ${shares} shares`, async () => {
+    const { a, run, orders, results, preview } = wallet()
+    a.held = async () => shares
+    a.fees = async () => ({ fees, headroom: orders.length ? 1_000_000 : 5 })
+    const p = await run()
+    assert.deepEqual(
+      [p.status, p.stopReason, p.bought, p.canContinue],
+      ['stopped', 'too-small', 0, true],
+    )
+    assert.equal(orders.length, 1)
+    assert.equal(p.cash, results[0].cash)
+    await assert.rejects(preview(), { reason: 'too-small' })
+    a.fees = async () => ({ fees, headroom: 5 })
+    await run()
+    assert.equal(orders[1][0], 'Buy')
+  })
+}
+
+test('a sale with no net proceeds is too small even for the last part', async () => {
+  const { a, run, results } = wallet()
+  a.held = async () => 2
+  const place = a.place
+  a.place = async (r, o) => {
+    await place(r, o)
+    results[0].cash = 0
+    return null
+  }
+  assert.equal((await run()).stopReason, 'too-small')
+})
+
 test('a sale must pay for one share after fees and headroom', async () => {
   for (const extra of [0, 1]) {
     const { a, preview, orders } = wallet()

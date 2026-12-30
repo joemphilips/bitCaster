@@ -1,5 +1,7 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
+import { createTestLockManager } from "@/test/webLocks";
+import { orderPreparationLock } from "../browserCtfRangeOrderCoordinator";
 import { admitBrowserReceivedProofs } from "../browserCustodyProofReceive";
 import {
   createCtfRangePreparationIntent,
@@ -8123,7 +8125,7 @@ async function reserveNumericBuy(
 }
 
 describe("numeric journal", () => {
-  it.each(["ordinary", "funded"])("keeps a prepared %s order pending", async (kind) => {
+  it.each(["ordinary", "funded"])("recovers a prepared %s order", async (kind) => {
     const draft = await numericPreparation("HI");
     const proof = sourceProof(draft.offerKeyset.id, 8);
     const database = createDatabase([storedSourceProof(proof)]);
@@ -8149,8 +8151,16 @@ describe("numeric journal", () => {
       expect(await database.custodyReservations.count()).toBeGreaterThan(0);
     }
     const page = await coordinator.recoverPage({ seed: SEED, limit: 8 });
-    const code = kind === "ordinary" ? "recovery-pending" : "mint-source-uncertain";
-    expect(page.pending).toMatchObject([{ operationId, code }]);
+    if (kind === "ordinary") {
+      expect(page.pending).toEqual([]);
+      expect(page.recoveredOperationIds).toEqual([operationId]);
+      expect(await database.custodyReservations.count()).toBe(0);
+      expect(
+        (await readCtfRangePreparation(walletScopeId(), operationId, database))?.lifecycleState,
+      ).toBe("terminal");
+      return;
+    }
+    expect(page.pending).toMatchObject([{ operationId, code: "mint-source-uncertain" }]);
     const record = await readCtfRangePreparation(walletScopeId(), operationId, database);
     expect(record?.lifecycleState).toBe("prepared");
   });
@@ -8194,7 +8204,8 @@ describe("numeric journal", () => {
           throw new Error("tab closed before mint request");
       },
     });
-    const tabB = createCoordinator(database, sourceWallet(), engineMock());
+    const lockManager = createTestLockManager();
+    const tabB = createCoordinator(database, sourceWallet(), engineMock(), { lockManager });
     await tabA.consolidateRound({
       ...common,
       round: 0,
@@ -8212,6 +8223,16 @@ describe("numeric journal", () => {
         },
         database,
       );
+    await lockManager.request(orderPreparationLock(preparation.request.clientOrderId), async () => {
+      const page = await tabB.recoverPage({ seed: SEED, limit: 8 });
+      expect(page.pending).toMatchObject([
+        { operationId: preparation.operationId, code: "recovery-pending" },
+      ]);
+      expect(
+        (await readCtfRangePreparation(walletScopeId(), preparation.operationId, database))
+          ?.lifecycleState,
+      ).toBe("prepared");
+    });
     const outputs = await available();
     expect(outputs.map((p) => amountToNumber(p.amount)).sort()).toEqual([1, 4]);
     expect((await tabB.recoverPage({ seed: SEED, limit: 8 })).recoveredOperationIds).toEqual([

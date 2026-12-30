@@ -4,6 +4,7 @@ import {
   CtfRangeOrderLookupSchedule,
   ctfRangeOrderLookupDelayMs,
   projectCtfRangeOrderAdmissionResponse,
+  requireImmediateFokResponse,
   projectCtfRangeOrderLookup,
   recoverCtfRangeOrderRequest,
   type CtfRangeOrderAdmissionIdentity,
@@ -81,6 +82,33 @@ function admissionResponse(
         }),
   }
 }
+
+test('immediate FOK answers must match the asset, scale and remaining amount', () => {
+  const preparation = {
+    request: { amountSubunits: 2000, baseAsset: 'sat' },
+    divisibility: 1000,
+  } as Parameters<typeof requireImmediateFokResponse>[1]
+  const check = (fields: Partial<SubmitOrderResponse>) =>
+    requireImmediateFokResponse({ ...admissionResponse({}), ...fields }, preparation)
+  for (const status of ['resting', 'partially_filled'] as const)
+    assert.throws(() => check({ status }))
+  for (const status of ['cancelled', 'failed'] as const) {
+    check({ status, remainingAmountSubunits: 2000 })
+    assert.throws(() => check({ status }))
+  }
+  for (const status of [
+    'matched',
+    'filled',
+    'expired',
+    'evicted_capacity',
+    'rejected_capacity',
+  ] as const) {
+    check({ status })
+    assert.throws(() => check({ status, remainingAmountSubunits: 1 }))
+  }
+  assert.throws(() => check({ baseAsset: 'usd' as never }))
+  assert.throws(() => check({ divisibility: 1000000 }))
+})
 
 test('the lookup backoff starts at 5 seconds, doubles after each read, and stops at 60 seconds', () => {
   assert.deepEqual(

@@ -911,15 +911,20 @@ for (const emptyPage of ['first', 'last'] as const) {
   })
 }
 
-test('a position of a numeric market has no outcome text and waits for its result', async () => {
+test('wallet.positions classifies both numeric sides at the bounds, between them and before a result', async () => {
   const fixture = await createNumericFixture(0, 1)
   const { conditionId } = fixture
   try {
     await fixture.hold('HI', [4])
     await fixture.hold('LO', [4])
-    for (const [state, result] of [
-      ['closed', 'pending'],
-      ['open', 'active'],
+    const { lower, upper, endsAt } = numericRegistration().numeric
+    for (const [state, resultValue, hi, lo] of [
+      ['closed', 0, 0, 4],
+      ['closed', lower, 0, 4],
+      ['closed', lower + 120000, 1, 2],
+      ['closed', upper, 4, 0],
+      ['closed', null, 0, 0],
+      ['open', null, 0, 0],
     ] as const) {
       const answer = await dispatch(
         { method: 'wallet.positions' },
@@ -936,12 +941,19 @@ test('a position of a numeric market has no outcome text and waits for its resul
                   ...numericRegistration(),
                   conditionId,
                   state,
-                  closedAt: null,
+                  closedAt: state === 'closed' ? endsAt : null,
                   finalOutcome: null,
                   latestConfirmedTrades: [],
                   numericStatus: {
-                    end: null,
-                    resultValue: state === 'closed' ? 0 : null,
+                    end:
+                      state === 'closed'
+                        ? {
+                            reason: 'end-date',
+                            endedAt: endsAt,
+                            print: { time: Date.parse(endsAt), number: 1, index: lower },
+                          }
+                        : null,
+                    resultValue,
                     index: null,
                     currentConditionId: null,
                   },
@@ -957,10 +969,18 @@ test('a position of a numeric market has no outcome text and waits for its resul
       }
       assert.deepEqual(
         positions.map(({ outcomeSetId, market }) => [outcomeSetId, market]),
-        ['HI', 'LO'].map((side) => [
-          side,
-          { closed: state === 'closed', result, claimableAmountMsat: 0 },
-        ]),
+        ['HI', 'LO'].map((side) => {
+          const claimableAmountMsat = side === 'HI' ? hi : lo
+          const result =
+            state === 'open'
+              ? 'active'
+              : resultValue === null
+                ? 'pending'
+                : claimableAmountMsat
+                  ? 'winner'
+                  : 'loser'
+          return [side, { closed: state === 'closed', result, claimableAmountMsat }]
+        }),
       )
     }
   } finally {

@@ -1,4 +1,5 @@
 import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
+import { createTestLockManager } from "@/test/webLocks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TradingFeePaymentError } from "../participationScorePayment";
 import { BrowserParticipationScoreConsolidationRequiredError } from "../browserParticipationScoreDelivery";
@@ -166,6 +167,7 @@ vi.mock("../cashu", () => ({
 }));
 
 vi.mock("../browserCtfRangeOrderCoordinator", () => ({
+  orderPreparationLock: (id: string) => "order:" + id,
   BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE:
     "The wallet could not finish preparing this order. No order was submitted. Please try again.",
   buildBrowserCtfRangeOrderPreparation: mocks.buildPreparation,
@@ -204,7 +206,9 @@ vi.mock("../browserFundedPlan", () => ({
 }));
 
 describe("submitBrowserCtfRangeOrder", () => {
+  const locks = createTestLockManager();
   beforeEach(() => {
+    vi.stubGlobal("navigator", { locks });
     vi.clearAllMocks();
     mocks.planConsolidation.mockReset();
     mocks.getBoundedCanonicalRangeProofsForKeyset.mockReset();
@@ -283,6 +287,7 @@ describe("submitBrowserCtfRangeOrder", () => {
 
     const submission = submitRangeOrder("client-retained-recovery");
     await vi.waitFor(() => expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce());
+    expect(locks.held("order:client-retained-recovery")).toBe(true);
     expect(wakes).toHaveLength(0);
     rejectAttempt(new Error("active attempt failed"));
     await expect(submission).rejects.toThrow("active attempt failed");
@@ -999,9 +1004,10 @@ describe("submitBrowserCtfRangeOrder", () => {
     );
     expect(mocks.reserveChecked).not.toHaveBeenCalled();
     mocks.readReconciledParticipationScore.mockResolvedValue({ enabled: true, balance: 20 });
-    mocks.reserveChecked.mockImplementationOnce(({ counterStore, preparation }) =>
-      counterStore.reserveCtfPreparationInContext({ preparation }),
-    );
+    mocks.reserveChecked.mockImplementationOnce(({ counterStore, preparation }) => {
+      expect(locks.held("order:" + input.clientOrderId)).toBe(true);
+      return counterStore.reserveCtfPreparationInContext({ preparation });
+    });
     await submitBrowserCtfRangeOrder(input);
     expect(mocks.reserveRollOrder).toHaveBeenCalledWith(roll.row, expect.any(Function));
     expect(mocks.reserveChecked.mock.calls[0][0].intent.consolidateProofs).toBe(false);

@@ -14,6 +14,7 @@ import {
 } from "@bitcaster/client-sdk/durableCustody";
 import {
   buildKeysetRedeemOperationId,
+  UneconomicCtfRedeemError,
   classifyPreparedDurableCtfRedeemInputs,
   executePreparedDurableCtfRedeem,
   isLosingLegError,
@@ -450,6 +451,7 @@ export async function bindBrowserCanonicalCtfRedeemLeg(
             counterSource: transcript.counterSource,
           });
         } catch (error) {
+          if (error instanceof UneconomicCtfRedeemError) throw error;
           throw browserCtfClaimBoundaryError(error, "keyset-authority");
         }
         let authority: ReturnType<typeof prepareDurableCustodyMintOperationAuthority>;
