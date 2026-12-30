@@ -22,6 +22,7 @@ import {
   type NativeMarketOracleDependencies,
 } from './nativeMarketOracle.ts'
 import {
+  currentNativeRegistrationFee,
   deriveNativeConditionRegistrationFeeTransferId,
   prepareNativeConditionRegistrationFee,
   type NativeConditionRegistrationFeeResult,
@@ -34,6 +35,7 @@ import { deriveNostrPublicKey } from './profileSecretProtection.ts'
 export interface NativeMarketCreationDependencies {
   readonly oracle: NativeMarketOracleDependencies
   readonly coordinator: DaemonDurableOutgoingCashuCoordinator
+  readonly readFee: (outcomes: string[]) => Promise<number>
   readonly wallet?: CashuWalletLike
   readonly createWallet?: (source: CounterSource) => CashuWalletLike
   readonly seed: Uint8Array
@@ -115,13 +117,33 @@ function nativeCreationAdapters(
 ) {
   let fee: NativeConditionRegistrationFeeResult | null = null
   const prepareFee = async (record: MarketCreationRecord) => {
+    if (!record.registration.feeOperationRef) {
+      fee = { kind: 'fee-free', transferId: null, feeProofs: [] }
+      return 'ready' as const
+    }
+    const { attempt, transferId, saved } = await currentNativeRegistrationFee(
+      deps.coordinator,
+      record.creationId,
+      record.mintUrl,
+    )
+    if (saved?.deliveryState === 'reclaim-prepared') {
+      await deps.coordinator.reclaim({ transferId, wallet: deps.wallet! })
+      return 'pending' as const
+    }
+    const requiredFeeMsat =
+      attempt === 0
+        ? record.registration.feeAmount
+        : saved
+          ? Number(saved.requestedAmount)
+          : await deps.readFee(record.metadata.outcomes.map(({ name }) => name))
     fee = await prepareNativeConditionRegistrationFee(deps, {
+      attempt,
       creationId: record.creationId,
       mintUrl: record.mintUrl,
       seed: deps.seed,
       createWallet: deps.createWallet,
-      requiredFeeMsat: record.registration.feeAmount,
-      ...(record.registration.feeAmount === 0 ? {} : { wallet: deps.wallet }),
+      requiredFeeMsat,
+      wallet: deps.wallet,
       maxWalletDebitMsat: options.maxWalletDebitMsat,
     })
     switch (fee.kind) {
@@ -137,10 +159,22 @@ function nativeCreationAdapters(
   return {
     store: nativeCreationStoreAdapter(deps.oracle.store),
     prepareFee,
+    async reclaimFee(record: MarketCreationRecord) {
+      if (fee?.kind === 'prepared')
+        await deps.coordinator.reclaimRegistrationFee(
+          fee.transferId,
+          record.mintUrl,
+          deps.wallet!,
+          deps.createWallet!,
+        )
+    },
     async confirmFee(record: MarketCreationRecord) {
       if (record.registration.feeAmount === 0) return
-      const transferId = record.registration.feeOperationRef!
-      const existing = await deps.coordinator.loadTransfer(transferId)
+      const { transferId, saved: existing } = await currentNativeRegistrationFee(
+        deps.coordinator,
+        record.creationId,
+        record.mintUrl,
+      )
       if (existing === null) return
       if (!deps.wallet) throw new Error('Registration fee requires the original wallet.')
       await deps.coordinator.classifyBearerTransfer({ transferId, wallet: deps.wallet })

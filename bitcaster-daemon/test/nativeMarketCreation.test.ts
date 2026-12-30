@@ -19,6 +19,7 @@ import {
   createBlindSignature,
   createDLEQProof,
   deriveKeysetId,
+  getDecodedToken,
   hashToCurve,
   pointFromHex,
   type CounterSource,
@@ -715,6 +716,9 @@ function createFixture(
     currentStore = store,
   ): NativeMarketCreationDependencies => {
     const shared = {
+      readFee: async () => {
+        throw Error('unexpected fee read')
+      },
       oracle: {
         store: currentStore,
         helper,
@@ -884,12 +888,12 @@ async function createRegistrationFeeFixture(directory: string): Promise<Registra
   let preparedProofs: { keep: Proof[]; send: Proof[] } = { keep: [], send: [] }
 
   const inputOutput = OutputData.createSingleData(16, FEE_KEYSET_ID, 'fee-input-proof', 1n)
-  const sendOutputs = [
+  const originalSend = [
     OutputData.createSingleData(4, FEE_KEYSET_ID, 'fee-send-four', 2n),
     OutputData.createSingleData(2, FEE_KEYSET_ID, 'fee-send-two', 3n),
     OutputData.createSingleData(1, FEE_KEYSET_ID, 'fee-send-one', 4n),
   ]
-  const keepOutputs = [
+  const originalKeep = [
     OutputData.createSingleData(8, FEE_KEYSET_ID, 'fee-keep-eight', 5n),
     OutputData.createSingleData(1, FEE_KEYSET_ID, 'fee-keep-one', 6n),
   ]
@@ -959,9 +963,29 @@ async function createRegistrationFeeFixture(directory: string): Promise<Registra
         loadMint: async () => {},
         receive: async () => [],
         send: async () => ({ keep: [], send: [] }),
+        prepareSwapToReceive: async (token, config) => {
+          const keysetId = FEE_KEYSET_ID
+          const range = await source!.reserve(keysetId, 3)
+          config!.onCountersReserved!({ keysetId, ...range })
+          const outputs = [4, 2, 1].map((n, i) =>
+            OutputData.createSingleDeterministicData(n, walletSeed, range.start + i, keysetId),
+          )
+          wallet.completeSwap = async () => ({ send: [], keep: outputs.map((o) => signProof(o)) })
+          return {
+            amount: Amount.from(7),
+            fees: Amount.zero(),
+            keysetId,
+            inputs: getDecodedToken(token, [keysetId]).proofs,
+            keepOutputs: outputs,
+            unselectedProofs: [],
+          }
+        },
         prepareSwapToSend: async (amountMsat, proofs, config, outputConfig) => {
           prepareCalls += 1
-          assert.equal(amountMsat, 7)
+          const retry = amountMsat === 12
+          if (!retry) assert.equal(amountMsat, 7)
+          const sendOutputs = retry ? [originalKeep[0], originalSend[0]] : originalSend
+          const keepOutputs = retry ? [originalSend[0]] : originalKeep
           if ((outputConfig as { send?: { type?: string } } | undefined)?.send?.type === 'random') {
             assert.equal(config, undefined)
             return {
@@ -1028,7 +1052,8 @@ async function createRegistrationFeeFixture(directory: string): Promise<Registra
         },
         completeSwap: async () => {
           completedSwaps += 1
-          if (completedSwaps > 1) throw new Error('registration fee wallet debit repeated')
+          if (completedSwaps > 1 && preparedProofs.send.length !== 2)
+            throw new Error('registration fee wallet debit repeated')
           return preparedProofs
         },
         checkProofsStates: async (proofs) =>
@@ -1146,3 +1171,47 @@ function categoricalMarket(): MarketCreationInput {
     baseAsset: 'sat',
   }
 }
+
+test('Native saved fee returns once and the next payment needs fresh consent', async () => {
+  const input = {
+    ...creationInput('higher-fee', binaryMarket()),
+    registration: { requiredFeeMsat: 7 },
+  }
+  await withFixture(input, async (f) => {
+    const run = (maxWalletDebitMsat?: number) => {
+      const deps = f.dependenciesAfterRestart()
+      return completeNativeMarketCreation(
+        {
+          ...deps,
+          readFee: async () => 12,
+          fetch: async (url, init) =>
+            init?.method === 'POST' && maxWalletDebitMsat !== 12
+              ? Response.json({ code: 13044 }, { status: 400 })
+              : deps.fetch!(url, init),
+        },
+        input,
+        { maxWalletDebitMsat },
+      )
+    }
+    await assert.rejects(run(7))
+    const returned = await f.feeTransfer()
+    assert.equal(returned?.deliveryState, 'reclaimed')
+    await assert.rejects(run())
+    await assert.rejects(run(7), /approved/)
+    assert.deepEqual(await f.feeTransfer(), returned)
+    assert.equal(f.paymentWalletStats()?.completedSwaps, 1)
+    assert.equal(f.engineStats().createRequests, 0)
+    assert.equal((await run(12)).status, 'created')
+    assert.equal(f.paymentWalletStats()?.completedSwaps, 2)
+    assert.equal(f.helperCreateCount(), 1)
+    assert.deepEqual(await f.feeTransfer(), returned)
+    assert.equal(
+      (
+        await f.dependencies.coordinator.loadTransfer(
+          deriveNativeConditionRegistrationFeeTransferId(input.creationId, 1),
+        )
+      )?.deliveryState,
+      'bearer-spent',
+    )
+  })
+})

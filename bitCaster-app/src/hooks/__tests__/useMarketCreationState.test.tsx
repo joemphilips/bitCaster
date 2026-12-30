@@ -16,6 +16,7 @@ import { webcrypto } from "node:crypto";
 import { FormData as NativeFormData, Request as NativeRequest } from "undici";
 import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
 import {
+  MintError,
   deriveDlcConditionId,
   deriveDurableCustodyScopeId,
   deriveDurableCustodyWalletId,
@@ -58,6 +59,7 @@ const {
   runtime: {
     database: null as any,
     conditionId: "",
+    reclaimFee: vi.fn(),
     lookupMint: vi.fn(),
     published: [] as string[],
     relayAccepts: true,
@@ -174,6 +176,7 @@ vi.mock("@/lib/marketRegistrationFee", async () => ({
       request: input.request,
     }),
   confirmConditionRegistrationFee: async () => {},
+  reclaimConditionRegistrationFee: runtime.reclaimFee,
   registrationFeeForPolicy: (
     outcomes: readonly string[],
     settings: {
@@ -2648,3 +2651,50 @@ describe("useMarketCreationState – onCreateMarket", () => {
     expect(entry.oracle?.outcomes).toEqual(["Yes", "No"]);
   });
 });
+
+it("keeps the saved form through a failed reclaim and asks again after the fee returns", async () => {
+  const result = await beginPaidCreation();
+  const { RegistrationFeeReturned } = await import("@/lib/marketRegistrationFee");
+  mockRegisterConditionWithFee.mockRejectedValue(new MintError(13044, "private", 400));
+  runtime.reclaimFee.mockRejectedValueOnce(Error("offline"));
+  await act(() => result.current.onConfirmRegistrationFee());
+  expect(runtime.reclaimFee).toHaveBeenCalledOnce();
+  expect(result.current.retainedCreation).not.toBeNull();
+  const reloaded = await coldReloadCreation();
+  runtime.reclaimFee.mockRejectedValueOnce(new RegistrationFeeReturned());
+  await act(() => reloaded.current.onResumeCreation());
+  expect(reloaded.current.retainedCreation).toBeNull();
+  expect(useMarketDraftStore.getState().draft.creation).toBeUndefined();
+  expect(reloaded.current.submitError).toBe(i18n.t("marketCreation.registrationFeeReturned"));
+  mockWalletState.mints[0].info.nuts.CTF.registration_fees[0].registration_fee_base = 100;
+  await act(() => reloaded.current.onCreateMarket());
+  expect(reloaded.current.registrationFeePrompt?.feeSubunits).toBe(100);
+  expect(mockRegisterConditionWithFee).toHaveBeenCalledTimes(2);
+  expect(mockCreateMarket).not.toHaveBeenCalled();
+});
+
+it.each(["before", "during"])(
+  "preserves a new saved payment from another tab %s the return",
+  async (moment) => {
+    const first = await beginPaidCreation();
+    mockRegisterConditionWithFee.mockRejectedValue(new MintError(13044, "private", 400));
+    runtime.reclaimFee.mockRejectedValueOnce(Error("offline"));
+    await act(() => first.current.onConfirmRegistrationFee());
+    const result = await coldReloadCreation();
+    const replace = () => {
+      const persisted = JSON.parse(localStorage.getItem("bitcaster-market-draft")!);
+      persisted.state.draft.creation.creationId = "another";
+      localStorage.setItem("bitcaster-market-draft", JSON.stringify(persisted));
+    };
+    if (moment === "before") replace();
+    const { RegistrationFeeReturned } = await import("@/lib/marketRegistrationFee");
+    runtime.reclaimFee.mockImplementationOnce(async () => {
+      if (moment === "during") replace();
+      throw new RegistrationFeeReturned();
+    });
+    await act(() => result.current.onResumeCreation());
+    expect(
+      JSON.parse(localStorage.getItem("bitcaster-market-draft")!).state.draft.creation?.creationId,
+    ).toBe("another");
+  },
+);

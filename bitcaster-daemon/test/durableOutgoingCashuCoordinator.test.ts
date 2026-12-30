@@ -4740,6 +4740,7 @@ async function numericCreationScenario(t: import('node:test').TestContext, expir
   let mint: (ReturnType<typeof numericConditionRecord> & { tags: string[][] }) | null = null
   let engine: unknown = null
   let fault = ''
+  let checkingRefusal = false
   const calls: string[] = []
   const posts: Record<string, unknown>[] = []
   let enginePosts = 0,
@@ -4786,6 +4787,7 @@ async function numericCreationScenario(t: import('node:test').TestContext, expir
       case 'mint-write': {
         const body = JSON.parse(String(init?.body))
         if (fault === 'mint-http') return new Response('private detail', { status: 502 })
+        if (fault === 'refused-fee') checkingRefusal = true
         if (fault === 'refused-fee')
           return Response.json({ code: 13044, detail: 'sensitive mint text' }, { status: 400 })
         posts.push(body)
@@ -4827,7 +4829,11 @@ async function numericCreationScenario(t: import('node:test').TestContext, expir
   wallet.checkProofsStates = async (proofs) =>
     (await check(proofs)).map((p) => ({
       ...p,
-      state: mint ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT,
+      state: checkingRefusal
+        ? CheckStateEnum.PENDING
+        : mint
+          ? CheckStateEnum.SPENT
+          : CheckStateEnum.UNSPENT,
     }))
   let sendFault = ''
   const command = async (step: 'mint' | 'engine', change: Partial<typeof numericInput> = {}) =>
@@ -4893,6 +4899,8 @@ async function numericCreationScenario(t: import('node:test').TestContext, expir
   await run('mint', 'absent', '502')
   fault = 'refused-fee'
   await run('mint', 'absent', '13044')
+  assert.equal((await f.transfer(id))?.reclaim, null)
+  checkingRefusal = false
   fault = 'lost-mint'
   await Promise.all([run('mint', 'uncertain', '503'), run('mint', 'uncertain', '503')])
   assert.equal(posts.length, 3)
@@ -5088,8 +5096,10 @@ async function numericPayments(t: import('node:test').TestContext) {
       async function plan(inputs: Proof[], amount: number, fees: number, config, receive = false) {
         const send = receive ? [] : amounts(amount)
         const keep = amounts(receive ? amount : 2 ** 24 - amount)
-        const range = await source.reserve(keysetId, send.length + keep.length)
-        config.onCountersReserved({ keysetId, ...range })
+        const range = config
+          ? await source.reserve(keysetId, send.length + keep.length)
+          : { start: 0 }
+        config?.onCountersReserved({ keysetId, ...range })
         let counter = range.start
         const output = (n: number) =>
           OutputData.createSingleDeterministicData(Amount.from(n), TEST_SEED, counter++, keysetId)
@@ -5210,6 +5220,7 @@ async function numericPayments(t: import('node:test').TestContext) {
     })
   return {
     f,
+    deps,
     behavior,
     add,
     fund,
@@ -5451,3 +5462,68 @@ for (const reason of ['partial', 'keys'])
     assert.equal((await reclaim(1)).deliveryState, 'reclaimed')
     assert.equal(swaps.length, 2)
   })
+
+test('Treasury fee return survives a lost answer and counts the receive fee against consent', async (t) => {
+  const { deps, behavior, swaps, restart, f, add } = await numericPayments(t)
+  const original = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = original
+  })
+  const id = deriveNativeConditionRegistrationFeeTransferId(numericId)
+  let amount = 5
+  const paid: number[] = []
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname
+    if (path === '/v1/info')
+      return Response.json({
+        name: 'Fixture',
+        pubkey: 'ab'.repeat(32),
+        version: 'test',
+        nuts: {
+          '4': { methods: [], disabled: false },
+          '5': { methods: [], disabled: false },
+          CTF: {
+            default_keyset_creation: 'none',
+            registration_fees: [
+              { unit: 'msat', registration_fee_base: amount, registration_fee_per_keyset: 0 },
+            ],
+          },
+        },
+      })
+    if (path.startsWith('/v1/key')) return Response.json({ keysets: [] })
+    if (path === '/v1/conditions') {
+      paid.push(JSON.parse(String(init?.body)).fee.reduce((sum, p) => sum + p.amount, 0))
+      behavior.loseSwap = paid.length === 1
+      return Response.json({ code: 13044 }, { status: 400 })
+    }
+    return Response.json({ code: 13021 }, { status: 400 })
+  }
+  const run = (maxWalletDebitMsat: number) =>
+    dispatch(
+      {
+        method: 'market.create-numeric',
+        params: { ...numericInput, step: 'mint', maxWalletDebitMsat },
+      },
+      deps,
+    )
+  const response = await run(5)
+  assert.deepEqual(paid, [5], JSON.stringify(response))
+  assert.equal(swaps.length, 2)
+  assert.deepEqual(
+    swaps[1],
+    (await f.transfer(id))!.token!.proofs.map((p) => p.secret),
+  )
+  behavior.loseSwap = false
+  await restart()
+  amount = 9
+  if ((await f.transfer(id))?.deliveryState === 'reclaim-prepared') await run(5)
+  assert.equal((await f.transfer(id))?.deliveryState, 'reclaimed')
+  await add('new-input')
+  for (const limit of [5, 9])
+    assert.equal((await run(limit)).code, 'market-creation-debit-exceeded')
+  assert.deepEqual(paid, [5])
+  assert.equal(swaps.length, 2)
+  const retry = await run(10)
+  assert.deepEqual(paid, [5, 9], JSON.stringify(retry))
+  assert.equal(swaps.length, 4)
+})

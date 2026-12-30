@@ -6,6 +6,7 @@ import {
   OutgoingPreparationRetryError,
 } from './speculativeWalletSendPreparation.ts'
 import {
+  prepareSpeculativeWalletReceive,
   assertTranscriptRange,
   type PreparedDaemonWalletReceive,
 } from './speculativeWalletReceivePreparation.ts'
@@ -142,6 +143,7 @@ type OutgoingPreparationInput = {
 }
 
 interface ReclaimInput {
+  readonly wholeToken?: boolean
   readonly approveFundingReclaim?: (amount: string, fee: string) => boolean
   readonly transferId: string
   readonly wallet: CashuWalletLike
@@ -162,6 +164,7 @@ const sendRuns = new Map<string, Promise<void>>()
 /** Fenced SQLite coordinator for an exact durable ordinary Cashu send. */
 export class DaemonDurableOutgoingCashuCoordinator {
   readonly #storage
+  readonly #directory: string
   readonly #getFence: () => CustodyScopeFence
   readonly #deps: WalletOpsDependencies
   readonly #now: () => number
@@ -172,6 +175,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
     deps: WalletOpsDependencies,
     now: () => number = Date.now,
   ) {
+    this.#directory = directory
     this.#storage = createDaemonStateSqliteSession(directory)
     this.#getFence = getFence
     this.#deps = deps
@@ -870,6 +874,29 @@ export class DaemonDurableOutgoingCashuCoordinator {
     }
   }
 
+  async reclaimRegistrationFee(
+    transferId: string,
+    mintUrl: string,
+    wallet: CashuWalletLike,
+    createWallet: (source: CounterSource) => CashuWalletLike,
+  ) {
+    return this.reclaim({
+      transferId,
+      wallet,
+      wholeToken: true,
+      prepareReceive: (encodedToken, operationId) =>
+        prepareSpeculativeWalletReceive({
+          encodedToken,
+          operationId,
+          mintUrl,
+          unit: 'msat',
+          directory: this.#directory,
+          getFence: this.#getFence,
+          createWallet,
+        }),
+    })
+  }
+
   async reclaim(input: ReclaimInput): Promise<DurableOutgoingCashuTransfer> {
     const original = await this.loadTransfer(input.transferId)
     if (original === null) throw new Error('durable outgoing Cashu transfer is missing')
@@ -898,11 +925,13 @@ export class DaemonDurableOutgoingCashuCoordinator {
         return transfer
       if (transfer.token === null)
         throw new Error('durable outgoing Cashu reclaim is not authorized')
-      const { transfer: classified, proofStates } = await this.#classifyBearerTransfer(
-        transfer,
-        input.wallet,
-      )
+      const {
+        transfer: classified,
+        proofStates,
+        unspent,
+      } = await this.#classifyBearerTransfer(transfer, input.wallet)
       if (classified.deliveryState === 'bearer-spent') return classified
+      if (input.wholeToken && !unspent) return classified
       if (!classified.token?.unspentProofs?.length || !input.prepareReceive)
         throw new Error('durable outgoing Cashu reclaim preparation is unavailable')
       const token = getEncodedTokenV4({
@@ -973,6 +1002,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
     wallet: CashuWalletLike,
   ): Promise<{
     readonly transfer: DurableOutgoingCashuTransfer
+    readonly unspent: boolean
     readonly proofStates: readonly DurableOutgoingCashuProofState[]
   }> {
     if (
@@ -1002,7 +1032,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
     if (transfer.recipientRejection && classification.kind === 'uncertain')
       throw new Error('market funding proof states are uncertain')
     await this.#persistTransfer(classified)
-    return { transfer: classified, proofStates }
+    return { transfer: classified, proofStates, unspent: classification.kind === 'unspent' }
   }
 
   async #persistTransfer(transfer: DurableOutgoingCashuTransfer): Promise<void> {

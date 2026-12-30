@@ -1169,6 +1169,7 @@
     "registrationFeeAmount": "Fee",
     "registrationFeeBalance": "Balance",
     "registrationFeeConfirm": "Pay fee",
+    "registrationFeeReturned": "The mint raised its market creation fee. Your payment is back in your wallet. Create the market again to see the new fee.",
     "registrationFeeTopUpTitle": "Top up for market creation",
     "registrationFeeTopUpRequiredDescription": "Market creation needs",
     "registrationFeeTopUpMinimumError": "Amount must be at least {{amount}} to cover the market creation fee.",

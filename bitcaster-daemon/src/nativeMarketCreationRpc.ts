@@ -3,6 +3,7 @@ import {
   MAX_CONDITION_REGISTRATION_FEE_SUBUNITS,
   prepareNumericMarket,
   MintError,
+  isRegistrationFeeRefusal,
   EngineClientError,
   CreateMarketError,
   verifyNumericCreationMint,
@@ -22,7 +23,7 @@ import {
 import { WalletOperationTooLargeError } from '@bitcaster-market/client-sdk/walletOperationSize'
 import { NUMERIC_OUTCOMES } from '@bitcaster-market/client-sdk/ctfNumericCondition'
 import {
-  deriveNativeConditionRegistrationFeeTransferId,
+  currentNativeRegistrationFee,
   prepareNativeConditionRegistrationFee,
 } from './nativeConditionRegistrationFee.ts'
 import { COMBINE_PROOFS } from './walletOperationAdvice.ts'
@@ -261,6 +262,8 @@ async function runNativeMarketCreationCommand(
         return payment.coordinator
       },
       wallet,
+      readFee: async (outcomes) =>
+        (await readRegistrationPolicy(profile.mintUrl, outcomes)).requiredFeeMsat,
       createWallet: (source) =>
         createWallet(profile.mintUrl, secrets, deps, 'sat', 'msat', undefined, source),
       seed: Buffer.from(secrets.walletSeedHex, 'hex'),
@@ -350,7 +353,6 @@ async function createNumeric(
   if (deps.getCustodyFence!().scopeId !== scopeId)
     return { ok: false, error: 'Market creation requires the selected wallet.' }
   const { mintUrl, engineBaseUrl } = profile
-  const transferId = deriveNativeConditionRegistrationFeeTransferId(conditionId)
   const walletFor = (source?: import('@cashu/cashu-ts').CounterSource) =>
     createWallet(mintUrl, secrets, deps, 'sat', 'msat', undefined, source)
   const fetchStep: typeof fetch = (url, init) =>
@@ -370,16 +372,27 @@ async function createNumeric(
     try {
       let record = await lookup()
       reason = 'fee-pending'
-      const saved = await coordinator.loadTransfer(transferId)
+      const { attempt, transferId, saved, costs } = await currentNativeRegistrationFee(
+        coordinator,
+        conditionId,
+        mintUrl,
+      )
+      const maxWalletDebitMsat = params.maxWalletDebitMsat - costs
       if (saved && saved.mintUrl !== mintUrl) return result('uncertain', 'different-mint')
       let wallet: ReturnType<typeof walletFor> | undefined
       if (record === null) {
+        if (saved?.deliveryState === 'reclaim-prepared') {
+          wallet = walletFor()
+          await wallet.loadMint()
+          await coordinator.reclaim({ transferId, wallet })
+          return result('absent', '13044')
+        }
         if (params.step === 'engine') return result('absent', 'missing-condition')
         if (ended()) return result('absent', 'ended')
         const requiredFeeMsat = saved
           ? Number(saved.requestedAmount)
           : (await readRegistrationPolicy(mintUrl, NUMERIC_OUTCOMES)).requiredFeeMsat
-        if (requiredFeeMsat > params.maxWalletDebitMsat)
+        if (requiredFeeMsat > maxWalletDebitMsat)
           throw new ApprovedWalletDebitExceededError('Numeric fee exceeds the approved debit.')
         if (ended()) return result('absent', 'ended')
         if (requiredFeeMsat) {
@@ -395,12 +408,14 @@ async function createNumeric(
             seed,
             wallet,
             createWallet: walletFor,
-            maxWalletDebitMsat: params.maxWalletDebitMsat,
+            maxWalletDebitMsat,
+            attempt,
           },
         )
         if (fee.kind === 'pending' || fee.kind === 'already-spent')
           return result('uncertain', 'fee-' + fee.kind)
         if (ended()) return result('absent', 'ended')
+        let refusal: unknown
         reason = await registerCtfCondition(
           {
             ...market,
@@ -408,9 +423,19 @@ async function createNumeric(
             ...(fee.kind === 'prepared' ? { fee: fee.feeProofs } : {}),
           },
           { fetch: fetchStep, endpoint: mintUrl.replace(/\/+$/, '') + '/v1/conditions' },
-        ).then(() => 'mint-unconfirmed', creationCode)
+        ).then(
+          () => 'mint-unconfirmed',
+          (error) => {
+            refusal = error
+            return creationCode(error)
+          },
+        )
         record = await lookup()
-        if (record === null) return result('absent', reason)
+        if (record === null) {
+          if (isRegistrationFeeRefusal(refusal) && fee.kind === 'prepared')
+            await coordinator.reclaimRegistrationFee(fee.transferId, mintUrl, wallet!, walletFor)
+          return result('absent', reason)
+        }
       }
       reason = 'different-condition'
       const condition = verifyNumericCreationMint(market, mintUrl, record)

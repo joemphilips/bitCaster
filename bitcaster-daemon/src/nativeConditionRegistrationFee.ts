@@ -15,6 +15,7 @@ const TRANSFER_ID_DOMAIN = 'bitcaster/native-condition-registration-fee/v1\0'
 
 export interface NativeConditionRegistrationFeeRequest {
   readonly creationId: string
+  readonly attempt?: number
   readonly mintUrl: string
   readonly wallet?: CashuWalletLike
   readonly createWallet?: (source: CounterSource) => CashuWalletLike
@@ -60,7 +61,7 @@ export async function prepareNativeConditionRegistrationFee(
     throw new Error('condition registration fee mint URL is invalid')
   }
 
-  const transferId = deriveNativeConditionRegistrationFeeTransferId(input.creationId)
+  const transferId = deriveNativeConditionRegistrationFeeTransferId(input.creationId, input.attempt)
   const existing = await deps.coordinator.loadTransfer(transferId)
   if (existing !== null) {
     assertExactFeeTransfer(existing, {
@@ -101,13 +102,38 @@ export async function prepareNativeConditionRegistrationFee(
   return resumeExistingFeeTransfer(deps.coordinator, transfer, input)
 }
 
-export function deriveNativeConditionRegistrationFeeTransferId(creationId: string): string {
+/** Only a completed return permits a new payment. Keep any swap costs in the debit limit. */
+export async function currentNativeRegistrationFee(
+  coordinator: FeeCoordinator,
+  creationId: string,
+  mintUrl: string,
+) {
+  let costs = 0
+  for (let attempt = 0; ; attempt++) {
+    const transferId = deriveNativeConditionRegistrationFeeTransferId(creationId, attempt)
+    const saved = await coordinator.loadTransfer(transferId)
+    if (saved?.deliveryState !== 'reclaimed') return { attempt, transferId, saved, costs }
+    assertExactFeeTransfer(saved, {
+      transferId,
+      mintUrl,
+      amountMsat: Number(saved.requestedAmount),
+    })
+    costs +=
+      preparedWalletDebit(saved) -
+      amountToNumber(saved.reclaim!.walletReceiveOperation.preview.amount)
+  }
+}
+
+export function deriveNativeConditionRegistrationFeeTransferId(
+  creationId: string,
+  attempt = 0,
+): string {
   validateCreationId(creationId)
   const digest = createHash('sha256')
     .update(TRANSFER_ID_DOMAIN)
     .update(creationId, 'utf8')
     .digest('hex')
-  return `native-condition-registration-fee:v1:${digest}`
+  return `native-condition-registration-fee:v1:${digest}${attempt ? `:attempt-${attempt}` : ''}`
 }
 
 async function resumeExistingFeeTransfer(

@@ -28,6 +28,7 @@ export type MarketCreationFeeReadiness = 'ready' | 'pending' | 'already-spent'
 export interface MarketCreationCoordinatorAdapters {
   readonly store: MarketCreationStore
   prepareFee(record: MarketCreationRecord): Promise<MarketCreationFeeReadiness>
+  reclaimFee?(record: MarketCreationRecord): Promise<void>
   confirmFee(record: MarketCreationRecord): Promise<void>
   publishAnnouncement(record: MarketCreationRecord): Promise<void>
   /** NULL means confirmed absence. Unavailable or malformed lookups must throw. */
@@ -109,10 +110,18 @@ async function ensureMintRegistration(
       throw new Error('Mint registration returned a different condition.')
   } catch (error) {
     const reconciled = await adapters.lookupMint(record)
-    if (reconciled === null) throw error
+    if (reconciled === null) {
+      if (record.registration.feeOperationRef && isRegistrationFeeRefusal(error))
+        await adapters.reclaimFee?.(record)
+      throw error
+    }
     assertMintRegistrationMatches(reconciled, record)
   }
   return true
+}
+
+export function isRegistrationFeeRefusal(error: unknown): boolean {
+  return error instanceof MintError && error.code === 13044
 }
 
 async function createOrRecoverEngine(

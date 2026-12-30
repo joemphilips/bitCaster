@@ -56,6 +56,7 @@ import { refreshMintInfoWithoutActivating } from "@/lib/walletOps";
 import {
   MAX_CONDITION_REGISTRATION_FEE_SUBUNITS,
   getAvailableRegularBalanceSubunits,
+  RegistrationFeeReturned,
   registrationFeeForPolicy,
   requiredMarketCreationOutcomeCollections,
 } from "@/lib/marketRegistrationFee";
@@ -180,8 +181,18 @@ function wizardMarketInput(draft: WizardDraft): MarketCreationInput {
   };
 }
 
+class CreationChanged extends Error {}
+
+/** A stale tab must not replace a later payment when it resumes or returns a fee. */
+function anotherCreationSaved(creationId: string) {
+  const persisted = JSON.parse(localStorage.getItem("bitcaster-market-draft") ?? "null");
+  const saved = persisted?.state?.draft?.creation?.creationId;
+  return saved !== undefined && saved !== creationId;
+}
+
 /** Write the pointer to storage. Keep the current pointer object when it names this creation. */
 function retainCreationPointer(pointer: BrowserMarketCreationPointer) {
+  if (anotherCreationSaved(pointer.creationId)) throw new CreationChanged();
   useMarketDraftStore.getState().setDraft((previous) => ({
     ...previous,
     creation: previous.creation?.creationId === pointer.creationId ? previous.creation : pointer,
@@ -779,6 +790,7 @@ export function useMarketCreationState() {
       );
       setSubmitError(null);
       const draft = useMarketDraftStore.getState().draft;
+      let attemptedId: string | undefined;
       let session: ReturnType<typeof browserMarketCreationSession> | undefined;
       try {
         if (!useMarketDraftStore.getState().hasCreationPersistence())
@@ -883,6 +895,7 @@ export function useMarketCreationState() {
           });
         }
         setRetainedRecord(record);
+        attemptedId = record.creationId;
         const savedPointer = { creationId: record.creationId, binding: session.binding };
         const result = await completeBrowserMarketCreation(
           session,
@@ -942,6 +955,19 @@ export function useMarketCreationState() {
         setCreatedMarketDivisibility(snapshotDivisibility);
         setCreatedMarketConditionId(result.conditionId);
       } catch (error) {
+        if (
+          error instanceof CreationChanged ||
+          (attemptedId && anotherCreationSaved(attemptedId))
+        ) {
+          await useMarketDraftStore.persist.rehydrate();
+          return;
+        }
+        if (error instanceof RegistrationFeeReturned && attemptedId) {
+          releaseCreationPointer(attemptedId);
+          setRetainedRecord(null);
+          setSubmitError(t("marketCreation.registrationFeeReturned"));
+          return;
+        }
         const oracleKeyError = oracleKeyConflictMessage(error);
         const capacityError =
           error instanceof OracleBackupCapacityError

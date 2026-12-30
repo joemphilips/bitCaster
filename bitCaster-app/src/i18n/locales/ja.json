@@ -1157,6 +1157,7 @@
     "registrationFeeAmount": "手数料",
     "registrationFeeBalance": "残高",
     "registrationFeeConfirm": "手数料を支払う",
+    "registrationFeeReturned": "ミントのマーケット作成手数料が上がりました。支払った手数料はウォレットに戻りました。もう一度作成すると、新しい手数料を確認できます。",
     "registrationFeeTopUpTitle": "マーケット作成用にチャージ",
     "registrationFeeTopUpRequiredDescription": "マーケット作成に必要",
     "registrationFeeTopUpMinimumError": "マーケット作成手数料を支払うには、金額を {{amount}} 以上にしてください。",

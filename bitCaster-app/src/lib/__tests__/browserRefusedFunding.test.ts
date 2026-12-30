@@ -972,3 +972,116 @@ it.each(["first", "second"])("blocks the removals until the %s payment is back",
   expect((await transferOf(row!.transferId)).deliveryState).toBe("reclaimed");
   expect(await blocked()).toEqual([false, false]);
 });
+
+describe("registration fee return", () => {
+  async function savedCreation(page: Tab) {
+    const { finalizeEvent } = await import("nostr-tools/pure");
+    const { deriveDurableCustodyWalletId } = await import("@bitcaster/client-sdk");
+    const { BrowserMarketCreationStore } = await import("@/stores/market-creation-db");
+    const fee = await import("../marketRegistrationFee");
+    const { completeBrowserMarketCreation } = await import("../browserMarketCreation");
+    vi.spyOn(
+      await import("../browserOracleBackup"),
+      "preflightBrowserOracleCreation",
+    ).mockResolvedValue(undefined);
+    vi.spyOn(
+      await import("../oracleRelayTransport"),
+      "publishRetainedOracleEvent",
+    ).mockResolvedValue("accepted");
+    const event = finalizeEvent(
+      { kind: 88, created_at: 1700000000, tags: [], content: "fixture" },
+      new Uint8Array(32).fill(17),
+    );
+    const binding = {
+      creatorId: event.pubkey,
+      walletId: deriveDurableCustodyWalletId(page.context().seed),
+      walletScopeId: scope,
+      mintUrl: MINT_URL,
+      engineBaseUrl: "https://app.example",
+    };
+    const store = new BrowserMarketCreationStore(page.db, binding, () => binding);
+    const request = {
+      tags: [
+        ["title", "Saved"],
+        ["description", "Original"],
+      ],
+      announcementHex: "aabb",
+      collateral: "msat",
+    };
+    const id = await fee.deriveConditionRegistrationFeeOperationRef(request, PAID);
+    const record =
+      (await store.read("saved")) ??
+      (await store.reserve({
+        ...binding,
+        creationId: "saved",
+        eventId: "event",
+        relayUrls: ["wss://relay.example"],
+        metadata: {
+          title: "Saved",
+          description: "Original",
+          baseAsset: "sat",
+          outcomes: [{ name: "Yes" }, { name: "No" }],
+          oracleAnnouncementHex: "aabb",
+        },
+        announcement: {
+          conditionId: market,
+          announcementTlvHex: "aabb",
+          announcementNostrEventJson: JSON.stringify(event),
+        },
+        registration: { feeOperationRef: id, feeAmount: PAID, feeUnit: "msat" },
+        thumbnail: null,
+      }));
+    return {
+      id,
+      fee,
+      run: () =>
+        completeBrowserMarketCreation(
+          { binding, store, requireBinding: page.context().requireCapturedProfile },
+          record,
+          () => {},
+        ),
+    };
+  }
+
+  it.each(["tabs", "before", "after"])("takes the exact fee back once across %s", async (stop) => {
+    const first = await savedCreation(tab);
+    const { id } = first;
+    let posts = 0;
+    let interrupted = false,
+      offlineNow = false;
+    onMint = (step, path) => {
+      if (path === "/v1/conditions") {
+        posts++;
+        return Response.json({ code: 13044, detail: "private" }, { status: 400 });
+      }
+      if (path === "/v1/conditions/" + market)
+        return Response.json({ code: 13021 }, { status: 400 });
+      if (posts && !interrupted && step === stop && path === "/v1/swap")
+        offlineNow = interrupted = true;
+      if (offlineNow) offline();
+    };
+    const count = swaps();
+    const before = await balance();
+    if (stop === "tabs") {
+      const other = await savedCreation(await newTab());
+      await Promise.all(
+        [first, other].map((page) =>
+          expect(page.run()).rejects.toBeInstanceOf(page.fee.RegistrationFeeReturned),
+        ),
+      );
+    } else {
+      await expect(first.run()).rejects.toThrow();
+      expect((await transferOf(id)).deliveryState).toBe("reclaim-prepared");
+      offlineNow = false;
+      await reload();
+      const again = await savedCreation(tab);
+      await expect(again.run()).rejects.toBeInstanceOf(again.fee.RegistrationFeeReturned);
+    }
+    const saved = await transferOf(id);
+    expect(saved.deliveryState).toBe("reclaimed");
+    expect(saved.reclaim!.proofs).toEqual(saved.token!.proofs);
+    expect(await balance()).toBe(before - Number(saved.walletSendOperation.preview.fees) - 3);
+    expect(posts).toBe(1);
+    expect(swaps()).toBe(count + 2);
+  });
+});
