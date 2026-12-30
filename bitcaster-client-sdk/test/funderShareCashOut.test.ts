@@ -49,7 +49,7 @@ import {
   type ShareWorld,
   type StoredShares,
 } from './support/funderShareSequences.ts'
-import { checkChangedSamples } from './support/changedSample.ts'
+import { checkChangedSamples, mulberry32 } from './support/changedSample.ts'
 
 type Output = components['schemas']['FunderShareBlindedOutput']
 const mintUrl = 'https://mint.example'
@@ -685,12 +685,10 @@ test('random answer sequences preserve durable dispatch and single exact credit'
     'partial',
     'wrong-key',
   ]
-  let state = 421
+  const random = mulberry32(424)
+  let adjacentLosses = 0
   for (let i = 0; i < 20; i++) {
-    const answers = Array.from({ length: 6 }, () => {
-      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
-      return choices[state % choices.length]
-    })
+    const answers = Array.from({ length: 6 }, () => choices[Math.floor(random() * choices.length)]!)
     const f = fixture(...answers)
     for (let j = 0; j <= answers.length; j++) {
       try {
@@ -703,7 +701,18 @@ test('random answer sequences preserve durable dispatch and single exact credit'
       assert.ok(total === 0 || total === 6)
       assert.equal(new Set(f.imported.map((p) => p.secret)).size, f.imported.length)
     }
+    const sent = answers.slice(0, f.requests.length)
+    if (sent.some((a, j) => a === 'lost' && sent[j - 1] === 'lost')) adjacentLosses++
   }
+  assert.ok(adjacentLosses > 0)
+
+  const retry = fixture('lost', 'lost', 'paid')
+  for (const state of ['pending', 'pending', 'paid', 'paid']) assert.equal(await retry.run(), state)
+  assert.deepEqual(retry.requests, [retry.requests[0], retry.requests[0], retry.requests[0]])
+  assert.deepEqual(
+    retry.imported.map((p) => p.amount.toNumber()),
+    [4, 2],
+  )
 })
 
 /** The rules of the store, in memory. The clients run the same sequences on their real stores. */

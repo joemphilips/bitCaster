@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { planBoundedProofConsolidation } from '../src/boundedProofConsolidation.ts'
+import { mulberry32 } from './support/changedSample.ts'
 
 const KEYS = Object.fromEntries(
   Array.from({ length: 21 }, (_, exponent) => [String(2 ** exponent), `key-${exponent}`]),
@@ -100,14 +101,25 @@ test('refuses underfunded and non-reducing plans before any mint effect', () => 
 })
 
 test('deterministic plans conserve value, reduce counts, terminate, and replay exactly', () => {
+  const random = mulberry32(96)
+  let consolidated = 0
   for (let seed = 1; seed <= 96; seed += 1) {
     const inventory = Array.from({ length: 13 }, (_, exponent) => ({
       amount: String(2 ** exponent),
-      count: ((seed * (exponent + 3)) % 19) + 1,
+      count: 1 + Math.floor(random() * 19),
     }))
-    const target = String(300 + seed * 41)
     const inputFeePpk = [1, 100, 333, 999][seed % 4]!
     const maxInputs = 8 + (seed % 25)
+    const amounts = inventory
+      .flatMap(({ amount, count }) => Array<number>(count).fill(Number(amount)))
+      .reverse()
+    const prefix = amounts.slice(0, maxInputs).reduce((a, b) => a + b, 0)
+    const balance = amounts.reduce((a, b) => a + b, 0)
+    const target = String(
+      seed % 2
+        ? prefix + 1 + Math.floor(random() * (balance - prefix))
+        : 1 + Math.floor(random() * prefix),
+    )
     const maxRounds = 256
     const plan = planBoundedProofConsolidation({
       inventory,
@@ -149,7 +161,9 @@ test('deterministic plans conserve value, reduce counts, terminate, and replay e
     assert.deepEqual(replay.selectedInputs, plan.selectedInputs)
     assert.equal(replay.sourceFee, plan.sourceFee)
     assert.deepEqual(replay.consolidationRounds, [])
+    if (plan.consolidationRounds.length) consolidated++
   }
+  assert.ok(consolidated > 0)
 })
 
 function executeRounds(

@@ -9,6 +9,7 @@ import {
 } from '@cashu/cashu-ts'
 import { NEW_WALLET_OPERATION_INPUT_LIMIT } from '../src/walletOperationSize.ts'
 import { selectWalletProofs } from '../src/walletProofSelection.ts'
+import { mulberry32 as generator } from './support/changedSample.ts'
 
 const MINT_URL = 'https://mint.example'
 const ACTIVE = `01${'a'.repeat(64)}`
@@ -75,13 +76,16 @@ test('a wallet that can pay is never refused, and the input count stays near ran
   assert.ok(inputs <= 1.1 * randomInputs, `${inputs} inputs, random selection used ${randomInputs}`)
 })
 
-test('a wallet of many small receipts keeps its payments and holdings bounded', () => {
-  for (const seed of [1, 2]) {
+test('1,000 small receipts keep payment inputs and positive-net holdings bounded', () => {
+  for (const seed of [1, 2, 151]) {
     const random = generator(seed)
     const chain = keyChain({ [ACTIVE]: 1_000 })
     let held: ProofLike[] = []
     let created = 0
+    let zeroNet = 0
+    let balance = 1_000_000
     const receive = (amount: number) => {
+      zeroNet += amount % 2
       for (let power = 0; 2 ** power <= amount; power += 1)
         if (Math.floor(amount / 2 ** power) % 2 === 1)
           held.push(proof(ACTIVE, 2 ** power, `${seed}:${created++}`))
@@ -91,21 +95,27 @@ test('a wallet of many small receipts keeps its payments and holdings bounded', 
     let maxHeld = 0
     let payments = 0
     for (let round = 0; round < 1_000; round += 1) {
-      receive(1 + Math.floor(random() * 3_000))
-      maxHeld = Math.max(maxHeld, held.length)
+      const receipt = 1 + Math.floor(random() * 3_000)
+      receive(receipt)
+      balance += receipt
+      maxHeld = Math.max(maxHeld, held.length - zeroNet)
       if (round % 10 !== 0) continue
       const target = 1 + Math.floor(random() * 30_000)
       const result = selectWalletProofs(held, target, chain, true)
       assert.ok(result.send.length > 0)
       payments += 1
       maxInputs = Math.max(maxInputs, result.send.length)
+      balance -= target + result.send.length
       held = [...result.keep]
       receive(netOf(result.send, 1_000, true) - target)
+      assert.equal(netOf(held, 0, false), balance)
     }
+    assert.ok(zeroNet > 0)
+    assert.equal(held.filter(({ amount }) => String(amount) === '1').length, zeroNet)
+    assert.equal(netOf(held, 0, false), balance)
     assert.equal(payments, 100)
     assert.ok(maxInputs <= NEW_WALLET_OPERATION_INPUT_LIMIT, `${maxInputs} inputs`)
-    // The random cashu-ts selection holds at most about 1100 proofs here.
-    assert.ok(maxHeld <= 1_500, `${maxHeld} held proofs`)
+    assert.ok(maxHeld <= 1_500, `${maxHeld} positive-net proofs`)
   }
 })
 
@@ -148,7 +158,13 @@ test('a payment at the input limit uses the closest match, and above it a set wi
 test('a fitting set is found whenever one exists', () => {
   const random = generator(61)
   const chain = keyChain({ [ACTIVE]: 1_000 })
-  let fallbacks = 0
+  // An exact cover needs 129 small inputs. Only the reserve fits the limit.
+  const target = NEW_WALLET_OPERATION_INPUT_LIMIT + 1
+  const small = Array.from({ length: 512 }, (_, i) => proof(ACTIVE, 2, `s${i}`))
+  const mixed = [...small, proof(ACTIVE, 512, 'reserve')]
+  assert.equal(selectWalletProofs(small, target, chain, true).send.length, target)
+  assert.deepEqual(secretsOf(selectWalletProofs(mixed, target, chain, true)), ['reserve'])
+  let overLimit = 0
   for (let round = 0; round < 150; round += 1) {
     const proofs = [
       ...wallet(random, ACTIVE, 300, 3),
@@ -162,10 +178,13 @@ test('a fitting set is found whenever one exists', () => {
     if (fewest === 0) assert.equal(send.length, 0)
     else if (fewest <= NEW_WALLET_OPERATION_INPUT_LIMIT)
       assert.ok(send.length > 0 && send.length <= NEW_WALLET_OPERATION_INPUT_LIMIT)
-    else assert.equal(send.length, fewest)
-    if (send.length === fewest) fallbacks += 1
+    else {
+      assert.equal(send.length, fewest)
+      overLimit++
+    }
+    if (fewest > 0) assert.ok(netOf(send, 1_000, true) >= target)
   }
-  assert.ok(fallbacks > 0)
+  assert.ok(overLimit > 0)
 })
 
 test('stale keysets that alone exceed the input limit stay selected, as in cashu-ts', () => {
@@ -373,15 +392,4 @@ function shuffle<T>(random: () => number, values: readonly T[]): T[] {
     ;[result[index], result[other]] = [result[other]!, result[index]!]
   }
   return result
-}
-
-/** A seeded 32-bit generator (mulberry32). */
-function generator(seed: number): () => number {
-  let state = seed
-  return () => {
-    state = (state + 0x6d2b79f5) | 0
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1)
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32
-  }
 }

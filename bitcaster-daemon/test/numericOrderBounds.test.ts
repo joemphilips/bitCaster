@@ -4,7 +4,12 @@ import type { CtfRangeOrderFeeFacts } from '@bitcaster-market/client-sdk/ctfRang
 import type { ProtectedOrderConsentRequest } from '../src/protocol.ts'
 import { mulberry32 } from '../../bitcaster-client-sdk/test/support/changedSample.ts'
 import { NUMERIC_D } from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
-import { HI_MARKET_ID, withNumericOrderBench, type Artifact } from './support/numericOrderBench.ts'
+import {
+  feeOf,
+  HI_MARKET_ID,
+  withNumericOrderBench,
+  type Artifact,
+} from './support/numericOrderBench.ts'
 
 const D = BigInt(NUMERIC_D)
 
@@ -46,9 +51,11 @@ test('in the worst case that the mint accepts, an order costs no more than its t
     const side = run % 2 === 0 ? 'Buy' : 'Sell'
     const shares = 1 + Math.floor(random() * 4)
     const edge = Math.floor(random() * 12_000)
-    const price = [1 + Math.floor(random() * (NUMERIC_D - 1)), 5 + edge, NUMERIC_D - 1 - edge][
+    const sampled = [1 + Math.floor(random() * (NUMERIC_D - 1)), 5 + edge, NUMERIC_D - 1 - edge][
       Math.floor(run / 2) % 3
     ]!
+    // Market sells at the fee boundary and one unit above it.
+    const price = run === 3 ? 5_001 : run === 9 ? 5_002 : sampled
     // Every third pair has a price of the user, up to 2,000 msat worse than the market.
     const distance = Math.floor(random() * 2_000)
     const limit =
@@ -79,10 +86,12 @@ test('in the worst case that the mint accepts, an order costs no more than its t
       } as const
       const label = JSON.stringify({ run, side, shares, filled, price, limit, held })
       const preview = await bench.send({ method: 'order.fee-preview', params })
+      const sellFee = feeOf(face.toString(2).replaceAll('0', '').length)
+      const cannotSell = side === 'Sell' && Math.max(1, limit ?? price - 5_000) <= sellFee
+      assert.equal(preview.ok, !cannotSell, label)
       if (!preview.ok) {
         // The payment of one share does not cover the fee: no authorization exists.
         assert.equal(preview.code, 'fee-preview-unavailable', label)
-        assert.ok(side === 'Sell' && Math.max(1, limit ?? price - 5_000) <= 7, label)
         assert.deepEqual(await bench.holdings(), before)
         refused += 1
         return
@@ -124,10 +133,11 @@ test('in the worst case that the mint accepts, an order costs no more than its t
         assert.ok(-cashChange <= count * (ticketLimit + settlementFee) + fees.cash, label)
         assert.ok(-cashChange <= BigInt(bound!) + settlementFee + fees.cash, label)
       } else {
+        assert.equal(settlementFee, BigInt(sellFee), label)
         assert.equal(shareChange, -count * D - fees.HI, label)
         assert.ok(cashChange >= count * (ticketLimit - settlementFee) - fees.cash, label)
       }
     })
   }
-  assert.ok(refused < 3, 'most runs make an order')
+  assert.ok(refused > 0 && refused < 12)
 })

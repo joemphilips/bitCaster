@@ -6,6 +6,7 @@ import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js'
 import { decode, decodeFirst, encode, rfc8949EncodeOptions } from 'cborg'
+import { mulberry32 } from './support/changedSample.ts'
 import {
   RECOVERY_INDEX_DOCUMENT_BYTES_MAX,
   RECOVERY_INDEX_ENTRIES_GUARANTEED,
@@ -609,17 +610,13 @@ test('the writer refuses an entry that is not canonical or that repeats a keyset
 
 /** A deterministic generator of small entry sets over two mints and few keysets. */
 function entrySets(count: number): RecoveryIndexEntry[][] {
-  let state = 12345
-  const next = () => {
-    state = (state * 1103515245 + 12345) % 2 ** 31
-    return state
-  }
+  const random = mulberry32(12345)
   return Array.from({ length: count }, () => {
     const set = new Map<string, RecoveryIndexEntry>()
-    const size = next() % 6
+    const size = Math.floor(random() * 6)
     for (let index = 0; index < size; index += 1) {
-      const mintUrl = next() % 2 === 0 ? MINT : OTHER_MINT
-      const label = String(next() % 8)
+      const mintUrl = random() < 0.5 ? MINT : OTHER_MINT
+      const label = String(Math.floor(random() * 8))
       // The form of a keyset follows its label, so two sets never conflict.
       const entry = Number(label) % 2 === 0 ? regular(label, mintUrl) : conditional(label, mintUrl)
       set.set(`${entry.mintUrl} ${entry.keysetId}`, entry)
@@ -634,6 +631,11 @@ function sameEntries(left: readonly RecoveryIndexEntry[], right: readonly Recove
 
 test('the merge is the union of the entries, and it is idempotent, commutative, and associative', () => {
   const sets = entrySets(24)
+  assert.ok(sets.some((set) => new Set(set.map((e) => e.mintUrl)).size === 2))
+  for (const kind of ['regular', 'conditional']) {
+    const entries = sets.flat().filter((e) => e.kind === kind)
+    assert.ok(new Set(entries.map((e) => e.keysetId)).size > 1)
+  }
   for (const a of sets) {
     const once = mergeRecoveryIndexEntries([], a).entries
     assert.ok(sameEntries(mergeRecoveryIndexEntries(once, once).entries, once), 'idempotent')

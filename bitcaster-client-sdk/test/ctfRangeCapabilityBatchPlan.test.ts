@@ -9,6 +9,7 @@ import {
 } from '../src/ctfRangeCapabilityBatchPlan.ts'
 import { planCtfRangeOrderAuthorization } from '../src/ctfRangeOrderAuthorization.ts'
 import { DURABLE_ARTIFACT_BYTES_LIMIT_MAX } from '../src/durableCustody.ts'
+import { mulberry32 } from './support/changedSample.ts'
 
 const KEYS = Object.fromEntries(Array.from({ length: 20 }, (_, bit) => [String(2 ** bit), '02']))
 const COLLATERAL = { id: 'regular', inputFeePpk: 100, keys: KEYS }
@@ -619,21 +620,39 @@ test('binds full proof authority and request bytes and returns detached immutabl
 })
 
 test('conserves exact selected value and current input fees for every parent', () => {
+  const random = mulberry32(32)
+  let exact = 0,
+    splits = 0,
+    higherFees = 0
   for (let seed = 1; seed <= 32; seed += 1) {
-    const children = Array.from({ length: 1 + (seed % 7) }, (_, index) =>
+    const inputFeePpk = [100, 501, 999, 1_500][seed % 4]!
+    const collateral = { ...COLLATERAL, inputFeePpk }
+    const children = Array.from({ length: 1 + Math.floor(random() * 7) }, (_, index) =>
       child(
         `property-${seed}-${index}`,
         `route-${index % 3}`,
         index % 2 === 0 ? 'Sell' : 'Buy',
         index + 1,
-        1 + ((seed + index) % 4),
-        index % 2 === 0 ? CONDITIONAL_A : COLLATERAL,
+        1 + Math.floor(random() * 4),
+        index % 2 === 0 ? CONDITIONAL_A : collateral,
       ),
     )
-    const plan = planCtfRangeCapabilityBatches(
-      baseInput(children, [proof(COLLATERAL.id, 64), proof(COLLATERAL.id, 32)]),
+    const proofs = Array.from({ length: 2 * children.length }, (_, i) =>
+      proof(collateral.id, random() < 0.5 ? 4 : 8, String(i)),
     )
+    const input = baseInput(children, proofs)
+    const plan = planCtfRangeCapabilityBatches({
+      ...input,
+      collateralKeyset: collateral,
+      limits: { ...input.limits, maxChildren: 3 },
+    })
+    assert.deepEqual(plan.omissions, [])
+    assert.equal(plan.parents.length, Math.ceil(children.length / 3))
+    if (plan.parents.length > 1) splits++
     for (const parent of plan.parents) {
+      assert.equal(parent.inputFee, Math.ceil((parent.inputs.length * inputFeePpk) / 1_000))
+      if (parent.inputFee > 1) higherFees++
+      if (!parent.outputs.some(({ role }) => role === 'change')) exact++
       const inputTotal = sum(parent.inputs.map(({ amount }) => Number(amount)))
       const collateralOutputs = parent.outputs
         .filter(({ role }) => role !== 'complement')
@@ -652,6 +671,7 @@ test('conserves exact selected value and current input fees for every parent', (
       }
     }
   }
+  assert.ok(exact && splits && higherFees)
 })
 
 test('keeps mixed-source multi-parent partitions invariant with simultaneous omissions', () => {
