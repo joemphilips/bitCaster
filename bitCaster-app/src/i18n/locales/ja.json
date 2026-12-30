@@ -675,6 +675,7 @@
     "likedMarkets": "ブックマーク",
     "likedMarketsEmpty": "ブックマークしたマーケットはありません — /markets でブックマークアイコンをタップしてください",
     "claimCongratulations": "おめでとうございます！<amount/>を受け取りました！",
+    "claimReceived": "<amount/>を受け取りました。",
     "claimFeedbackCountdown": "受け取り完了の表示は自動で閉じます",
     "fundSats": "Sats",
     "likedMarketsLoadFailed": "ブックマークしたマーケットを読み込めませんでした。",

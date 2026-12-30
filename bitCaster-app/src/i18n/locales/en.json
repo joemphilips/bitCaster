@@ -681,6 +681,7 @@
     "likedMarkets": "Bookmarks",
     "likedMarketsEmpty": "No bookmarks yet — explore /markets and tap the bookmark icon",
     "claimCongratulations": "Congratulations! You've earned <amount/>!",
+    "claimReceived": "You received <amount/>.",
     "claimFeedbackCountdown": "Claim confirmation closes automatically",
     "fundSats": "Sats",
     "likedMarketsLoadFailed": "Could not load bookmarks.",

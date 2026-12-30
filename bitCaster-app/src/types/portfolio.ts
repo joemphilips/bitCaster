@@ -267,7 +267,7 @@ export type CreatedMarket = CreatedMarketDisplay &
 /** Completed claim feedback. This snapshot is not custody or an actionable holding. */
 export interface ClaimCelebration {
   id: string;
-  position: Pick<Position, "id" | "marketTitle" | "baseAsset">;
+  position: Pick<Position, "id" | "marketTitle" | "baseAsset" | "futures">;
   /** The user's own ecash came back. Nothing was earned. */
   isOwnFunding?: boolean;
   creditedAmountSubunits: number;
