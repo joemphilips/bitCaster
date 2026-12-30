@@ -804,7 +804,8 @@ for (const other of [CheckStateEnum.UNSPENT, CheckStateEnum.PENDING])
     assert.equal(f.counts.swaps, 1)
   })
 
-const changedKeys = 'The mint changed its keys, so nothing was received. Receive the token again.'
+const changedKeys =
+  'The mint refused the token, so nothing was received. Keep the token and try once more.'
 for (const code of [12001, 12002])
   test('unspent keyset refusal ' + code, async (t) => {
     const f = await spentFixture()

@@ -110,6 +110,7 @@
     "mintRefused": "The mint refused this operation.",
     "tokenSpent": "This token was already redeemed.",
     "tokenTooLarge": "This token is too large.",
+    "tokenLocked": "This token is locked. Ask the sender for a token without a lock.",
     "tokenUnitUnsupported": "The unit of this token is not supported.",
     "tokenMintRefused": "The mint address of this token is not allowed.",
     "tokenKeysetUnverified": "The mint keys of this token could not be verified. Try again.",

@@ -277,7 +277,19 @@ export type DurableWalletSendExecutionResult =
     }
   | { readonly state: 'nonterminal'; readonly keep: readonly []; readonly send: readonly [] }
 
+/** `keyset-changed`: the mint can never accept the saved swap, for example after a new keyset. */
 export type ReceiveAbortReason = 'recipient-spent' | 'partly-spent' | 'keyset-changed'
+
+/** Refusals that no later submission of the same swap can change while its inputs are unspent. */
+const FINAL_RECEIVE_REFUSAL_CODES: ReadonlySet<number> = new Set([
+  10001, // token not verified
+  11005, // transaction unbalanced: the mint changed its fee
+  11014, // too many inputs
+  11015, // too many outputs
+  12002, // keyset inactive
+  12003, // keyset expired
+  20008, // witness missing or invalid
+])
 
 export type DurableWalletReceiveExecutionResult =
   | { readonly state: 'completed' | 'external-applied'; readonly proofs: Proof[] }
@@ -1306,7 +1318,6 @@ async function checkReceive(
   operation: DurableWalletReceiveOperation,
   refusalCode?: number,
 ): Promise<DurableWalletReceiveExecutionResult> {
-  const stale = refusalCode === 12002
   const inputs = operation.preview.inputs
   const states = await input.wallet.checkProofsStates(
     inputs.map(({ id, secret }) => ({ id, secret })),
@@ -1317,7 +1328,8 @@ async function checkReceive(
       return recoverSpentReceive(input, operation, 'recipient-spent')
     case 'unspent':
       if (refusalCode === undefined) return submitPersistedReceive(input, operation)
-      if (stale) return recoverSpentReceive(input, operation, 'keyset-changed')
+      if (FINAL_RECEIVE_REFUSAL_CODES.has(refusalCode))
+        return recoverSpentReceive(input, operation, 'keyset-changed')
       return { state: 'nonterminal', proofs: [] }
     case 'mismatch':
       throw new Error('durable wallet receive proof-state response is foreign or incomplete')

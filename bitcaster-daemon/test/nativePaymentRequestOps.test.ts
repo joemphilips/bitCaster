@@ -19,6 +19,7 @@ import {
   deriveConditionalKeysetId,
   getEncodedToken,
   hashToCurve,
+  MintOperationError,
   pointFromHex,
   type Proof,
   type RequestOptions,
@@ -422,6 +423,7 @@ async function fixture() {
     restoreOutputs: false,
     foreignKeys: false,
     inactive: false,
+    refuse: 0,
     spent: new Set<string>(),
     signed: new Set<string>(),
   }
@@ -488,6 +490,7 @@ async function fixture() {
             })),
           } as T
         if (endpoint === '/v1/swap') {
+          if (control.refuse) throw new MintOperationError(control.refuse, 'refused')
           const outputs = (args.requestBody as { outputs: { B_: string }[] }).outputs
           for (const o of outputs) control.signed.add(o.B_)
           spend(control.spent, (args.requestBody as { inputs: Proof[] }).inputs)
@@ -741,6 +744,48 @@ test('manual HI keeps fresh proofs after the sender tries to spend again', async
     (await readActivityRows(f.directory)).map((row) => row.item.amountSubunits),
     [32],
   )
+})
+for (const code of [11005, 12002, 12003, 20008])
+  test('a final refusal ' + code + ' frees the wallet and the token stays usable', async (t) => {
+    const f = await fixture()
+    t.after(f.close)
+    const inputs = side(2, 33)
+    f.control.refuse = code
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await assert.rejects(manual(f, inputs), {
+        message:
+          'The mint refused the token, so nothing was received. Keep the token and try once more.',
+      })
+      const recovery = await recoverDurableWalletReceives({ walletSeedHex: SEED }, f.deps())
+      assert.deepEqual([recovery.pendingCount, recovery.recoveredCount], [0, 0])
+    }
+    assert.equal(await f.targetCount(), 0)
+    f.control.refuse = 0
+    const result = await manual(f, inputs)
+    assert.equal(result.amountMsat, 32)
+    assert.deepEqual(await manual(f, inputs), result)
+    assert.equal(f.counts.swaps, 1)
+  })
+test('an uncertain refusal keeps the saved outcome receive', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  f.control.refuse = 50000
+  await assert.rejects(manual(f, side(2, 33)))
+  f.control.refuse = 0
+  const recovery = await recoverDurableWalletReceives({ walletSeedHex: SEED }, f.deps())
+  assert.deepEqual([recovery.pendingCount, recovery.recoveredCount], [0, 1])
+  assert.equal(await f.targetCount(), 32)
+})
+test('two receives of one keyset at the same time both get credit', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  const inputs = side(2, 6)
+  const results = await Promise.all([manual(f, inputs.slice(0, 3)), manual(f, inputs.slice(3))])
+  assert.deepEqual(
+    results.map((r) => r.amountMsat),
+    [2, 2],
+  )
+  assert.equal(await f.targetCount(), 4)
 })
 test('HI and LO receipt deducts rounded fees per swap', async (t) => {
   const f = await fixture()

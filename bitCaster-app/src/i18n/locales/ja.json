@@ -110,6 +110,7 @@
     "mintRefused": "ミントがこの操作を拒否しました。",
     "tokenSpent": "このトークンはすでに受け取り済みです。",
     "tokenTooLarge": "このトークンは大きすぎます。",
+    "tokenLocked": "このトークンはロックされています。ロックのないトークンを送信者に依頼してください。",
     "tokenUnitUnsupported": "このトークンの単位には対応していません。",
     "tokenMintRefused": "このトークンのミントアドレスは使用できません。",
     "tokenKeysetUnverified": "このトークンのミント鍵を確認できませんでした。もう一度お試しください。",

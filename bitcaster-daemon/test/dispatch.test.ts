@@ -1053,7 +1053,12 @@ test('daemon dispatch persists wallet and order state', async (t) => {
           method: 'wallet.receive',
           params: { token, conditionId: OUTCOME_CONDITION_ID, outcomeSetId: OUTCOME_COLLECTION },
         }
-        await assert.rejects(() => dispatch(request, dependencies()))
+        let wakes = 0
+        const triggerCustodyRecovery = () => {
+          wakes += 1
+        }
+        await assert.rejects(() => dispatch(request, { ...dependencies(), triggerCustodyRecovery }))
+        assert.equal(wakes, 1)
         assert.ok(interruptionObserved)
         const interruptedState = await readState()
         assert.equal(interruptedState?.wallet.proofs.length, 1)

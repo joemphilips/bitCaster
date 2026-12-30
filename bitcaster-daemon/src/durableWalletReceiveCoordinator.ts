@@ -75,7 +75,7 @@ export function refusalText(reason: ReceiveAbortReason, credited = false) {
   if (credited)
     return 'Part of the token was received. Another part was already spent. Keep the token. The rest can still be in it.'
   if (reason === 'keyset-changed')
-    return 'The mint changed its keys, so nothing was received. Receive the token again.'
+    return 'The mint refused the token, so nothing was received. Keep the token and try once more.'
   return reason === 'partly-spent'
     ? 'Part of the token was already spent, so nothing was received. Keep the token. The rest can still be in it.'
     : spentMessage
@@ -345,6 +345,22 @@ export class DaemonDurableWalletReceiveCoordinator {
     seed: Uint8Array,
     wallet: CashuWalletLike,
     receipt?: NativePaymentRequestReceiptBinding,
+  ): Promise<Proof[]> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.#receiveOutcomes(sources, seed, wallet, receipt)
+      } catch (error) {
+        // The conflict rolls the whole batch back before any request to the mint.
+        if (!(error instanceof DaemonCounterSnapshotConflictError) || attempt === 2) throw error
+      }
+    }
+  }
+
+  async #receiveOutcomes(
+    sources: WalletProofImportSource[],
+    seed: Uint8Array,
+    wallet: CashuWalletLike,
+    receipt?: NativePaymentRequestReceiptBinding,
   ) {
     const fence = this.#getFence()
     const batch = await Promise.all(
@@ -378,7 +394,7 @@ export class DaemonDurableWalletReceiveCoordinator {
         const operation = serializeDurableWalletReceiveOperation({
           operationId: receipt
             ? `wallet-receive:request:${receipt.fingerprint}:${index}`
-            : `wallet-receive:${rootId}`,
+            : (await this.#outcomeReceive(rootId)).key,
           mintUrl,
           unit,
           asset: 'conditional',
@@ -410,13 +426,22 @@ export class DaemonDurableWalletReceiveCoordinator {
   }
 
   async replayOutcome(rootId: string, wallet: CashuWalletLike) {
+    const { key, id } = await this.#outcomeReceive(rootId)
+    if (id !== undefined) return this.#runOutcome('recover', key, id, wallet)
+  }
+
+  /** The holder can receive a token again after the mint finally refused the last attempt. */
+  async #outcomeReceive(rootId: string) {
     const fence = this.#getFence()
-    const key = 'wallet-receive:' + rootId
-    const record = await withDurableCustodyFencedRead(this.#storage, fence, this.#now(), (db) =>
-      new DurableCustodySqliteStore(db).getOperationByRetainedOperationKey(fence.scopeId, key),
-    )
-    if (!record) return
-    return this.#runOutcome('recover', key, record.operation.operationId, wallet)
+    for (let attempt = 0; ; attempt += 1) {
+      const key = `wallet-receive:${rootId}${attempt ? `:attempt-${attempt}` : ''}`
+      const record = await withDurableCustodyFencedRead(this.#storage, fence, this.#now(), (db) =>
+        new DurableCustodySqliteStore(db).getOperationByRetainedOperationKey(fence.scopeId, key),
+      )
+      const id = record?.operation.operationId
+      if (id === undefined || (await this.#loadRecord(id))?.reason !== 'keyset-changed')
+        return { key, id }
+    }
   }
 
   async #runOutcome(mode: 'execute' | 'recover', key: string, id: string, wallet: CashuWalletLike) {

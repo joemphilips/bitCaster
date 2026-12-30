@@ -1172,7 +1172,7 @@ async function dispatchCommand(
         secrets,
         deps,
         command.params,
-      )
+      ).finally(() => deps.triggerCustodyRecovery?.())
       if (received.asset.kind === 'Outcome') {
         await deps.onOutcomeProofsReceived?.(
           received.asset.conditionId,

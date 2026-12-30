@@ -206,7 +206,8 @@ async function inspect(a: RollAdapter, row: Roll) {
   const results: RollResult[] = []
   for (const link of row.orders) results.push(await a.result(row, link))
   const totals = rollTotals(row, results, old, next)
-  return { row, old, next, ended, totals, released: results.at(-1) === 'released' }
+  const last = row.orders.filter((_, i) => results[i] !== 'released').at(-1)?.kind
+  return { row, old, next, ended, totals, last, released: results.at(-1) === 'released' }
 }
 
 type Snapshot = Awaited<ReturnType<typeof inspect>>
@@ -220,10 +221,14 @@ async function scoreToBuy(a: RollAdapter) {
   return plan.kind === 'needs-top-up' ? plan.topUpScore : 0
 }
 
-function progress({ row, totals, released, ended }: Snapshot, running = false, purchaseScore = 0) {
+function progress(
+  { row, totals, last, released, ended }: Snapshot,
+  running = false,
+  purchaseScore = 0,
+) {
   const { recovering, ...amounts } = totals
   const saved = row.stopReason
-  const spent = !amounts.cash && row.orders.at(-1)?.kind === 'purchase'
+  const spent = !amounts.cash && last === 'purchase'
   const done =
     saved === 'done' || (amounts.sold === row.shares && (amounts.bought === amounts.goal || spent))
   const active = running && !ended
@@ -345,7 +350,7 @@ async function choose(
   const buy = rollSize(t.goal - t.bought, t.cash)
   const purchase = await quote(a, row, next, false, buy, t.cash, flow, signal)
   if (purchase) return purchase
-  if (!s.released && row.orders.at(-1)?.kind === 'sale') throw new RollError('too-small')
+  if (s.last === 'sale') throw new RollError('too-small')
   if (t.sold === row.shares) return null
   const sale = rollSize(row.shares - t.sold, await a.held(row.sourceConditionId, row.side))
   const order = await quote(a, row, old, true, sale, 0, flow, signal)

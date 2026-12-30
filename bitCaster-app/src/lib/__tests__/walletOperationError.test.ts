@@ -50,6 +50,16 @@ describe("walletOperationErrorMessage", () => {
     expect(walletOperationErrorMessage(error, en)).toBe("Could not decode this Cashu token.");
   });
 
+  it("tells the holder of a locked token what to ask for", () => {
+    const error = new TokenImportValidationError("locked_token", "This token is locked.");
+    expect(walletOperationErrorMessage(error, en)).toBe(
+      "This token is locked. Ask the sender for a token without a lock.",
+    );
+    expect(walletOperationErrorMessage(error, ja)).toBe(
+      "このトークンはロックされています。ロックのないトークンを送信者に依頼してください。",
+    );
+  });
+
   it("maps a spent token and another mint refusal without the mint detail", () => {
     expect(
       walletOperationErrorMessage(new MintOperationError(11001, "Token already spent"), en),

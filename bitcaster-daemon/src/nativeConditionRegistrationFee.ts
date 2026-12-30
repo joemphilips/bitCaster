@@ -102,7 +102,7 @@ export async function prepareNativeConditionRegistrationFee(
   return resumeExistingFeeTransfer(deps.coordinator, transfer, input)
 }
 
-/** Only a completed return permits a new payment. Keep any swap costs in the debit limit. */
+/** Only a completed return or a refused send permits a new payment. Keep any swap costs in the debit limit. */
 export async function currentNativeRegistrationFee(
   coordinator: FeeCoordinator,
   creationId: string,
@@ -112,6 +112,7 @@ export async function currentNativeRegistrationFee(
   for (let attempt = 0; ; attempt++) {
     const transferId = deriveNativeConditionRegistrationFeeTransferId(creationId, attempt)
     const saved = await coordinator.loadTransfer(transferId)
+    if (saved?.deliveryState === 'refused') continue
     if (saved?.deliveryState !== 'reclaimed') return { attempt, transferId, saved, costs }
     assertExactFeeTransfer(saved, {
       transferId,

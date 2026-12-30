@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { DurableOutgoingCashuTransfer } from '@bitcaster-market/client-sdk/durableOutgoingCashuTransfer'
 import {
+  currentNativeRegistrationFee,
   deriveNativeConditionRegistrationFeeTransferId,
   prepareNativeConditionRegistrationFee,
 } from '../src/nativeConditionRegistrationFee.ts'
@@ -218,6 +219,20 @@ test('partial and uncertain bearer outcomes remain pending without proofs', asyn
     assert.equal(result.kind, 'pending')
     assert.equal(result.feeProofs.length, 0)
   }
+})
+
+test('a refused send lets the creation pay again without swap costs', async () => {
+  const refused = {
+    ...makeTransfer(deriveNativeConditionRegistrationFeeTransferId('again'), 'prepared', 7, 1),
+    deliveryState: 'refused' as const,
+  }
+  const fixture = coordinatorFixture({ initial: refused })
+  assert.deepEqual(await currentNativeRegistrationFee(fixture.coordinator, 'again', MINT_URL), {
+    attempt: 1,
+    transferId: deriveNativeConditionRegistrationFeeTransferId('again', 1),
+    saved: null,
+    costs: 0,
+  })
 })
 
 function coordinatorFixture(

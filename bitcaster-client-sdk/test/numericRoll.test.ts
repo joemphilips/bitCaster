@@ -195,6 +195,28 @@ for (const shares of [2, 5]) {
   })
 }
 
+for (const shares of [2, 5]) {
+  test(`a released purchase does not end a move of ${shares} shares after its sale`, async () => {
+    const { a, run, orders, results } = wallet()
+    a.held = async () => shares
+    const place = a.place
+    a.place = async (r, o) => {
+      const reason = await place(r, o)
+      if (orders.length === 2) results[1] = 'released'
+      return reason
+    }
+    const p = await run()
+    assert.deepEqual([p.status, p.stopReason, p.bought], ['stopped', 'failed', 0])
+    a.fees = async () => ({ fees, headroom: 1_000_000 })
+    assert.equal((await readRolls(a))[0].status, 'stopped')
+    await assert.rejects(run(), { reason: 'too-small' })
+    assert.equal(orders.length, 2)
+    a.fees = async () => ({ fees, headroom: 5 })
+    assert.equal((await run()).status, 'done')
+    assert.equal(orders[2][0], 'Buy')
+  })
+}
+
 test('a sale with no net proceeds is too small even for the last part', async () => {
   const { a, run, results } = wallet()
   a.held = async () => 2

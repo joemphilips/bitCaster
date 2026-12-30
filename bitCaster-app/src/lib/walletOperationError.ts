@@ -92,6 +92,8 @@ function tokenImportMessageKey(code: TokenImportValidationErrorCode): string {
   switch (code) {
     case "invalid_token":
       return "topUp.ecash.errorDecode";
+    case "locked_token":
+      return "wallet.tokenLocked";
     case "encoded_too_large":
     case "proof_limit_exceeded":
     case "mint_limit_exceeded":
