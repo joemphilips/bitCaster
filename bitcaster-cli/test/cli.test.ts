@@ -112,7 +112,18 @@ test('bitcaster-cli command help includes usage and subcommand summaries', async
   assert.match(result.stdout, /Usage:/)
   assert.match(result.stdout, /wallet balance/)
   assert.match(result.stdout, /Commands:/)
-  assert.match(result.stdout, /receive(?: \[options\])?\s+Import a Cashu token/)
+  assert.match(result.stdout, /receive(?: \[options\])?\s+Swap a Cashu token/)
+  for (const args of [
+    ['wallet', 'receive'],
+    ['wallet', 'request', 'status'],
+  ]) {
+    const help = await execFileAsync(
+      join(import.meta.dirname, '..', 'src', 'main.ts'),
+      [...args, '--help'],
+      { env: process.env },
+    )
+    assert.match(help.stdout.replace(/\s+/g, ' '), /after mint fees/)
+  }
 })
 
 test('bitcaster-cli Score quote can be saved and reused for buy and status', async () => {

@@ -2018,7 +2018,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('receive')
-    .description('Import a Cashu token into the wallet.')
+    .description('Swap a Cashu token into the wallet. The amount shown is after mint fees.')
     .option('--token-file <path>', 'Owner-only file containing the Cashu token')
     .option('--condition-id <id>', 'Condition id for outcome-token imports')
     .option('--outcome-set <id>', 'Outcome set id for outcome-token imports')
@@ -2650,8 +2650,7 @@ function registerWalletRequestStatusAndRecovery(request: Command): void {
   const commands = [
     {
       operation: 'status',
-      description:
-        'Read one saved request: awaiting, pending, failed, or credited with exact amountMsat.',
+      description: 'Read the request status. The credited amountMsat is after mint fees.',
     },
     {
       operation: 'recover',

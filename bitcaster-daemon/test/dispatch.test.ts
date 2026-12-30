@@ -1064,7 +1064,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             new DurableCustodySqliteStore(database).getProof(fence.scopeId, canonicalProofId),
         )
         assert.equal(interruptedCanonical, null)
-        assert.equal(await genericReceiveOperationCount(), operationCountBefore)
+        assert.equal(await genericReceiveOperationCount(), operationCountBefore + 1)
         const firstResponse = await dispatch(request, dependencies())
         const replayResponse = await dispatch(request, dependencies())
 
@@ -1094,7 +1094,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
           unit: 'msat',
         })
         assert.ok(
-          state?.wallet.proofs.some(({ proof: item }) => item.secret === 'outcome-token-secret'),
+          !state?.wallet.proofs.some(({ proof: item }) => item.secret === 'outcome-token-secret'),
         )
         const canonicalPage = await withDaemonStateSqliteTransaction(profileDir(), (database) =>
           readAvailableCanonicalWalletProofPageFromDatabase(database, {
@@ -1112,10 +1112,21 @@ test('daemon dispatch persists wallet and order state', async (t) => {
         )
         assert.deepEqual(
           canonicalPage.proofs.map(({ proof: item }) => item.secret),
-          ['outcome-token-secret'],
+          state?.wallet.proofs
+            .filter((p) => p.proof.secret !== 'legacy-only-outcome-secret')
+            .map((p) => p.proof.secret),
         )
         const canonical = await withDaemonStateSqliteTransaction(profileDir(), (database) =>
-          new DurableCustodySqliteStore(database).getProof(fence.scopeId, canonicalProofId),
+          new DurableCustodySqliteStore(database).getProof(
+            fence.scopeId,
+            deriveDurableCustodyProofId({
+              scopeId: fence.scopeId,
+              normalizedMint: 'https://mint-a.example',
+              unit: 'msat',
+              keysetId: OUTCOME_KEYSET_ID,
+              secret: canonicalPage.proofs[0]!.proof.secret,
+            }),
+          ),
         )
         assert.equal(canonical?.signatureVerified, true)
         assert.equal(canonical?.dleqState, 'verified')
@@ -5107,6 +5118,20 @@ async function outcomeReceiveFixture(
       createCashuWallet() {
         return {
           async loadMint() {},
+          async completeSwap() {
+            throw Error('ordinary swap')
+          },
+          async completeConditionalSwap({
+            outputDataByLabel,
+          }: {
+            outputDataByLabel: { receive: OutputData[] }
+          }) {
+            return {
+              receive: outputDataByLabel.receive.map((o) =>
+                signedDleqProof(o, OUTCOME_PRIVATE_KEY, OUTCOME_KEYS),
+              ),
+            }
+          },
           async receive() {
             throw new Error('receive unused for outcome imports')
           },

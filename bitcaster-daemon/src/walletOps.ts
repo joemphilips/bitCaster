@@ -152,6 +152,7 @@ import { DurableWalletProofImportCoordinator } from './durableWalletProofImportC
 import { DaemonDurableOutgoingCashuCoordinator } from './durableOutgoingCashuCoordinator.ts'
 
 export interface CashuWalletLike {
+  keyChain?: Pick<CashuWallet['keyChain'], 'loadConditionalKeyset'>
   ensureOperableKeysets?(ids: string[]): Promise<void>
   loadMint(): Promise<void>
   receive(token: string, config?: { proofsWeHave?: Array<Pick<Proof, 'amount'>> }): Promise<Proof[]>
@@ -374,6 +375,8 @@ export async function receiveWalletToken(
     throw new Error('cashu token mint does not match daemon profile mint')
   }
   const asset = resolveReceiveAsset(metadata, validated.unit, validated.context)
+  if (asset.kind === 'Outcome' && validated.hasInactiveProofs)
+    throw new Error('The outcome keyset is inactive. Keep the token.')
   const decoded = await decodeTokenForProfile(validated.encodedToken, profile, asset, deps)
   const decodedMintUrl = decoded.mint || profile.mintUrl
   if (!decodedMintUrl) throw new Error('cashu token did not include a mint URL')
@@ -453,7 +456,6 @@ export async function prepareRegularWalletReceive(input: {
   })
 }
 
-/** Recover bounded active ordinary receives without creating a new output plan. */
 export async function recoverDurableWalletReceives(
   secrets: WalletOpsSecrets,
   deps: WalletOpsDependencies = {},
@@ -3088,22 +3090,30 @@ async function receiveOutcomeToken(
   if (!wallet.checkProofsStates) {
     throw new Error('cashu wallet does not support proof-state checks')
   }
-  await new DurableWalletProofImportCoordinator(
+  const received = await new DurableWalletProofImportCoordinator(
     profileDir(),
     deps.getCustodyFence,
     Date.now,
     deps.injectCustodyFault,
-  ).importOutcomeProofs({
+  ).receiveOutcomes({
+    receive: new DaemonDurableWalletReceiveCoordinator(
+      profileDir(),
+      deps.getCustodyFence,
+      deps.restoreOutputGroups ?? restoreOutputGroups,
+      Date.now,
+      deps.injectCustodyFault,
+    ),
+    wallet,
+    seed: Buffer.from(secrets.walletSeedHex, 'hex'),
+    inactive: hasInactiveProofs,
     mintUrl,
-    asset,
-    proofs,
-    keysets,
+    groups: [{ asset, proofs, keysets }],
     checkProofsStates: (items) => wallet.checkProofsStates!([...items]),
   })
   return {
     mintUrl,
-    amountMsat: sumProofs(proofs),
-    proofCount: proofs.length,
+    amountMsat: sumProofs(received),
+    proofCount: received.length,
     asset,
     unit: asset.unit,
     hasInactiveProofs,

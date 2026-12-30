@@ -1,4 +1,5 @@
 import { createSpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
+import { WalletProofImportSqlite } from '../src/walletProofImportSqlite.ts'
 import { readDaemonCounterSnapshots } from '../src/state.ts'
 import { createDaemonStateSqliteSession } from '../src/stateSqlite.ts'
 import { readActivityRows } from './nativeActivityTestHelpers.ts'
@@ -351,15 +352,16 @@ for (const remaining of [
     const f = await fixture()
     try {
       await f.create()
+      await saveLegacyReceipt(f)
       let commits = 0
       await assert.rejects(
         f
           .service({
             importFault: (phase) => {
-              if (phase === 'before-commit' && ++commits === 3) throw new Error('page crash')
+              if (phase === 'before-commit' && ++commits === 2) throw Error('page crash')
             },
           })
-          .receive(message(CONDITIONAL_PROOFS)),
+          .recover('request'),
         /page crash/,
       )
       const saved = await f.query((db) => ({
@@ -431,7 +433,7 @@ for (const remaining of [
         assert.equal((await f.service().status('request')).state, 'pending')
         assert.equal(await f.targetCount(), 0)
       }
-      assert.equal(f.counts.resolved, 1)
+      assert.equal(f.counts.resolved, 0)
       assert.equal(f.counts.prepared, 0)
     } finally {
       await f.close()
@@ -439,14 +441,14 @@ for (const remaining of [
   })
 }
 
-test('complete conditional acceptance rolls back source roots, page links, and receipt together', async () => {
+test('conditional acceptance rolls back counters, swaps and receipt together', async () => {
   const f = await fixture()
   try {
     await f.create()
     await assert.rejects(
       f
         .service({
-          importFault: (phase) => {
+          receiveFault: (phase) => {
             if (phase === 'before-commit') throw new Error('accept crash')
           },
         })
@@ -460,9 +462,10 @@ test('complete conditional acceptance rolls back source roots, page links, and r
         'wallet_proof_import_roots',
         'wallet_proof_import_pages',
         'custody_operations',
+        'custody_keyset_counters',
       ].map((table) => db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n),
     )
-    assert.deepEqual(counts, [0, 0, 0, 0, 0])
+    assert.deepEqual(counts, [0, 0, 0, 0, 0, 0])
     assert.equal((await f.service().status('request')).state, 'awaiting')
   } finally {
     await f.close()
@@ -558,6 +561,11 @@ async function fixture() {
     loadMint: async () => {},
     receive: async () => [],
     send: async () => ({ keep: [], send: [] }),
+    completeConditionalSwap: async ({
+      outputDataByLabel,
+    }: {
+      outputDataByLabel: { receive: OutputData[] }
+    }) => ({ receive: outputDataByLabel.receive.map(sign) }),
     completeSwap: async () => {
       counts.complete++
       if (control.failMint) throw new Error('mint unavailable')
@@ -721,16 +729,17 @@ for (const phase of ['before-commit', 'after-commit'] as const)
     const f = await fixture()
     t.after(f.close)
     await f.create()
+    await saveLegacyReceipt(f)
+    f.control.state = CheckStateEnum.SPENT
     let commits = 0
     await assert.rejects(
       f
         .service({
           importFault: (p) => {
-            f.control.state = CheckStateEnum.SPENT
-            if (p === phase && ++commits === 3) throw Error('stop')
+            if (p === phase && ++commits === 2) throw Error('stop')
           },
         })
-        .receive(message(CONDITIONAL_PROOFS)),
+        .recover('request'),
       /stop/,
     )
     const before = phase === 'before-commit'
@@ -764,7 +773,7 @@ for (const [kind, proofs] of [
       await assert.rejects(f.service().receive(message(proofs)), {
         message:
           other !== CheckStateEnum.SPENT
-            ? 'Part of the token was already spent, so nothing was received. Keep the token. The rest can still be in it.'
+            ? 'The mint reports 1 spent proof. Keep the token. Ask the sender to resend the rest.'
             : 'The token was already spent, so nothing was received.',
       })
       assert.deepEqual(f.control.batches, [2])
@@ -857,3 +866,48 @@ test('spent conditional receipt precedes a conflicting local proof', async (t) =
   )
   assert.equal((await f.service().status('other')).state, 'awaiting')
 })
+
+// Save the old page manifests before the first page is applied.
+async function saveLegacyReceipt(f: Awaited<ReturnType<typeof fixture>>) {
+  const { scopeId } = f.fence
+  for (const k of CONDITIONAL) {
+    const importer = new DurableWalletProofImportCoordinator(
+      f.directory,
+      () => f.fence,
+      Date.now,
+      (p) => {
+        if (p === 'after-commit') throw Error('manifest saved')
+      },
+    )
+    await assert.rejects(
+      importer.importOutcomeProofs({
+        mintUrl: MINT,
+        asset: {
+          kind: 'Outcome',
+          conditionId: k.identity.conditionId,
+          outcomeSetId: 'YES',
+          baseAsset: 'sat',
+          unit: 'msat',
+        },
+        keysets: [k],
+        proofs: CONDITIONAL_PROOFS.filter((p) => p.id === k.id),
+        checkProofsStates: async (p) => states(p, CheckStateEnum.UNSPENT),
+      }),
+      /manifest saved/,
+    )
+  }
+  await f.query((db) => {
+    const roots = db
+      .prepare('SELECT root_id FROM wallet_proof_import_roots ORDER BY proof_count DESC')
+      .all()
+    new NativePaymentRequestReceiptSqlite(db).bindConditional(
+      paymentRequestReceiptBinding({
+        scopeId,
+        requestId: 'request',
+        mintUrl: MINT,
+        proofs: CONDITIONAL_PROOFS,
+      }),
+      roots.map((row) => new WalletProofImportSqlite(db).load(scopeId, String(row.root_id))!),
+    )
+  })
+}

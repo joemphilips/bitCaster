@@ -94,6 +94,7 @@ const receiptQueues = new Map<string, Promise<unknown>>()
 
 /** Persisted request and receipt authority. This class has no relay or signer I/O. */
 export class NativePaymentRequestReceiptCoordinator {
+  readonly #seed: Uint8Array
   readonly #storage
   readonly #getFence: () => CustodyScopeFence
   readonly #now: () => number
@@ -113,6 +114,7 @@ export class NativePaymentRequestReceiptCoordinator {
     if (!/^[0-9a-f]{128}$/.test(input.walletSeedHex))
       throw new Error('payment request wallet seed is invalid')
     const seed = Buffer.from(input.walletSeedHex, 'hex')
+    this.#seed = seed
     this.#scopeId = deriveDurableCustodyScopeId({
       scopeKind: 'wallet',
       walletId: deriveDurableCustodyWalletId(seed),
@@ -305,7 +307,11 @@ export class NativePaymentRequestReceiptCoordinator {
                 ),
               })),
           )
-          await this.#dependencies.conditional.receivePaymentRequest({
+          await this.#dependencies.conditional.receiveOutcomes({
+            receive: this.#dependencies.receive,
+            seed: this.#seed,
+            wallet: await this.#dependencies.walletFor(this.#mintUrl),
+            inactive: validated.hasInactiveProofs,
             receipt: candidate,
             mintUrl: this.#mintUrl,
             groups: sources,
@@ -348,8 +354,8 @@ export class NativePaymentRequestReceiptCoordinator {
     if (receipt === null) return { state: 'awaiting', requestId }
     if (receipt.kind === 'regular') {
       const proofs = await this.#dependencies.receive.paymentRequestResult(requestId)
-      if (typeof proofs === 'string') return { state: 'failed', requestId, error: proofs }
       if (proofs === null) return { state: 'pending', requestId }
+      if (!Array.isArray(proofs)) return { state: 'failed', requestId, ...proofs }
       return {
         state: 'credited',
         requestId,

@@ -651,6 +651,14 @@ for (const version of [20, 21])
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
     assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1)
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 22)
+    for (const remaining of [1, 0]) {
+      const result = await f.coordinator().recover({
+        checkProofsStates: async (_mint, _asset, proofs) => unspent(proofs),
+      })
+      assert.equal(result.recoveredCount, 1)
+      assert.equal(result.pendingCount, remaining)
+    }
+    assert.equal(db.prepare('SELECT count(*) n FROM target_wallet_proofs').get()?.n, 35)
   })
 
 for (const phase of ['before-commit', 'after-commit'] as const)
@@ -803,11 +811,11 @@ for (const all of [true, false])
       result.error,
       all
         ? 'The token was already spent, so nothing was received.'
-        : 'Part of the token was already spent, so nothing was received. Keep the token. The rest can still be in it.',
+        : 'The mint reports 1 spent proof. Keep the token. Ask the sender to resend the rest.',
     )
     const reads = f.proofStateRequests.length
     assert.deepEqual(await run(), result)
-    assert.equal(f.proofStateRequests.length, reads)
+    assert.equal(f.proofStateRequests.length, reads + 1)
     assert.deepEqual(await readActivityRows(f.directory), [])
     await assertWalletUnlocked(f)
   })

@@ -2,7 +2,12 @@ import type { DatabaseSync } from 'node:sqlite'
 import { requireValidCashuProofs } from '@bitcaster-market/client-sdk/cashuProofAdmission'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
 import { isDeepStrictEqual } from 'node:util'
-import { SpentTokenError, refusalText } from './durableWalletReceiveCoordinator.ts'
+import type { DaemonDurableWalletReceiveCoordinator } from './durableWalletReceiveCoordinator.ts'
+import {
+  OutcomeReceiveError,
+  SpentTokenError,
+  refusalText,
+} from './durableWalletReceiveCoordinator.ts'
 import { CheckStateEnum, hashToCurve, Keyset, type Proof, type ProofState } from '@cashu/cashu-ts'
 import {
   assertDurableCustodyImmutableAuthorityMatches,
@@ -57,8 +62,6 @@ import {
 type OutcomeAsset = Extract<StoredProofAsset, { kind: 'Outcome' }>
 type VerifiedImportKeyset = DurableCustodyProofImportKeyset &
   Pick<DurableCustodyMintKeysetAuthority, 'inputFeePpk' | 'finalExpiry'>
-
-export class TokenAlreadyHeldError extends Error {}
 
 /** Imports externally received CTF proofs into both wallet and custody authority. */
 export class DurableWalletProofImportCoordinator {
@@ -157,8 +160,12 @@ export class DurableWalletProofImportCoordinator {
     }
   }
 
-  async receivePaymentRequest(input: {
-    readonly receipt: NativePaymentRequestReceiptBinding
+  async receiveOutcomes(input: {
+    readonly receive: DaemonDurableWalletReceiveCoordinator
+    readonly seed: Uint8Array
+    readonly wallet: import('./walletOps.ts').CashuWalletLike
+    readonly inactive: boolean
+    readonly receipt?: NativePaymentRequestReceiptBinding
     readonly mintUrl: string
     readonly groups: readonly {
       readonly asset: OutcomeAsset
@@ -168,21 +175,14 @@ export class DurableWalletProofImportCoordinator {
     readonly checkProofsStates: (
       proofs: readonly Pick<Proof, 'id' | 'secret'>[],
     ) => Promise<readonly ProofState[]>
-  }): Promise<void> {
+  }): Promise<Proof[]> {
     const scope = walletScope(this.#getFence())
     if (
-      scope.scopeId !== input.receipt.scopeId ||
+      (input.receipt && scope.scopeId !== input.receipt.scopeId) ||
       input.groups.length < 1 ||
       input.groups.length > 16
     )
       throw new Error('payment request import scope or group count is invalid')
-    const existing = await this.#read((database) =>
-      new NativePaymentRequestReceiptSqlite(database).assertCandidate(input.receipt),
-    )
-    if (existing !== null) {
-      await this.recoverPaymentRequest(input.receipt.requestId, input.checkProofsStates)
-      return
-    }
     const sources = input.groups.map((group) =>
       createOutcomeImportSource(scope, input.mintUrl, group.asset, group.proofs, group.keysets),
     )
@@ -194,26 +194,18 @@ export class DurableWalletProofImportCoordinator {
     const plans = sources.map((source) => ({ source, ...this.#prepare(source) }))
     for (const { source, keysets } of plans) verifyProofSignatures(source.proofs, keysets)
     const proofs = sources.flatMap((s) => s.proofs)
+    if (!input.receipt) {
+      const saved = await input.receive.replayOutcome(sources[0]!.rootId, input.wallet)
+      if (saved) return saved
+    }
+    if (input.inactive)
+      throw new OutcomeReceiveError('The outcome keyset is inactive. Keep the token.')
     await checkImportProofs(proofs, input.checkProofsStates, 'receipt')
-    for (const { source, pages } of plans)
-      await this.#preflightLocalConflicts(scope, source.mintUrl, source.asset, source.proofs, pages)
-    await withDurableCustodyUnitOfWork(
-      this.#storage,
-      this.#getFence(),
-      this.#now(),
-      (database) => {
-        const imports = new WalletProofImportSqlite(database)
-        for (const { source, pages } of plans) {
-          const operationIds = pages.map(({ prepared }) => prepared.record.operation.operationId)
-          if (imports.load(source.scopeId, source.rootId) !== null)
-            throw new TokenAlreadyHeldError('The wallet already has this token.')
-          imports.save(source, operationIds)
-        }
-        new NativePaymentRequestReceiptSqlite(database).bindConditional(input.receipt, sources)
-      },
-      this.#transactionOptions(),
-    )
-    for (const source of sources) await this.#resume(source, input.checkProofsStates, 2048)
+    for (const { source, pages } of plans) {
+      const { mintUrl, asset, proofs } = source
+      await this.#preflightLocalConflicts(scope, mintUrl, asset, proofs, pages, true)
+    }
+    return input.receive.receiveOutcomes(sources, input.seed, input.wallet, input.receipt)
   }
 
   async recoverPaymentRequest(
@@ -522,6 +514,7 @@ export class DurableWalletProofImportCoordinator {
       readonly prepared: PreparedDurableCustodyProofImport
       readonly proofs: readonly Proof[]
     }[],
+    receiving = false,
   ): Promise<void> {
     const fence = this.#getFence()
     if (walletScope(fence).scopeId !== scope.scopeId) {
@@ -555,6 +548,7 @@ export class DurableWalletProofImportCoordinator {
           })
           const existing = custody.getProof(scope.scopeId, proofId)
           if (existing === null) continue
+          if (receiving) throw new OutcomeReceiveError('The wallet already has this token.')
           if (operation === null) {
             throw new Error('cashu outcome proof conflicts with local canonical custody')
           }
@@ -961,7 +955,8 @@ export async function checkImportProofs(
     }
   }
   if (expected.size !== 0) throw new Error('cashu outcome proof state response is incomplete')
-  if (context === 'receipt' && spent) throw SpentTokenError.outcome(spent === proofs.length, false)
+  if (context === 'receipt' && spent)
+    throw SpentTokenError.outcome(spent === proofs.length, false, spent)
   if (pending) throw new Error('cashu outcome proof is not spendable: PENDING')
   return spent
 }

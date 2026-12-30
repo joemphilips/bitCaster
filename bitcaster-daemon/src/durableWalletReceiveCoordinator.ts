@@ -3,7 +3,10 @@ import {
   type PreparedDaemonWalletReceive,
 } from './speculativeWalletReceivePreparation.ts'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
-import { MintOperationError, type Proof } from '@cashu/cashu-ts'
+import { createSpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
+import { reserveAndConstructDurableSeedDerivedOutputs } from '@bitcaster-market/client-sdk/durableSeedDerivedOutputs'
+import type { WalletProofImportSource } from './walletProofImportSqlite.ts'
+import { splitAmount, MintOperationError, type Proof } from '@cashu/cashu-ts'
 import {
   applyDurableCustodyTransaction,
   type DurableCustodyOwnerAuthorization,
@@ -22,6 +25,7 @@ import {
   createDurableCustodyProofOperation,
 } from '@bitcaster-market/client-sdk/durableCustodyProofOperationRecord'
 import {
+  serializeDurableWalletReceiveOperation,
   requireDurableWalletOperationFromCustody,
   isReceiveAbort,
   type ReceiveAbortReason,
@@ -31,7 +35,11 @@ import {
   type DurableWalletReceiveOperation,
   type DurableWalletReceiveOperationSnapshot,
 } from '@bitcaster-market/client-sdk/durableWalletOperation'
-import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
+import {
+  amountToNumber,
+  computeInputFeeSubunitsForProofs,
+  sumProofs,
+} from '@bitcaster-market/client-sdk/proofSelection'
 import { createCustodyProofSqliteRowFromMaterial } from './custodyProofSqliteRow.ts'
 import { DurableCustodySqliteStore } from './durableCustodySqliteStore.ts'
 import { DurableCustodyTransactionSqlite } from './durableCustodyTransactionSqlite.ts'
@@ -43,6 +51,7 @@ import type { CustodyScopeFence } from './profileFencing.ts'
 import { createDaemonStateSqliteSession } from './stateSqlite.ts'
 import type { StateSqliteFaultPhase } from './stateSqlite.ts'
 import {
+  readDaemonCounterSnapshots,
   commitDaemonCounterTranscript,
   DaemonCounterSnapshotConflictError,
   admitExactAvailableWalletProofsFromDatabase,
@@ -72,9 +81,13 @@ export function refusalText(reason: ReceiveAbortReason, credited = false) {
     : spentMessage
 }
 
+export class OutcomeReceiveError extends Error {}
 export class SpentTokenError extends Error {
-  static outcome(all: boolean, credited: boolean) {
-    const message = refusalText(all ? 'recipient-spent' : 'partly-spent', credited)
+  static outcome(all: boolean, credited: boolean, spent?: number) {
+    const message =
+      spent && !all
+        ? `The mint reports ${spent} spent proof${spent === 1 ? '' : 's'}. Keep the token. Ask the sender to resend the rest.`
+        : refusalText(all ? 'recipient-spent' : 'partly-spent', credited)
     return new SpentTokenError(message, { cause: new MintOperationError(11001, message) })
   }
 }
@@ -113,7 +126,7 @@ export function abortSpentReceive(
   })
 }
 
-/** Fenced SQLite coordinator for the SDK's ordinary-wallet receive state machine. */
+/** Fenced SQLite coordinator for the SDK's wallet receive state machine. */
 export class DaemonDurableWalletReceiveCoordinator {
   readonly #storage
   readonly #getFence: () => CustodyScopeFence
@@ -201,17 +214,30 @@ export class DaemonDurableWalletReceiveCoordinator {
 
   /** Resume the saved operation. Do not prepare another output range. */
   async resumePaymentRequest(requestId: string, wallet: CashuWalletLike): Promise<void> {
-    const { receipt, operation, loaded } = await this.#loadPaymentRequest(requestId)
-    if (loaded.record.operation.state === 'aborted') return
-    await this.#run('recover', operation.operationId, receipt.operationId, wallet)
+    for (const { id, operation, loaded } of await this.#loadPaymentRequest(requestId)) {
+      if (loaded.record.operation.state !== 'aborted')
+        await this.#run('recover', operation.operationId, id, wallet)
+    }
   }
 
-  async paymentRequestResult(requestId: string): Promise<readonly Proof[] | string | null> {
-    const { loaded } = await this.#loadPaymentRequest(requestId)
-    if (loaded.record.operation.state === 'aborted') return refusalText(loaded.reason)
-    return loaded.record.operation.result.state === 'applied'
-      ? this.#verifiedProofs(loaded.record, loaded.exactAuthority, loaded.exactResult)
-      : null
+  async paymentRequestResult(requestId: string) {
+    const rows = await this.#loadPaymentRequest(requestId)
+    const proofs: Proof[] = []
+    let failure: ReceiveAbortReason | undefined
+    for (const { loaded } of rows) {
+      if (loaded.record.operation.state === 'aborted') failure = loaded.reason
+      else if (loaded.record.operation.result.state !== 'applied') return null
+      else
+        proofs.push(
+          ...this.#verifiedProofs(loaded.record, loaded.exactAuthority, loaded.exactResult),
+        )
+    }
+    if (failure)
+      return {
+        error: refusalText(failure, proofs.length > 0),
+        ...(rows.length > 1 ? { amountMsat: sumProofs(proofs) } : {}),
+      }
+    return proofs
   }
 
   async #loadPaymentRequest(requestId: string) {
@@ -227,17 +253,32 @@ export class DaemonDurableWalletReceiveCoordinator {
     )
     if (receipt === null || receipt.kind !== 'regular')
       throw new Error('payment request regular receipt is missing')
-    const loaded = await this.#loadRecord(receipt.operationId)
-    if (loaded === null) throw new Error('payment request receive operation is missing')
-    const operation = this.#operationFromRecord(loaded.record, loaded.exactAuthority)
+    const sql =
+      'SELECT operation_id FROM custody_operations WHERE scope_id=? AND retained_operation_key GLOB ?'
+    // The receipt points to the first swap. Its fingerprint binds every group.
+    const pattern = `wallet-receive:request:${receipt.fingerprint}:*`
+    const fence = this.#getFence()
+    const ids = await withDurableCustodyFencedRead(this.#storage, fence, this.#now(), (db) =>
+      db.prepare(sql).all(receipt.scopeId, pattern),
+    )
+    const rows = []
+    const keys = new Set(ids.map((row) => String(row.operation_id)))
+    for (const id of keys.add(receipt.operationId)) {
+      const loaded = await this.#loadRecord(id)
+      if (!loaded) throw new Error('payment request receive operation is missing')
+      const operation = this.#operationFromRecord(loaded.record, loaded.exactAuthority)
+      rows.push({ id, loaded, operation })
+    }
+
+    const operations = rows.map((row) => row.operation)
     await withDurableCustodyFencedRead(this.#storage, this.#getFence(), this.#now(), (database) =>
       new NativePaymentRequestReceiptSqlite(database).bindRegular(
         receipt,
         receipt.operationId,
-        operation,
+        ...operations,
       ),
     )
-    return { receipt, loaded, operation }
+    return rows
   }
 
   async recover(input: {
@@ -299,17 +340,105 @@ export class DaemonDurableWalletReceiveCoordinator {
     }
   }
 
-  async #bind(
-    prepared: PreparedDaemonWalletReceive,
+  async receiveOutcomes(
+    sources: WalletProofImportSource[],
+    seed: Uint8Array,
     wallet: CashuWalletLike,
     receipt?: NativePaymentRequestReceiptBinding,
+  ) {
+    const fence = this.#getFence()
+    const batch = await Promise.all(
+      sources.map(async ({ mintUrl, keysets, proofs, rootId }, index) => {
+        const keyset = keysets[0]!
+        const keysetId = keyset.id
+        const unit = 'msat'
+        const net =
+          sumProofs(proofs) -
+          computeInputFeeSubunitsForProofs(proofs, { [keysetId]: keyset.inputFeePpk })
+        if (net <= 0)
+          throw new OutcomeReceiveError('The receive fee consumes this outcome. Keep the token.')
+        if (keyset.finalExpiry !== null && keyset.finalExpiry * 1000 < this.#now())
+          throw new OutcomeReceiveError('The outcome keyset expired. Keep the token.')
+        const transcript = createSpeculativeCounterTranscript(
+          await readDaemonCounterSnapshots({
+            storage: this.#storage,
+            mutation: { fence, observedAtMs: this.#now() },
+            keysetIds: [keysetId],
+            binding: { normalizedMint: mintUrl, unit },
+          }),
+        )
+        const { outputData, plan } = await reserveAndConstructDurableSeedDerivedOutputs({
+          seed,
+          counterSource: transcript.counterSource,
+          keyset,
+          amounts: splitAmount(net, keyset.keys).map(amountToNumber),
+        })
+        const { counterStart, counterCount } = plan
+        const outputDataByLabel = { receive: [...outputData] }
+        const operation = serializeDurableWalletReceiveOperation({
+          operationId: receipt
+            ? `wallet-receive:request:${receipt.fingerprint}:${index}`
+            : `wallet-receive:${rootId}`,
+          mintUrl,
+          unit,
+          asset: 'conditional',
+          inputFeePpk: keyset.inputFeePpk,
+          preview: { keysetId, inputs: [...proofs], outputDataByLabel },
+          derivationRange: { keysetId, counterStart, counterCount },
+        })
+        return this.#plan({ operation, transcript }, wallet, keysets)
+      }),
+    )
+    const operations = batch.map((p) => p.operation)
+    const now = this.#now()
+    await withDurableCustodyUnitOfWork(
+      this.#storage,
+      fence,
+      now,
+      (db) => {
+        for (const plan of batch) plan.bind(db, now)
+        const receipts = new NativePaymentRequestReceiptSqlite(db)
+        if (receipt) receipts.bindRegular(receipt, batch[0]!.id, ...operations)
+      },
+      this.#transactionOptions(),
+    )
+    if (!receipt)
+      return this.#runOutcome('execute', operations[0]!.operationId, batch[0]!.id, wallet)
+    for (const { id, operation } of batch)
+      await this.#run('execute', operation.operationId, id, wallet)
+    return []
+  }
+
+  async replayOutcome(rootId: string, wallet: CashuWalletLike) {
+    const fence = this.#getFence()
+    const key = 'wallet-receive:' + rootId
+    const record = await withDurableCustodyFencedRead(this.#storage, fence, this.#now(), (db) =>
+      new DurableCustodySqliteStore(db).getOperationByRetainedOperationKey(fence.scopeId, key),
+    )
+    if (!record) return
+    return this.#runOutcome('recover', key, record.operation.operationId, wallet)
+  }
+
+  async #runOutcome(mode: 'execute' | 'recover', key: string, id: string, wallet: CashuWalletLike) {
+    const result = await this.#run(mode, key, id, wallet)
+    if (isReceiveAbort(result))
+      throw new SpentTokenError(refusalText(result.state), { cause: result.cause })
+    if (result.state === 'nonterminal') throw new Error('Outcome receive is pending.')
+    return [...result.proofs]
+  }
+
+  #plan(
+    prepared: PreparedDaemonWalletReceive,
+    wallet: CashuWalletLike,
+    keysets?: WalletProofImportSource['keysets'],
+    receipt?: NativePaymentRequestReceiptBinding,
     existingOnly = false,
-  ): Promise<{ custodyOperationId: string; operationId: string; mode: 'execute' | 'recover' }> {
+  ) {
     const operation = prepared.operation
     const custody = toDurableCustodyProofOperationInput(operation)
     const authority = prepareDurableCustodyMintOperationAuthority({
       operation: custody,
-      keysets: receiveKeysets(custody, wallet),
+      keysets: keysets ?? receiveKeysets(custody, wallet),
     })
     const scope = walletScope(this.#getFence())
     const record = createDurableCustodyProofOperation({
@@ -326,13 +455,11 @@ export class DaemonDurableWalletReceiveCoordinator {
         privateMaterial: authority.exactAuthority,
       },
     })
-    const observedAtMs = this.#now()
     const fence = this.#getFence()
-    return withDurableCustodyUnitOfWork(
-      this.#storage,
-      fence,
-      observedAtMs,
-      (database) => {
+    return {
+      operation,
+      id: record.operation.operationId,
+      bind: (database: import('node:sqlite').DatabaseSync, observedAtMs: number) => {
         const store = new DurableCustodySqliteStore(database)
         if (receipt !== undefined) {
           const receipts = new NativePaymentRequestReceiptSqlite(database)
@@ -352,6 +479,7 @@ export class DaemonDurableWalletReceiveCoordinator {
         }
         const existing = store.getOperation(record.operation.operationId)
         if (existing !== null) {
+          if (keysets) throw new OutcomeReceiveError('The wallet already has this token.')
           assertDurableCustodyMintOperationAuthority(existing, authority.exactAuthority)
           if (receipt !== undefined)
             new NativePaymentRequestReceiptSqlite(database).bindRegular(
@@ -397,6 +525,23 @@ export class DaemonDurableWalletReceiveCoordinator {
           mode: 'execute' as const,
         }
       },
+    }
+  }
+
+  async #bind(
+    prepared: PreparedDaemonWalletReceive,
+    wallet: CashuWalletLike,
+    receipt?: NativePaymentRequestReceiptBinding,
+    existingOnly = false,
+  ): Promise<{ custodyOperationId: string; operationId: string; mode: 'execute' | 'recover' }> {
+    const plan = this.#plan(prepared, wallet, undefined, receipt, existingOnly)
+    const observedAtMs = this.#now()
+    const fence = this.#getFence()
+    return withDurableCustodyUnitOfWork(
+      this.#storage,
+      fence,
+      observedAtMs,
+      (db) => plan.bind(db, observedAtMs),
       existingOnly ? {} : this.#transactionOptions(),
     )
   }
@@ -407,7 +552,7 @@ export class DaemonDurableWalletReceiveCoordinator {
     custodyOperationId: string,
     wallet: CashuWalletLike,
   ) {
-    if (!wallet.completeSwap || !wallet.checkProofsStates) {
+    if (!wallet.checkProofsStates) {
       throw new Error('cashu wallet does not support durable receive recovery')
     }
     const input: DurableWalletReceiveExecutionInput = {
@@ -415,7 +560,11 @@ export class DaemonDurableWalletReceiveCoordinator {
       settle: 'receive',
       operationId,
       wallet: {
-        completeSwap: wallet.completeSwap.bind(wallet),
+        completeSwap: (preview) => wallet.completeSwap!(preview),
+        completeConditionalSwap: async (preview) => {
+          await wallet.keyChain?.loadConditionalKeyset(preview.keysetId)
+          return wallet.completeConditionalSwap!(preview)
+        },
         checkProofsStates: wallet.checkProofsStates.bind(wallet),
       },
       store: {
@@ -530,6 +679,13 @@ export class DaemonDurableWalletReceiveCoordinator {
     if (loaded.record.operation.result.state !== 'verified-staged') {
       throw new Error('daemon wallet receive result is not staged')
     }
+    const { record, exactAuthority } = loaded
+    const { identity } = assertDurableCustodyMintOperationAuthority(record, exactAuthority)
+      .keysets[0]!
+    const outcome =
+      identity.kind === 'conditional'
+        ? { conditionId: identity.conditionId, outcomeSetId: identity.outcomeCollection }
+        : null
     const verified = readDurableCustodyVerifiedMintResult({
       record: loaded.record,
       exactAuthority: loaded.exactAuthority,
@@ -552,13 +708,13 @@ export class DaemonDurableWalletReceiveCoordinator {
             unit: receiveUnitFromRecord(current),
             material,
             baseAsset: 'sat',
-            conditionId: null,
-            outcomeSetId: null,
+            conditionId: outcome?.conditionId ?? null,
+            outcomeSetId: outcome?.outcomeSetId ?? null,
             productBinding: null,
             signatureVerified: true,
             dleqState,
             nut07State: 'UNSPENT',
-            selectability: 'retained',
+            selectability: outcome ? 'selectable' : 'retained',
             storageClass: current.operation.proofStorage.storageClass,
             reservationOperationId: null,
             revision: 0,
@@ -608,7 +764,9 @@ export class DaemonDurableWalletReceiveCoordinator {
           admitExactAvailableWalletProofsFromDatabase(database, {
             mintUrl: current.operation.custodyContext.normalizedMint,
             proofs: [proof],
-            asset: { kind: 'sats', baseAsset: 'sat', unit: receiveUnitFromRecord(current) },
+            asset: outcome
+              ? { kind: 'Outcome', ...outcome, unit: 'msat', baseAsset: 'sat' }
+              : { kind: 'sats', baseAsset: 'sat', unit: receiveUnitFromRecord(current) },
             nowMs: observedAtMs,
           })
         }

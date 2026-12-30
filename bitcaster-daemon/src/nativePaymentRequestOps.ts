@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { isLoopbackHttpUrl } from '@bitcaster-market/client-sdk'
 import { canonicalizeTokenImportMintUrl } from '@bitcaster-market/client-sdk/tokenImportValidation'
-import { SpentTokenError } from './durableWalletReceiveCoordinator.ts'
+import { SpentTokenError, OutcomeReceiveError } from './durableWalletReceiveCoordinator.ts'
 import { DaemonDurableWalletReceiveCoordinator } from './durableWalletReceiveCoordinator.ts'
-import { TokenAlreadyHeldError } from './durableWalletProofImportCoordinator.ts'
 import { DurableWalletProofImportCoordinator } from './durableWalletProofImportCoordinator.ts'
 import {
   NativePaymentRequestReceiptCoordinator,
@@ -170,7 +169,7 @@ export class NativePaymentRequestOps {
     try {
       return await this.#coordinator.receive(content)
     } catch (error) {
-      if (error instanceof SpentTokenError || error instanceof TokenAlreadyHeldError) throw error
+      if (error instanceof SpentTokenError || error instanceof OutcomeReceiveError) throw error
       throw new Error('native payment request receive failed')
     }
   }
