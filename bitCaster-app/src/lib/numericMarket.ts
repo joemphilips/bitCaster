@@ -68,6 +68,12 @@ export function futuresFeedTitle(
   return asset && `${t(`futures.assets.${asset}`)} ${rangeLeverage(facts)}x`;
 }
 
+/** "Long" or "Short" for the two outcomes of a price market. Null for each other outcome. */
+export function futuresSide(outcome: string, t: (key: string) => string): string | null {
+  if (outcome === "HI") return t("trade.long");
+  return outcome === "LO" ? t("trade.short") : null;
+}
+
 /** The current market of each range of one asset, the highest leverage first. */
 export function marketsOfAsset(markets: readonly NumericMarketDetail[], asset: FuturesAsset) {
   return markets

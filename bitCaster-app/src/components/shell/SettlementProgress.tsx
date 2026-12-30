@@ -41,6 +41,7 @@ import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/no
 import { binaryTradeOutcome } from "@/components/market-detail/commentTradePresentation";
 import { splitMarketId } from "@/lib/orderStatus";
 import { marketLabel, useMarketTitles } from "@/hooks/useMarketTitles";
+import { futuresSide } from "@/lib/numericMarket";
 import { isLocalCtfRangeOrderRefusal } from "@/lib/ctfRangeOrderLifecycle";
 import {
   settlementEntryDisplay,
@@ -516,7 +517,9 @@ function TradeEntry({
   const complement = entry.tokenSide === "Complement";
   const outcome =
     binaryTradeOutcome(name, complement) ??
-    (complement ? t("settlementProgress.notOutcome", { outcome: name }) : name);
+    (complement
+      ? t("settlementProgress.notOutcome", { outcome: name })
+      : (futuresSide(name, t) ?? name));
   const side = entry.side ? t(`settlementProgress.sideOutcome.${entry.side}`, { outcome }) : null;
   return (
     <li

@@ -49,7 +49,7 @@ import { TRADE_COMMENT_MAX_LENGTH } from "@bitcaster/client-sdk/tradeComment";
 import { DepositStep } from "@/components/market-creation/DepositStep";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
-import { formatIndexValue, positionLeverage } from "@/lib/numericMarket";
+import { formatIndexValue, futuresSide, positionLeverage } from "@/lib/numericMarket";
 import { resolveOutcomeSets } from "@/lib/outcomeSets";
 import { tradeFeasibilityMessageKey } from "./tradeFeasibilityMessage";
 import { WalletRecoveryStatusRow } from "@/components/shared/WalletRecoveryStatusRow";
@@ -641,13 +641,14 @@ function formatFeeAmount(
   value: string | number | bigint,
   asset: TradeFeeFacts["settlementAsset"],
   divisibility: number,
-  conditionalLabel: string,
+  t: (key: string) => string,
 ): string {
   switch (asset.kind) {
     case "regular":
       return formatMsatSubunits(value);
     case "conditional": {
-      return `${formatConditionalShareAmount(BigInt(value), divisibility)} ${conditionalLabel} (${asset.outcomeCollection})`;
+      const outcome = futuresSide(asset.outcomeCollection, t) ?? asset.outcomeCollection;
+      return `${formatConditionalShareAmount(BigInt(value), divisibility)} ${t("trade.conditionalShares")} (${outcome})`;
     }
     default:
       throw new Error("Unsupported fee asset");
@@ -691,8 +692,9 @@ function TradeFeeBreakdown({
   onOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const feeTotals = summarizeCtfRangeOrderFees(feeFacts);
-  const conditionalLabel = t("trade.conditionalShares");
+  const feeTotals = summarizeCtfRangeOrderFees(feeFacts).filter(
+    ({ asset, amountSubunits }) => asset.kind === "regular" || amountSubunits > 0n,
+  );
   const summary = feeTotals.map(({ asset, amountSubunits }) => ({
     asset,
     amountSubunits: asset.kind === "regular" ? amountSubunits + firstTradeFee : amountSubunits,
@@ -719,7 +721,7 @@ function TradeFeeBreakdown({
                   : undefined
               }
             >
-              {formatFeeAmount(fee.amountSubunits, fee.asset, divisibility, conditionalLabel)}
+              {formatFeeAmount(fee.amountSubunits, fee.asset, divisibility, t)}
             </span>
           </React.Fragment>
         ))}
@@ -731,7 +733,7 @@ function TradeFeeBreakdown({
             data-testid={`${testIdPrefix}-mint-fee${asset.kind === "regular" ? "" : `-${asset.outcomeCollection}`}`}
             className="min-w-0 break-words text-right text-slate-600 dark:text-slate-300"
           >
-            {formatFeeAmount(amountSubunits, asset, divisibility, conditionalLabel)}
+            {formatFeeAmount(amountSubunits, asset, divisibility, t)}
           </span>
         </div>
       ))}

@@ -995,6 +995,33 @@ describe("TradingPanel", () => {
       />
     );
 
+    it.each([
+      ["0", null],
+      ["2000", "0.002 conditional shares (Short)"],
+    ])("shows a fee of %s in Short tokens under the name of the side", (fee, shares) => {
+      const short = { ...conditionalAsset, outcomeCollection: "LO" };
+      render(
+        panel({
+          tradeSelection: { side: "lo" },
+          tradeAmount: 1,
+          tradePreview: readyPreview({ quotePaymentSubunits: 500_000 }),
+          tradeFeeFacts: feeFacts({
+            settlementInputFeeSubunits: "100",
+            sourcePreparationFeeSubunits: fee,
+            consolidationFeeSubunits: "0",
+            sourcePreparationAsset: short,
+            consolidationAsset: short,
+            sourceMode: "conditional-keyset-swap",
+          }),
+          feeConsentCurrent: true,
+          tradeSide: "Sell",
+        }),
+      );
+      const summary = `Fees: 0.100 sats${shares ? `; ${shares}` : ""}`;
+      expect(screen.getByTestId("trade-fee-summary").textContent).toBe(summary);
+      expect(screen.queryByTestId("trade-mint-fee-LO")?.textContent ?? null).toBe(shares);
+    });
+
     it("offers both directions with the price and the leverage of a new position", () => {
       const onTradeSelect = vi.fn();
       const { rerender } = render(panel({ onTradeSelect }));
