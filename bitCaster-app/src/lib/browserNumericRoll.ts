@@ -1,4 +1,5 @@
 import { liveQuery } from "dexie";
+import i18n from "@/i18n";
 import * as sdk from "@bitcaster/client-sdk/numericRoll";
 import { readNumericMarketEntry } from "@bitcaster/client-sdk/numericMarket";
 import { NUMERIC_MARKET_DIVISIBILITY as divisibility } from "@bitcaster/client-sdk/marketUnits";
@@ -11,6 +12,8 @@ import { amountToNumber } from "@bitcaster/client-sdk/proofSelection";
 import { decodeCtfRangeOrderFeeConsentArtifact } from "@bitcaster/client-sdk/ctfRangeOrderJournal";
 import { browserRollStore, readCtfRangePreparation } from "@/stores/ctf-range-order-db";
 import { db, type BitcasterDB } from "@/stores/proof-db";
+import { rememberMarketTitle } from "@/hooks/useMarketTitles";
+import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useWalletStore } from "@/stores/wallet";
 import * as profile from "./browserWalletProfile";
 import * as range from "./browserCtfRangeOrderCoordinator";
@@ -19,6 +22,7 @@ import { publishBrowserCtfRangeRecoveryWake } from "./browserCtfRangeOrderRecove
 import { readCanonicalMarketSellHoldings } from "./canonicalSellHoldings";
 import { createAuthenticatedBrowserEngineClient } from "./markets";
 import { ensureParticipationScoreForNextMatch } from "./participationScorePayment";
+import { futuresTitle } from "./numericMarket";
 import { normalizeUrl } from "./url";
 
 function waitForTerminal(database: BitcasterDB, scopeId: string, id: string, signal: AbortSignal) {
@@ -148,8 +152,11 @@ function adapter(
       try {
         const clientOrderId = crypto.randomUUID();
         if (!signal.aborted && current()) {
-          await orders.submitBrowserCtfRangeOrder({
-            market: marketFor(ticket.marketId),
+          const market = marketFor(ticket.marketId);
+          const marketTitle = futuresTitle(market.numeric, i18n.t) ?? undefined;
+          if (marketTitle) rememberMarketTitle(ticket.marketId, marketTitle);
+          const { orderId } = await orders.submitBrowserCtfRangeOrder({
+            market,
             ticket,
             clientOrderId,
             mintUrl: mint,
@@ -157,6 +164,21 @@ function adapter(
             consentedFeeFacts: fees,
             signal,
             roll: { row, rollDeadline, retryReady },
+          });
+          // Like each other order: the order hub reports its end, and the history gets its trade.
+          usePendingTradesStore.getState().add({
+            orderId,
+            walletId: profile.browserWalletIdFromMnemonic(mnemonic)!,
+            marketId: ticket.marketId,
+            marketTitle,
+            clientOrderId,
+            baseAsset: "sat",
+            divisibility,
+            side: ticket.request.side,
+            tokenSide: ticket.request.tokenSide,
+            priceSubunits: ticket.request.price,
+            amountSubunits: ticket.request.amountSubunits,
+            submittedAt: Date.now(),
           });
         } else return "interrupted";
       } catch (e) {

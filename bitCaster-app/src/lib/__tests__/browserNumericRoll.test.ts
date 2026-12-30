@@ -4,6 +4,7 @@ import { deriveConditionalKeysetId } from "@cashu/cashu-ts";
 import { loadCtfRangeMintMetadata } from "@bitcaster/client-sdk/ctfRangeMintMetadata";
 import { buildPersistedCtfRangeOrderPreparation } from "@bitcaster/client-sdk/ctfRangeOrderProtocol";
 import { createCtfRangePreparationIntent } from "@bitcaster/client-sdk/ctfRangeOrderCounterPreparation";
+import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { BrowserWalletCounterDexieStore } from "@/stores/browser-wallet-counter-db";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { ctfNumericConditionId } from "@bitcaster/client-sdk/ctfNumericCondition";
@@ -34,6 +35,7 @@ import {
   reserveRollOrder,
 } from "@/stores/ctf-range-order-db";
 import {
+  browserWalletIdFromMnemonic,
   setActiveBrowserWalletProfile,
   requireActiveBrowserWalletScopeId,
 } from "../browserWalletProfile";
@@ -179,11 +181,13 @@ async function submit(input: BrowserCtfRangeOrderSubmission) {
   sent.push(rangeOperationId);
   if (answer === "uncertain")
     throw new BrowserCtfRangeOrderError("order-submission-uncertain", "uncertain");
-  if (answer === "accepted") return;
+  const accepted = { orderId: "order-" + rangeOperationId };
+  if (answer === "accepted") return accepted;
   if (answer !== "filled") released.add(rangeOperationId);
   await terminal(rangeOperationId);
   if (answer === "refused")
     throw new BrowserCtfRangeOrderError("order-submission-rejected", "refused");
+  return accepted;
 }
 
 beforeEach(async () => {
@@ -299,6 +303,30 @@ it("rolls in parts with exact cash, fresh limits and only selectable whole share
   });
   expect(mock.wake).toHaveBeenCalledWith({ scopeId });
   checkOrders();
+});
+
+it("registers each accepted order for the order hub and the history", async () => {
+  usePendingTradesStore.setState({ byOrderId: {} });
+  answers = ["filled", "refused"];
+  expect(await execute()).toMatchObject({ status: "stopped", sold: 3, bought: 0 });
+  expect(await execute()).toMatchObject(done);
+  const accepted = mock.submit.mock.calls
+    .map(([{ ticket, clientOrderId }], i) => ({
+      orderId: "order-" + sent[i],
+      walletId: browserWalletIdFromMnemonic(mock.wallet.mnemonic),
+      marketId: ticket.marketId,
+      clientOrderId,
+      side: ticket.request.side,
+      tokenSide: ticket.request.tokenSide,
+      amountSubunits: ticket.request.amountSubunits,
+      divisibility: face,
+    }))
+    .filter((_, i) => i !== 1);
+  const registered = Object.values(usePendingTradesStore.getState().byOrderId);
+  expect(accepted).toHaveLength(4);
+  expect(registered).toHaveLength(4);
+  expect(registered).toEqual(accepted.map((order) => expect.objectContaining(order)));
+  expect(registered.every((order) => order.marketTitle?.endsWith(" 1x"))).toBe(true);
 });
 
 it.each(["before sale", "saved sale", "after answer", "before purchase", "in purchase"])(
