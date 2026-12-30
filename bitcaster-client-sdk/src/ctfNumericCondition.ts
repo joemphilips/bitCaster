@@ -175,6 +175,7 @@ export function requireNumericRegistrationOfMint(
     facts.precision !== condition.precision ||
     facts.oraclePubkey !== condition.oraclePublicKey ||
     facts.oracleEventId !== condition.eventId ||
+    !condition.eventId.startsWith(`${facts.feed}-${facts.slot}-`) ||
     facts.unit !== condition.valueUnit ||
     typeof facts.endsAt !== 'string' ||
     Date.parse(facts.endsAt) !== condition.eventMaturityEpoch * 1_000

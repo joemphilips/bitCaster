@@ -518,7 +518,7 @@
     "confirmLimitBuy": "Place Limit Order for {{amount}}",
     "confirmLimitSell": "Place Sell Limit Order for {{amount}}",
     "submittingOrder": "Submitting order...",
-    "waitingForQuotes": "Waiting for the order book…",
+    "waitingForQuotes": "Waiting for a new price…",
     "stoppingQuoteWait": "Stopping the wait…",
     "stopWaiting": "Stop waiting",
     "quoteWaitRecovery": "We will retry your unchanged order for up to a minute. Stopping may still require wallet recovery.",

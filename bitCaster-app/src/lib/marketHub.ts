@@ -376,7 +376,11 @@ function buildConnection(): HubConnection {
   // Order-book updates are public — no NIP-98 needed on this hub.
   const conn = new HubConnectionBuilder()
     .withUrl(HUB_URL)
-    .withAutomaticReconnect([0, 2000, 5000, 10000, 30000])
+    .withAutomaticReconnect({
+      // An update of the engine takes many minutes, so an open page never stops to try.
+      nextRetryDelayInMilliseconds: ({ previousRetryCount: tries }) =>
+        [0, 2_000, 5_000, 10_000][tries] ?? 30_000,
+    })
     .build();
 
   conn.on("OrderBookUpdated", (snapshot: OrderBookSnapshot) => {

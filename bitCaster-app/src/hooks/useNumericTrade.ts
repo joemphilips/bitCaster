@@ -18,6 +18,7 @@ import {
   activeBrowserWalletScopeId,
   browserWalletIdFromMnemonic,
 } from "@/lib/browserWalletProfile";
+import { BrowserCtfRangeOrderError } from "@/lib/browserCtfRangeOrderCoordinator";
 import {
   previewBrowserCtfRangeOrderScore,
   type BrowserCtfRangeOrderScorePreview,
@@ -109,6 +110,17 @@ export function useNumericTrade({
   const [submitted, setSubmitted] = useState<SubmittedTradeOrder | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const [quoteRefreshWait, setQuoteRefreshWait] = useState<"waiting" | "stopping" | null>(null);
+  // Only a waiting order has a controller here. An order on its way ends without the page.
+  const waiting = useRef<AbortController>(null);
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+      waiting.current?.abort();
+    };
+  }, []);
   // A new value reads the fees and the Participation Score again.
   const [attempt, setAttempt] = useState(0);
   const [topUp, setTopUp] = useState<{ deficit: number } | null>(null);
@@ -225,6 +237,7 @@ export function useNumericTrade({
     setSubmitting(true);
     setNotice(null);
     const clientOrderId = crypto.randomUUID();
+    const controller = new AbortController();
     const walletId = browserWalletIdFromMnemonic(mnemonic);
     try {
       if (walletId === null) throw new Error("The active wallet is unavailable.");
@@ -235,6 +248,13 @@ export function useNumericTrade({
         mnemonic,
         consentedFeeFacts: feeFacts,
         reviewedPurchaseScore: costView.scoreCost?.purchaseScore ?? 0,
+        signal: controller.signal,
+        onQuotesRefreshing: () => {
+          // Nobody can stop the order after the user left the page.
+          if (left.current) return controller.abort();
+          waiting.current = controller;
+          setQuoteRefreshWait("waiting");
+        },
       });
       if (order === null) {
         const message = refusalText(last.numeric, t) ?? t("trade.numericRefusal.moved");
@@ -277,11 +297,20 @@ export function useNumericTrade({
         },
       );
     } catch (error) {
+      // The user stopped the order, and the engine refused nothing.
+      if (
+        controller.signal.aborted &&
+        error instanceof BrowserCtfRangeOrderError &&
+        error.code === "order-submission-rejected"
+      )
+        return;
       if (error instanceof ParticipationScoreConsentChangedError)
         setNotice({ kind: "info", message: t("trade.scoreConsentChanged") });
       else if (error instanceof Error && error.message.includes(NO_NOSTR_SIGNER_ERROR)) openLogin();
       else setNotice(orderFailureNotice(error, t));
     } finally {
+      waiting.current = null;
+      setQuoteRefreshWait(null);
       submittingRef.current = false;
       setSubmitting(false);
       setAttempt((current) => current + 1);
@@ -315,6 +344,11 @@ export function useNumericTrade({
     sellHoldings,
     tradeSubmitStatus: notice,
     isTradeSubmitting: submitting,
+    quoteRefreshWait,
+    onCancelQuoteRefresh: () => {
+      setQuoteRefreshWait("stopping");
+      waiting.current?.abort();
+    },
     ...account,
     onTradeSelect: (selection) => {
       change();

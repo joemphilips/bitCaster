@@ -515,7 +515,7 @@
     "confirmLimitBuy": "{{amount}} の指値注文を出す",
     "confirmLimitSell": "{{amount}} の売り指値注文を出す",
     "submittingOrder": "注文を送信中...",
-    "waitingForQuotes": "板の更新を待っています…",
+    "waitingForQuotes": "新しい価格を待っています…",
     "stoppingQuoteWait": "待機を終了しています…",
     "stopWaiting": "待機を終了",
     "quoteWaitRecovery": "注文内容を変えずに最大1分間再試行します。待機を終了しても、ウォレットの復旧が必要な場合があります。",

@@ -46,6 +46,8 @@ export function useAutomaticRoll(): void {
           if (tried.has(key)) continue;
           try {
             const preview = await previewBrowserRoll(marketId);
+            // The list of the engine does not decide: the condition ID proves the range.
+            if (rangeLeverage(preview.source) !== 1) continue;
             // Another tab can turn it off.
             await useAutomaticRollStore.persist.rehydrate();
             if (!active || useAutomaticRollStore.getState().scopeId !== scopeId) return;

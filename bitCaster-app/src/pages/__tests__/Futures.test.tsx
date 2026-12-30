@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import "@/i18n";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
@@ -17,6 +17,7 @@ import { FuturesPage } from "../FuturesPage";
 import { FuturesAssetPage } from "../FuturesAssetPage";
 import { MarketDetailPage } from "../MarketDetailPage";
 import { canonicalSellHoldingsIdentityKey } from "@/lib/canonicalSellHoldings";
+import { BrowserCtfRangeOrderError } from "@/lib/browserCtfRangeOrderCoordinator";
 import { formatIndexValue } from "@/lib/numericMarket";
 import { normalizeUrl } from "@/lib/url";
 import { useFuturesStore } from "@/stores/futures";
@@ -621,6 +622,47 @@ it("keeps the next draft when the engine accepts the order before it", async () 
   );
   expect(await screen.findByTestId("trade-submit-status")).toBeInTheDocument();
   expect(screen.getByTestId("trade-amount-input")).toHaveValue(2);
+});
+
+it("shows that an order waits for a new price, and stops it on request", async () => {
+  await draft(2);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  let refuse: (reason: Error) => void = () => undefined;
+  mocks.place.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(mocks.place).toHaveBeenCalledOnce());
+  const { signal, onQuotesRefreshing } = mocks.place.mock.calls[0]![0];
+  expect(screen.queryByTestId("trade-quotes-refreshing")).toBeNull();
+  act(() => onQuotesRefreshing());
+  const waiting = screen.getByTestId("trade-quotes-refreshing");
+  expect(waiting).toHaveTextContent("Waiting for a new price");
+  expect(signal.aborted).toBe(false);
+  fireEvent.click(within(waiting).getByRole("button", { name: "Stop waiting" }));
+  expect(signal.aborted).toBe(true);
+  expect(waiting).toHaveTextContent("Stopping the wait");
+  await act(async () =>
+    refuse(new BrowserCtfRangeOrderError("order-submission-rejected", "stopped")),
+  );
+  expect(screen.queryByTestId("trade-quotes-refreshing")).toBeNull();
+  expect(screen.queryByTestId("trade-submit-status")).toBeNull();
+});
+
+it.each([
+  ["before", false],
+  ["during", true],
+])("sends no order again when the user leaves %s the wait", async (_, waits) => {
+  await draft(2);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  mocks.place.mockReturnValue(new Promise(() => undefined));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(mocks.place).toHaveBeenCalledOnce());
+  const { signal, onQuotesRefreshing } = mocks.place.mock.calls[0]![0];
+  if (waits) act(() => onQuotesRefreshing());
+  cleanup();
+  // The first request on its way can still end.
+  expect(signal.aborted).toBe(waits);
+  onQuotesRefreshing();
+  expect(signal.aborted).toBe(true);
 });
 
 it("names the end of a market that has only a result", async () => {

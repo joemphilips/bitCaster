@@ -13,3 +13,11 @@ export const useAutomaticRollStore = create<AutomaticRollState>()(
     name: "bitcaster-automatic-roll",
   }),
 );
+
+// A change in another tab stops the move that runs in this one.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    const { name } = useAutomaticRollStore.persist.getOptions();
+    if (event.key === null || event.key === name) void useAutomaticRollStore.persist.rehydrate();
+  });
+}

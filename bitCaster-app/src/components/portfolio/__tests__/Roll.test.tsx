@@ -444,9 +444,20 @@ it("starts no move after another tab turned it off", async () => {
   expect(wallet.run).not.toHaveBeenCalled();
 });
 
-it("starts no other order after the user turned it off", async () => {
-  wallet.activation = { scopeId: "wallet-5", epoch: 1 };
-  useAutomaticRollStore.getState().setScopeId("wallet-5");
+it.each([
+  ["this tab", "wallet-5", () => useAutomaticRollStore.getState().setScopeId(null)],
+  [
+    "another tab",
+    "wallet-6",
+    () => {
+      const key = "bitcaster-automatic-roll";
+      localStorage.setItem(key, JSON.stringify({ state: { scopeId: null }, version: 0 }));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    },
+  ],
+])("starts no other order after the user turned it off in %s", async (_, scopeId, turnOff) => {
+  wallet.activation = { scopeId, epoch: 1 };
+  useAutomaticRollStore.getState().setScopeId(scopeId);
   wallet.preview.mockResolvedValue(preview());
   wallet.run.mockReturnValue(new Promise(() => {}));
   renderHook(() => useAutomaticRoll());
@@ -455,8 +466,19 @@ it("starts no other order after the user turned it off", async () => {
   // A new read of the markets leaves it alone.
   act(() => useFuturesStore.setState({ markets: [...markets] }));
   expect(signal.aborted).toBe(false);
-  act(() => useAutomaticRollStore.getState().setScopeId(null));
+  act(turnOff);
   expect(signal.aborted).toBe(true);
+});
+
+it("moves no 10x position that the list of the engine calls 1x", async () => {
+  wallet.activation = { scopeId: "wallet-7", epoch: 1 };
+  useAutomaticRollStore.getState().setScopeId("wallet-7");
+  const narrow = { ...preview(), source: { ...markets[0]!.facts, slot: "n10" } };
+  wallet.preview.mockResolvedValue(narrow);
+  renderHook(() => useAutomaticRoll());
+  await waitFor(() => expect(wallet.preview).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(wallet.run).not.toHaveBeenCalled();
 });
 
 it("tries a position once, and leaves a move with an order to the user", async () => {

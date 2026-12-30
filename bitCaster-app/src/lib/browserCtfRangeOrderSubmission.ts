@@ -200,7 +200,7 @@ export async function previewBrowserNumericOrder(
   async function place(
     input: Omit<BrowserCtfRangeOrderSubmission, "market" | "ticket" | "orderComment">,
   ) {
-    const { preview, ticket } = await quote(limit);
+    const { preview, ticket } = await quote(limit, input.signal);
     const order = ticket ? await submitBrowserCtfRangeOrder({ ...input, market, ticket }) : null;
     return { preview, order };
   }

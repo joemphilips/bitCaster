@@ -128,6 +128,8 @@ const REGISTRATION_CHANGES: Record<
     ...market,
     numeric: { ...market.numeric, oracleEventId: OTHER_NUMERIC_MARKET.event_id },
   }),
+  feed: (market) => ({ ...market, numeric: { ...market.numeric, feed: 'eth1' } }),
+  slot: (market) => ({ ...market, numeric: { ...market.numeric, slot: 'n20' } }),
   'value unit': (market) => ({ ...market, numeric: { ...market.numeric, unit: 'msats/EUR' } }),
   maturity: (market, delta) => ({
     ...market,

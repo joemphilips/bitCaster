@@ -29,7 +29,7 @@ const signalrMock = vi.hoisted(() => {
     registeredHandlers.set(eventName, handler);
   });
 
-  return { connection, registeredHandlers };
+  return { connection, registeredHandlers, reconnect: vi.fn() };
 });
 
 vi.mock("@microsoft/signalr", () => ({
@@ -37,7 +37,8 @@ vi.mock("@microsoft/signalr", () => ({
     withUrl() {
       return this;
     }
-    withAutomaticReconnect() {
+    withAutomaticReconnect(policy: unknown) {
+      signalrMock.reconnect(policy);
       return this;
     }
     build() {
@@ -154,6 +155,16 @@ describe("onAnyMarketStatusChanged", () => {
 });
 
 describe("joinMarket reconnect recovery", () => {
+  it("tries again after an outage of any length", async () => {
+    await joinMarket("cond-YES");
+    const policy = signalrMock.reconnect.mock.lastCall![0];
+    const delays = [0, 1, 2, 3, 4, 1_000].map((previousRetryCount) =>
+      policy.nextRetryDelayInMilliseconds({ previousRetryCount }),
+    );
+    expect(delays).toEqual([0, 2_000, 5_000, 10_000, 30_000, 30_000]);
+    leaveMarket("cond-YES");
+  });
+
   it("shares an in-flight refusal with every owner instead of treating a refcount as success", async () => {
     let rejectJoin!: (reason: Error) => void;
     let entered!: () => void;
