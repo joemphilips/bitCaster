@@ -9,6 +9,7 @@ import { BrowserWalletCounterError } from "@/stores/browser-wallet-counter-db";
 /** Every fixed user message that wallet code can raise. */
 export type WalletUserMessageKey =
   | "trade.feeConsentRequired"
+  | "trade.noteSigningFailed"
   | "wallet.unavailable"
   | "wallet.clipboardDenied"
   | "wallet.withdrawalBalanceInsufficient"
@@ -17,6 +18,7 @@ export type WalletUserMessageKey =
   | "wallet.previousSendUnfinished"
   | "wallet.usedInAnotherBrowser"
   | "deposit.tooManyProofsAmount"
+  | "deposit.tooManyProofsFixed"
   | "deposit.onchainWithdrawal.feeChanged"
   | "mintLimits.withdrawal.refused";
 

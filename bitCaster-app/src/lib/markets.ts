@@ -33,6 +33,7 @@ import {
 import { npubEncode } from "nostr-tools/nip19";
 import { getEventHash } from "nostr-tools/pure";
 import i18next from "i18next";
+import { WalletUserError } from "@/lib/walletOperationError";
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
 import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import {
@@ -1094,7 +1095,7 @@ export async function signTradeComment(
         );
         return { comment: null, ...pair };
       } catch {
-        throw new Error(i18next.t("trade.noteSigningFailed"));
+        throw new WalletUserError("trade.noteSigningFailed");
       }
     }
   }

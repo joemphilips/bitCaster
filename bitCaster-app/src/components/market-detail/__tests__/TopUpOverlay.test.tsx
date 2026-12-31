@@ -474,7 +474,7 @@ describe("TopUpOverlay", () => {
     await user.type(screen.getByTestId("top-up-ecash-input"), "cashuB-token");
     await user.click(screen.getByTestId("top-up-ecash-submit"));
     expect(await screen.findByRole("status")).toHaveTextContent("Another tab");
-    expect(screen.queryByText(/this did not finish/i)).toBeNull();
+    expect(screen.queryByText(/could not confirm/i)).toBeNull();
     expect(ingressReceiveCashuToken).toHaveBeenCalledOnce();
   });
 

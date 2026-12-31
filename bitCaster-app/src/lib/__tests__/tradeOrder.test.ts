@@ -6,6 +6,7 @@ import {
 } from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
 import { buildNumericTradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import { orderFailureNotice, tradeCostView } from "../tradeOrder";
+import { WalletUserError } from "../walletOperationError";
 import { BrowserCtfRangeOrderError } from "../browserCtfRangeOrderCoordinator";
 import { BrowserCtfRangeScoreTopUpRequiredError } from "../browserCtfRangeOrderSubmission";
 
@@ -101,5 +102,14 @@ describe("orderFailureNotice", () => {
     });
     expect(orderFailureNotice(error, t).onRetry).toBeTypeOf("function");
     expect(orderFailureNotice(new Error("x"), t)).not.toHaveProperty("onRetry");
+  });
+
+  it("keeps the advice of the wallet, and hides an internal text", () => {
+    const message = (error: unknown) => orderFailureNotice(error, t).message;
+    expect(message(new WalletUserError("deposit.tooManyProofsFixed"))).toBe(
+      "deposit.tooManyProofsFixed",
+    );
+    expect(message(new WalletUserError("trade.noteSigningFailed"))).toBe("trade.noteSigningFailed");
+    expect(message(new Error("internal"))).toBe("trade.orderFailedUnknown");
   });
 });

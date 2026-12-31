@@ -1509,7 +1509,10 @@ describe("useDepositWithdrawState", () => {
         "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
       ],
       // Raw error text is not shown.
-      ["error", "This did not finish. Check your balance before you try again."],
+      [
+        "error",
+        "We could not confirm that this finished. Check your balance before you try again.",
+      ],
     ] as const)(
       "shows melt success only for confirmed payment: %s",
       async (outcome, expectedError) => {

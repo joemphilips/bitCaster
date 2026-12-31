@@ -363,7 +363,6 @@ function orderKeysetFor(
   return keyset;
 }
 
-/** The text of an order that the mint output check refused before any mint request. */
 export interface BrowserCtfRangeOrderCoordinatorDependencies {
   readonly wallet:
     | BrowserCtfRangeWallet

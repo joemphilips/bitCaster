@@ -108,6 +108,7 @@ import { RECOVERY_INDEX_READ_MINT_REFUSAL_CODES } from "@bitcaster/client-sdk/re
 import { readBrowserRecoveryIndexAfterMintRefusal } from "./browserRecoveryIndex";
 import i18n from "@/i18n";
 import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+import { WalletUserError } from "@/lib/walletOperationError";
 import { getNdk } from "./nostr";
 import { NO_NOSTR_SIGNER_ERROR } from "./nostrSignerError";
 import {
@@ -1399,7 +1400,7 @@ function throwScorePreflightError(error: unknown): never {
     error instanceof BrowserParticipationScoreConsolidationRequiredError ||
     error instanceof WalletOperationTooLargeError
   )
-    throw new Error(i18n.t("deposit.tooManyProofsFixed"), { cause: error });
+    throw new WalletUserError("deposit.tooManyProofsFixed");
   // Delivery and SDK validation errors can contain private diagnostic text.
   throw new TradingFeePaymentError("feePaymentUnknown", { cause: error });
 }

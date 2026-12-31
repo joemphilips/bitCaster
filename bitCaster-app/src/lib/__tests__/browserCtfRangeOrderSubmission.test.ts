@@ -913,8 +913,8 @@ describe("submitBrowserCtfRangeOrder", () => {
       new TradingFeePaymentError("selectActiveMintBeforeSubmit"),
       en.trade.selectActiveMintBeforeSubmit,
     ],
-    [new BrowserParticipationScoreConsolidationRequiredError(), en.deposit.tooManyProofsFixed],
-    [new WalletOperationTooLargeError(), en.deposit.tooManyProofsFixed],
+    [new BrowserParticipationScoreConsolidationRequiredError(), "deposit.tooManyProofsFixed"],
+    [new WalletOperationTooLargeError(), "deposit.tooManyProofsFixed"],
   ] as const)("localizes fee preflight failure %s", async (error, message) => {
     mocks.ensureParticipationScoreForNextMatch.mockRejectedValueOnce(error);
     await submitBrowserCtfRangeOrder(scoreOrderInput());
@@ -1306,7 +1306,7 @@ describe("submitBrowserCtfRangeOrder", () => {
     await expect(submitRangeOrder("client-pending-keyset")).rejects.toMatchObject({
       code: "source-preparation-failed",
       message:
-        "Some funds of this wallet are still pending at the mint. No order was submitted. Try again later.",
+        "Some funds of this wallet are still pending at the mint. No order was placed. Try again later.",
     });
     expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
   });

@@ -23,7 +23,7 @@ describe("walletOperationErrorMessage", () => {
     const internal = new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     expect(walletOperationErrorMessage(internal, en)).toBe(
-      "This did not finish. Check your balance before you try again.",
+      "We could not confirm that this finished. Check your balance before you try again.",
     );
   });
 

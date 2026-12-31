@@ -1819,7 +1819,7 @@ describe("trade comment signing", () => {
         "Reason",
         request,
       ),
-    ).rejects.toThrow("The order was not submitted");
+    ).rejects.toMatchObject({ messageKey: "trade.noteSigningFailed" });
     expect(mocks.eventSign).not.toHaveBeenCalled();
   });
 

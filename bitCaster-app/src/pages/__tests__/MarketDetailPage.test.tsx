@@ -5997,7 +5997,7 @@ describe("MarketDetailPage live market status", () => {
     expect(screen.queryByTestId("insufficient-balance-cancel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("insufficient-balance-top-up")).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-      "The first-trade fee top-up was cancelled. The order was not submitted.",
+      "The first-trade fee top-up was cancelled. No order was placed.",
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).getByRole("button", {

@@ -293,7 +293,7 @@ fails again and again, the status row shows **Wallet recovery failed.** and
 **Retry**. The funds
 stay at the mint. Funds that the mint reports as pending wait until the other
 browser finishes. An order that needs them shows **Some funds of this wallet are
-still pending at the mint. No order was submitted. Try again later.**
+still pending at the mint. No order was placed. Try again later.**
 
 Two browsers that trade with one wallet at the same time can still use the
 same output. The mint then refuses the settlement that holds the order. When

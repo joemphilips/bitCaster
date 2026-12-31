@@ -14,6 +14,7 @@ import {
 } from "@/lib/browserCtfRangeOrderSubmission";
 import { retryBrowserCtfRangeOrderRecovery } from "@/lib/browserCtfRangeRecoveryRetry";
 import { TradingFeePaymentError } from "@/lib/participationScorePayment";
+import { WalletUserError } from "@/lib/walletOperationError";
 import { assertNever } from "@/lib/enumDiscipline";
 import type { OrderSettlementObservation } from "@/stores/orderSettlementObservations";
 import { getExactUnitBalance } from "@/stores/wallet";
@@ -246,6 +247,7 @@ export function orderFailureNotice(error: unknown, t: (key: string) => string): 
 function orderErrorMessage(error: unknown, t: (key: string) => string): string {
   if (error instanceof BrowserCtfRangeOrderError || error instanceof TradingFeePaymentError)
     return error.message;
+  if (error instanceof WalletUserError) return t(error.messageKey);
   // Other text names internals of the wallet or the transport.
   console.warn("[trade] order failed", error);
   return t("trade.orderFailedUnknown");

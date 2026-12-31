@@ -1325,7 +1325,7 @@ describe("TradingPanel", () => {
         tradeSide="Buy"
         tradeSubmitStatus={{
           kind: "info",
-          message: "The first-trade fee top-up was cancelled. The order was not submitted.",
+          message: "The first-trade fee top-up was cancelled. No order was placed.",
           participationScoreHelp: true,
         }}
       />,
