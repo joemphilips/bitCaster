@@ -1869,9 +1869,16 @@ test('daemon consolidation replay does not restore successors consumed after com
         return prepare(...args)
       }
       const ids = ['range-consolidation-consumed', 'authorization-consolidation-consumed']
+      const signed = new Set<string>()
+      const mint = fakeMint(3, 1000, () => signed)
+      const restore = mint.restore
+      mint.restore = async (payload) => {
+        if (mint.calls.restore === 1) signed.add(payload.outputs[0]!.B_)
+        return restore(payload)
+      }
       const client = fakeEngineClient()
       const coordinator = new DaemonCtfRangeOrderCoordinator(directory, () => fence, {
-        createMint: () => fakeMint(3),
+        createMint: () => mint,
         createWallet: () => wallet,
         now: () => 10_000,
         randomId: () => ids.shift()!,
@@ -1897,6 +1904,9 @@ test('daemon consolidation replay does not restore successors consumed after com
       assert.equal(consolidation?.state, 'completed')
       const successors = consolidation?.resultProofs?.consolidated
       assert.ok(successors?.length)
+      const after = await readDaemonKeysetCounters({ normalizedMint: MINT_URL, unit: 'msat' })
+      const start = after[OFFER_KEYSET_ID]! - successors.length - 151
+      assert.deepEqual(signed, seedOutputs(OFFER_KEYSET_ID, start, start + 1))
       const database = await openDaemonStateSqlite(directory)
       try {
         const store = new DurableCustodySqliteStore(database)
@@ -4184,6 +4194,7 @@ async function spendRecoveredRefund(
   )
   let mintCalls = 0
   const wallet: Parameters<DaemonDurableOutgoingCashuCoordinator['execute']>[0]['wallet'] = {
+    mint: { restore: async () => ({ outputs: [] }) },
     loadMint: async () => {},
     receive: async () => [],
     send: async () => ({ keep: [], send: [] }),

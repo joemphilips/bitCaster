@@ -432,8 +432,10 @@ async function createNumeric(
         )
         record = await lookup()
         if (record === null) {
-          if (isRegistrationFeeRefusal(refusal) && fee.kind === 'prepared')
-            await coordinator.reclaimRegistrationFee(fee.transferId, mintUrl, wallet!, walletFor)
+          if (isRegistrationFeeRefusal(refusal) && fee.kind === 'prepared') {
+            const id = fee.transferId
+            await coordinator.reclaimRegistrationFee(seed, id, mintUrl, wallet!, walletFor)
+          }
           return result('absent', reason)
         }
       }

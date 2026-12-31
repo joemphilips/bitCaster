@@ -1,3 +1,4 @@
+import { planCounters } from "./browserSeedCounterGuard";
 import { deserializeCashuOutput } from "@bitcaster/client-sdk/cashuProofAdmission";
 import i18n from "@/i18n";
 import {
@@ -1418,9 +1419,9 @@ export class BrowserCtfRangeOrderCoordinator {
     for (let attempt = 0; attempt < 3; attempt++) {
       const saved = await readSaved();
       if (saved !== null) return saved;
-      const transcript = createSpeculativeCounterTranscript([
-        await counters.readSnapshotInContext(context, input.preparation.offerKeyset.id),
-      ]);
+      const mint = this.#sourceOutputCheck.mint(context.mintUrl);
+      const { offerKeyset } = input.preparation;
+      const transcript = await planCounters(input.seed, counters, context, offerKeyset, mint);
       try {
         let operation: DurableCustodyProofOperationInput;
         try {

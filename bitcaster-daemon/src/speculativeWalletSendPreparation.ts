@@ -1,7 +1,6 @@
 import type { CounterSource, OperationCounters, Proof } from '@cashu/cashu-ts'
-import { createSpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
 import { prepareDeterministicOutgoingCashuSend } from '@bitcaster-market/client-sdk/deterministicOutgoingCashuPreparation'
-import { readDaemonCounterSnapshots } from './state.ts'
+import { guardedDaemonCounterTranscript } from './state.ts'
 import type { DaemonStateSqliteSession } from './stateSqlite.ts'
 import type { CustodyScopeFence } from './profileFencing.ts'
 import type { CashuWalletLike } from './walletOps.ts'
@@ -39,7 +38,7 @@ export async function prepareSpeculativeWalletSend(input: {
   readonly seed: Uint8Array
   readonly createWallet: (source: CounterSource) => CashuWalletLike
 }) {
-  let transcript: ReturnType<typeof createSpeculativeCounterTranscript> | undefined
+  let transcript: Awaited<ReturnType<typeof guardedDaemonCounterTranscript>> | undefined
   const source: CounterSource = {
     reserve: async (id, count) => {
       if (!transcript) throw new Error('send counter transcript is not attached')
@@ -57,13 +56,15 @@ export async function prepareSpeculativeWalletSend(input: {
   const keyset = wallet.getKeyset()
   if (!/^01[0-9a-f]{64}$/.test(keyset.id) || keyset.unit !== 'msat')
     throw new Error('send output keyset is invalid')
-  transcript = createSpeculativeCounterTranscript(
-    await readDaemonCounterSnapshots({
+  transcript = await guardedDaemonCounterTranscript(
+    {
       storage: input.storage,
       mutation: { fence: input.fence, observedAtMs: input.nowMs },
       keysetIds: [keyset.id],
       binding: { normalizedMint: input.mintUrl, unit: 'msat' },
-    }),
+    },
+    input.seed,
+    wallet.mint,
   )
   let callbacks = 0
   let observed: OperationCounters | undefined

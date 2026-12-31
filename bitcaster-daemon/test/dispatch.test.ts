@@ -837,6 +837,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
                   async receive() {
                     throw new Error('legacy receive must not be called')
                   },
+                  mint: { restore: async () => ({ outputs: [] }) },
                   async prepareSwapToReceive(receivedToken, config) {
                     assert.equal(receivedToken, token)
                     assert.deepEqual(config?.proofsWeHave, [])
@@ -1548,6 +1549,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             loadMint: async () => {},
             receive: async () => [],
             send: async () => ({ keep: [], send: [] }),
+            mint: { restore: async () => ({ outputs: [] }) },
             prepareSwapToSend: async (_amount, proofs, config) => {
               assert.equal(proofs.length, 1)
               assert.equal(proofs[0]?.secret, input.secret)
@@ -1691,6 +1693,7 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             loadMint: async () => {},
             receive: async () => [],
             send: async () => ({ keep: [], send: [] }),
+            mint: { restore: async () => ({ outputs: [] }) },
             prepareSwapToSend: async (amount, proofs, config) => {
               // One purchase fills the balance of -1 to 20 Score.
               assert.equal(amount, 21_000)
@@ -5128,6 +5131,7 @@ async function outcomeReceiveFixture(
           async completeSwap() {
             throw Error('ordinary swap')
           },
+          mint: { restore: async () => ({ outputs: [] }) },
           async completeConditionalSwap({
             outputDataByLabel,
           }: {

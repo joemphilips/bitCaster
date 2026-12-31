@@ -1,6 +1,6 @@
+import { planCounters } from "./browserSeedCounterGuard";
 import type { CtfNumericResult } from "@bitcaster/client-sdk/ctfNumericPayout";
 import Dexie from "dexie";
-import { createSpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   BrowserWalletCounterDexieStore,
   BrowserWalletCounterSnapshotConflictError,
@@ -421,11 +421,10 @@ export async function bindBrowserCanonicalCtfRedeemLeg(
           }
         }
         const counterContext = { mintUrl: normalizedMint, unit: "msat" as const };
-        let transcript: ReturnType<typeof createSpeculativeCounterTranscript>;
+        let transcript: Awaited<ReturnType<typeof planCounters>>;
         try {
-          transcript = createSpeculativeCounterTranscript([
-            await input.counterStore.readSnapshotInContext(counterContext, input.regularKeyset.id),
-          ]);
+          const { seed, counterStore, regularKeyset } = input;
+          transcript = await planCounters(seed, counterStore, counterContext, regularKeyset);
         } catch {
           throw new BrowserCtfClaimBoundaryError("counter-readiness");
         }

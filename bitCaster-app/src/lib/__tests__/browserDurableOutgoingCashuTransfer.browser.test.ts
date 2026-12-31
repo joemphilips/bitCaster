@@ -590,3 +590,4 @@ function countOutputs(transfer: ReturnType<typeof decodeBrowserOutgoingCashuTran
     transfer.walletSendOperation.preview.keepOutputs.length
   );
 }
+vi.spyOn(Mint.prototype, "restore").mockResolvedValue({ outputs: [], signatures: [] });

@@ -1,3 +1,4 @@
+import { planCounters } from "./browserSeedCounterGuard";
 import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import { requireValidCashuProofs } from "@bitcaster/client-sdk";
@@ -39,10 +40,7 @@ import {
   type DurableCustodyProofOperationInput,
 } from "@bitcaster/client-sdk/durableCustodyProofOperation";
 import { locateSeedDerivedProofLineage } from "@bitcaster/client-sdk/durableSeedDerivedProofLineage";
-import {
-  createSpeculativeCounterTranscript,
-  type SpeculativeCounterTranscript,
-} from "@bitcaster/client-sdk/speculativeCounterTranscript";
+import { type SpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   assertCanonicalNut02V2KeysetId,
   reserveAndConstructDurableSeedDerivedOutputs,
@@ -365,9 +363,7 @@ async function prepareBrowserReceiveDraft(
       return true;
     },
   });
-  const transcript = createSpeculativeCounterTranscript([
-    await counterStore.readSnapshotInContext(counterContext, selected.id),
-  ]);
+  const transcript = await planCounters(input.context.seed, counterStore, counterContext, selected);
   const draftWallet = await createUncachedWalletForSeedUnit({
     mintUrl: input.mintUrl,
     unit: "msat",
@@ -535,9 +531,7 @@ async function prepareBrowserConditionalWalletReceiveOperation(
       return true;
     },
   });
-  const transcript = createSpeculativeCounterTranscript([
-    await counterStore.readSnapshotInContext(counterContext, keyset.id),
-  ]);
+  const transcript = await planCounters(input.context.seed, counterStore, counterContext, keyset);
   const reserved = await reserveAndConstructDurableSeedDerivedOutputs({
     seed: input.context.seed,
     counterSource: transcript.counterSource,

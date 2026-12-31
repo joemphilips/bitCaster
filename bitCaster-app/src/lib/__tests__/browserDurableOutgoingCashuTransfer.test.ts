@@ -2290,3 +2290,6 @@ function feeProofForOutput(output: OutputData): Proof {
     { id: FEE_KEYSET_ID, keys: KEYS },
   );
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

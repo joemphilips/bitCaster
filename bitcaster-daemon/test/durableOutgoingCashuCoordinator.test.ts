@@ -164,6 +164,7 @@ function withTestSeed(
               input.prepareReceive ??
               ((encodedToken, operationId) =>
                 prepareSpeculativeWalletReceive({
+                  seed: TEST_SEED,
                   encodedToken,
                   operationId,
                   mintUrl: MINT_URL,
@@ -172,6 +173,7 @@ function withTestSeed(
                   getFence: reclaimContext.getFence,
                   createWallet: (source) => ({
                     ...input.wallet,
+                    mint: { restore: async () => ({ outputs: [] }) },
                     prepareSwapToReceive: async (token, config, output) => {
                       // Old fixtures inject output construction. Allocate their range through
                       // the new private source instead of pretending it was pre-reserved.
@@ -3909,6 +3911,7 @@ async function createFixture(
           state,
           witness: null,
         })),
+      mint: { restore: async () => ({ outputs: [] }) },
       getKeyset: () => ({
         id: selectedKeysetId,
         unit,
@@ -4045,6 +4048,7 @@ async function createFixture(
           witness: null,
         }))
       },
+      mint: { restore: async () => ({ outputs: [] }) },
       getKeyset: () => ({ id: KEYSET_ID, unit: 'msat', keys: KEYS, fee: 0, verify: () => true }),
     }),
     preMintPersisted: async () => {
@@ -5115,6 +5119,7 @@ async function numericPayments(t: import('node:test').TestContext) {
       }
       return {
         loadMint: async () => {},
+        mint: { restore: async () => ({ outputs: [] }) },
         getKeyset: () => ({ id: keysetId, unit: 'msat', keys, fee: 0, verify: () => true }),
         prepareSwapToSend: (amount, proofs, config) =>
           plan(

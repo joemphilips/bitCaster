@@ -139,6 +139,7 @@ async function preparation(
   const { prepareSpeculativeWalletReceive } =
     await import('../src/speculativeWalletReceivePreparation.ts')
   return prepareSpeculativeWalletReceive({
+    seed: Buffer.from(SEED, 'hex'),
     encodedToken: token,
     operationId,
     mintUrl: MINT,

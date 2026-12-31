@@ -875,6 +875,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
   }
 
   async reclaimRegistrationFee(
+    seed: Uint8Array,
     transferId: string,
     mintUrl: string,
     wallet: CashuWalletLike,
@@ -886,6 +887,7 @@ export class DaemonDurableOutgoingCashuCoordinator {
       wholeToken: true,
       prepareReceive: (encodedToken, operationId) =>
         prepareSpeculativeWalletReceive({
+          seed,
           encodedToken,
           operationId,
           mintUrl,

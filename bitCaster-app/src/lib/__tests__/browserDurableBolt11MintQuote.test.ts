@@ -1,3 +1,4 @@
+import { signedFirst } from "./interruptedRecovery";
 // @vitest-environment node
 import "fake-indexeddb/auto";
 import { REGULAR_KEYSET, signOutputs } from "./fixtures/browserCtfRedeemFixture";
@@ -27,7 +28,7 @@ import { removalWorkCheck } from "@/test/seedHandoff";
 
 const mocks = vi.hoisted(() => {
   const wallet = {
-    mint: { mintUrl: "https://mint.test" },
+    mint: { mintUrl: "https://mint.test", restore: vi.fn(async () => ({ outputs: [] })) },
     createMintQuote: vi.fn(),
     prepareMint: vi.fn(),
     checkMintQuote: vi.fn(),
@@ -84,6 +85,7 @@ vi.mock("@/stores/wallet", () => ({
 }));
 
 vi.mock("@/lib/cashu", () => ({
+  advanceWalletKeysetCounterPastSignedOutputs: vi.fn(),
   captureBrowserMintPersistenceContext: () => mocks.context(),
   browserDurableWalletMintStore: mocks.browserDurableWalletMintStore,
   restoreExactMintOutputs: mocks.restoreExactMintOutputs,
@@ -194,7 +196,7 @@ afterEach(async () => {
 });
 
 describe("browser durable BOLT11 mint quote coordinator", () => {
-  it("continues an interrupted Lightning issue after an empty pass", async () => {
+  it.each(["offline", "clean", "stale"])("guards invoice %s", async (mode) => {
     const { wallet } = mocks;
     const context = mocks.context();
     const database: BitcasterDB = context.database;
@@ -211,10 +213,13 @@ describe("browser durable BOLT11 mint quote coordinator", () => {
       false,
       () => undefined,
     );
-    const output = OutputData.createSingleDeterministicData(1, context.seed, 0, id);
+    wallet.mint.restore.mockClear();
+    const start = mode === "stale" ? 151 : 0;
+    if (start) await signedFirst(database, SCOPE);
+    const output = OutputData.createSingleDeterministicData(1, context.seed, start, id);
     wallet.prepareMint.mockImplementationOnce(async (_method, _amount, quote, options) => {
       const range = await mocks.source().reserve(id, 1);
-      options.onCountersReserved({ keysetId: id, ...range, next: 1 });
+      options.onCountersReserved({ keysetId: id, ...range, next: start + 1 });
       return {
         method: "bolt11",
         payload: { quote: quote.quote, outputs: [output.blindedMessage] },
@@ -223,6 +228,16 @@ describe("browser durable BOLT11 mint quote coordinator", () => {
         quote,
       };
     });
+    if (mode === "offline") {
+      const before = await quoteFacts();
+      wallet.mint.restore.mockRejectedValueOnce(Error("offline"));
+      await expect(
+        createBrowserDurableBolt11MintQuote({ amount: 1, unit, mintUrl: MINT_URL }),
+      ).rejects.toThrow("offline");
+      expect(await quoteFacts()).toEqual(before);
+      expect(await database.custodyReservations.count()).toBe(0);
+      return;
+    }
     mocks.browserDurableWalletMintStore.mockImplementation(browserDurableWalletMintStore);
     mocks.restoreExactMintOutputs.mockResolvedValueOnce(signOutputs([output]));
     vi.stubGlobal("navigator", { locks: context.lockManager });
@@ -257,6 +272,8 @@ describe("browser durable BOLT11 mint quote coordinator", () => {
         expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ status: "ERROR" }));
       },
     );
+    expect(wallet.mint.restore).toHaveBeenCalledOnce();
+    expect((await database.walletCounterCursors.get([SCOPE, id]))?.next).toBe(start + 1);
     expect(mocks.restoreExactMintOutputs).toHaveBeenCalledOnce();
     expect(wallet.completeMint).toHaveBeenCalledTimes(2);
     expect((await database.mintQuotes.toArray()).map((r) => r.recoveryState)).toEqual([

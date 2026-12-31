@@ -384,3 +384,6 @@ function preparedSend() {
     token: null,
   };
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

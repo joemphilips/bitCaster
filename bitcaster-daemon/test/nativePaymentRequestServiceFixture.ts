@@ -152,6 +152,7 @@ export async function serviceFixture(
     state: CheckStateEnum.UNSPENT as CheckStateEnum,
     proofState: undefined as ((Y: string) => CheckStateEnum) | undefined,
     restore: false,
+    stale: false,
   }
   const customRequest = async <T>(args: RequestOptions): Promise<T> => {
     const endpoint = new URL(args.endpoint).pathname
@@ -193,6 +194,16 @@ export async function serviceFixture(
             : []),
         ],
       } as T
+    if (endpoint === '/v1/restore') {
+      const outputs = control.stale
+        ? (args.requestBody as { outputs: unknown[] }).outputs.slice(0, 1)
+        : []
+      control.stale = false
+      return {
+        outputs,
+        signatures: outputs.map(() => ({ amount: 1, id: regularId, C_: KEYS['1'] })),
+      } as T
+    }
     if (endpoint === '/v1/checkstate') {
       proofStateRequests.push(JSON.stringify(args.requestBody))
       const { Ys } = args.requestBody as { Ys: string[] }

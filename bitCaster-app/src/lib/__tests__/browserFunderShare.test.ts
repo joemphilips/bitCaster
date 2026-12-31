@@ -1028,3 +1028,6 @@ it("keeps the rules of the store in random sequences", async () => {
   );
   // A long run by hand needs this time.
 }, 1_800_000);
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

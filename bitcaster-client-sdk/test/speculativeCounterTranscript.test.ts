@@ -170,3 +170,80 @@ test('returned transcript views cannot mutate internal snapshot or allocation st
     { keysetId: KEYSET_A, expectedNextCounter: 2, nextCounter: 3 },
   ])
 })
+
+test('parallel guarded reservations match sequential allocations over random signed counters', async () => {
+  for (let run = 0; run < 50; run++) {
+    const keys = [KEYSET_A, KEYSET_B].slice(0, 1 + (run % 2))
+    const signed = keys.map(
+      () => new Set(Array.from({ length: 8 }, () => Math.floor(Math.random() * 80))),
+    )
+    const requests = Array.from({ length: 20 }, () => ({
+      index: Math.floor(Math.random() * keys.length),
+      count: 1 + Math.floor(Math.random() * 6),
+    }))
+    async function simulate(parallel: boolean) {
+      const stored = keys.map(() => 0)
+      const transcript = createSpeculativeCounterTranscript(
+        keys.map((keysetId) => ({ keysetId, nextCounter: 0 })),
+        async ({ keysetId, start, count }) => {
+          await Promise.resolve()
+          const i = keys.indexOf(keysetId)
+          const hits = [...signed[i]!].filter((n) => n >= start && n < start + count)
+          if (!hits.length) return null
+          return (stored[i] = Math.max(...signed[i]!) + 151)
+        },
+      )
+      const reserve = ({ index, count }: (typeof requests)[number]) =>
+        transcript.counterSource.reserve(keys[index]!, count)
+      if (parallel) await Promise.all(requests.map(reserve))
+      else for (const request of requests) await reserve(request)
+      const ends = keys.map(() => 0)
+      for (const { keysetId, start, count } of transcript.allocations()) {
+        const i = keys.indexOf(keysetId)
+        assert.ok(start >= ends[i]!)
+        ends[i] = start + count
+        for (let n = start; n < start + count; n++) assert.ok(!signed[i]!.has(n))
+      }
+      for (const change of transcript.changes()) {
+        const i = keys.indexOf(change.keysetId)
+        assert.equal(change.expectedNextCounter, stored[i])
+        assert.equal(change.nextCounter, ends[i])
+      }
+      return transcript.allocations()
+    }
+    assert.deepEqual(await simulate(true), await simulate(false))
+  }
+})
+
+test('a later hit rebases only the stored expectation and next allocation', async () => {
+  const t = createSpeculativeCounterTranscript(
+    [{ keysetId: KEYSET_A, nextCounter: null }],
+    async ({ start }) => (start === 1 ? 152 : null),
+  )
+  const reserve = t.counterSource.reserve
+  assert.equal((await reserve(KEYSET_A, 1)).start, 0)
+  assert.equal((await reserve(KEYSET_A, 2)).start, 152)
+  assert.deepEqual(t.snapshots(), [{ keysetId: KEYSET_A, nextCounter: 152 }])
+  assert.deepEqual(t.changes(), [
+    { keysetId: KEYSET_A, expectedNextCounter: 152, nextCounter: 154 },
+  ])
+})
+
+test('zero skips the guard, three hits stop, and guard errors leave no allocation', async () => {
+  let calls = 0
+  const t = createSpeculativeCounterTranscript(
+    [{ keysetId: KEYSET_A, nextCounter: 0 }],
+    async ({ start }) => {
+      if (++calls === 5) throw new Error('offline')
+      return start + 151
+    },
+  )
+  await t.counterSource.reserve(KEYSET_A, 0)
+  assert.equal(calls, 0)
+  await assert.rejects(t.counterSource.reserve(KEYSET_A, 1))
+  assert.equal(calls, 3)
+  await assert.rejects(t.counterSource.reserve(KEYSET_A, 1), /offline/)
+  assert.deepEqual(t.allocations(), [])
+  assert.deepEqual(t.changes(), [])
+  assert.equal(t.snapshots()[0]!.nextCounter, 0)
+})

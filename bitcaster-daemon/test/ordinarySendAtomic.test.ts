@@ -1389,3 +1389,14 @@ test('mixed wallet spendable msat equals the proofs offered to funding preparati
     amounts.reduce((a, b) => a + b, 0),
   )
 })
+
+test('new send advances past a signed counter before its single swap', async (t) => {
+  const f = await funded()
+  t.after(f.close)
+  const before = await rows(f.directory)
+  const swaps = f.counts.swaps
+  f.control.stale = true
+  await f.send()
+  assert.equal(f.counts.swaps, swaps + 1)
+  assert.equal((await rows(f.directory)).counters[0], before.counters[0]! + 151 + 2)
+})

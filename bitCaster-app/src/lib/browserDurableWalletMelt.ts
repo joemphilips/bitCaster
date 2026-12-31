@@ -1,11 +1,9 @@
+import { planCounters } from "./browserSeedCounterGuard";
 import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import { selectMeltInputs } from "@bitcaster/client-sdk/walletProofSelection";
 import Dexie from "dexie";
-import {
-  createSpeculativeCounterTranscript,
-  type SpeculativeCounterTranscript,
-} from "@bitcaster/client-sdk/speculativeCounterTranscript";
+import { type SpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   BrowserWalletCounterDexieStore,
   BrowserWalletCounterSnapshotConflictError,
@@ -627,13 +625,9 @@ async function runMeltWithOwner(
       },
     });
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      const context = { mintUrl: input.mintUrl, unit: "msat" };
       const transcript = hasChange
-        ? createSpeculativeCounterTranscript([
-            await counters.readSnapshotInContext(
-              { mintUrl: input.mintUrl, unit: "msat" },
-              pinned.id,
-            ),
-          ])
+        ? await planCounters(input.context.seed, counters, context, pinned)
         : null;
       const wallet =
         transcript === null

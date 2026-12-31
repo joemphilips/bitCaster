@@ -1,9 +1,7 @@
+import { planCounters } from "./browserSeedCounterGuard";
 import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import Dexie, { liveQuery } from "dexie";
-import {
-  createSpeculativeCounterTranscript,
-  type SpeculativeCounterTranscript,
-} from "@bitcaster/client-sdk/speculativeCounterTranscript";
+import { type SpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   BrowserWalletCounterDexieStore,
   BrowserWalletCounterSnapshotConflictError,
@@ -148,14 +146,14 @@ export async function createBrowserDurableBolt11MintQuote(
           return true;
         },
       });
-      const readSnapshot = () => counters.readSnapshotInContext({ mintUrl, unit }, pinned.id);
-      let snapshot = await readSnapshot();
+      const readSnapshot = () =>
+        planCounters(context.seed, counters, { mintUrl, unit }, pinned, wallet.mint);
+      let transcript = await readSnapshot();
       context.requireCapturedProfile();
       const mintQuote = await wallet.createMintQuote(amount);
       context.requireCapturedProfile();
       const quote = quoteFromMintResponse(mintUrl, unit, amount, mintQuote);
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const transcript = createSpeculativeCounterTranscript([snapshot]);
         const draftWallet = await createUncachedWalletForMnemonicUnit({
           mintUrl,
           unit,
@@ -201,7 +199,7 @@ export async function createBrowserDurableBolt11MintQuote(
           if (saved !== null) return { quote: saved, invoiceRequest: saved.invoiceRequest };
           if (!(error instanceof BrowserWalletCounterSnapshotConflictError) || attempt === 2)
             throw error;
-          snapshot = await readSnapshot();
+          transcript = await readSnapshot();
         }
       }
       throw new Error("BOLT11 mint preparation exhausted");

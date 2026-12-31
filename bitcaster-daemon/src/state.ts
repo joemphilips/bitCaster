@@ -25,8 +25,10 @@ import type { DurableCustodyMintKeysetAuthority } from '@bitcaster-market/client
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
+import * as scan from '@bitcaster-market/client-sdk/seedCounterGapScan'
 import type { Proof } from '@cashu/cashu-ts'
 import {
+  createSpeculativeCounterTranscript,
   type SpeculativeCounterTranscript,
   type SpeculativeCounterSnapshot,
 } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
@@ -614,15 +616,34 @@ export async function reserveDaemonCtfPreparation(input: {
   )
 }
 
+export async function guardedDaemonCounterTranscript(
+  input: Parameters<typeof readDaemonCounterSnapshots>[0],
+  seed: Uint8Array,
+  client: Partial<scan.SeedCounterRestoreClient> | undefined,
+) {
+  const restore = client?.restore?.bind(client)
+  if (!restore) throw new Error('counter check needs a mint client')
+  const { storage, mutation, binding } = input
+  const snapshots = await readDaemonCounterSnapshots(input)
+  return createSpeculativeCounterTranscript(snapshots, async (range) => {
+    const skip = await scan.checkSeedCounterRange({ restore }, seed, range)
+    if (!skip) return null
+    await advanceDaemonKeysetCounter(range.keysetId, skip.nextCounter, mutation, binding, storage)
+    const [stored] = await readDaemonCounterSnapshots({ ...input, keysetIds: [skip.keysetId] })
+    return stored!.nextCounter ?? -1
+  })
+}
+
 export async function advanceDaemonKeysetCounter(
   keysetId: string,
   minimum: number,
   mutation: FencedStateMutation,
   binding: CounterBinding,
+  storage?: DaemonStateSqliteSession,
 ): Promise<void> {
   assertDaemonCounterInput(keysetId, minimum, DAEMON_COUNTER_MAX_NEXT)
   await withDurableCustodyUnitOfWork(
-    profileDir(),
+    storage ?? profileDir(),
     mutation.fence,
     mutation.observedAtMs,
     (database) =>

@@ -676,3 +676,6 @@ describe("ensureParticipationScoreForNextMatch", () => {
     expect("payParticipationScoreEcash" in mocks).toBe(false);
   });
 });
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

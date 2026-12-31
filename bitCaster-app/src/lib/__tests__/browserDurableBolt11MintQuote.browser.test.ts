@@ -55,6 +55,7 @@ beforeEach(async () => {
   };
   state.create = async (source?: import("@cashu/cashu-ts").CounterSource) => {
     const mint = new Mint(MINT);
+    mint.restore = async () => ({ outputs: [], signatures: [] });
     mint.getInfo = async () => ({
       name: "test",
       pubkey: KEYS["1"],

@@ -1,3 +1,4 @@
+import { Mint } from "@cashu/cashu-ts";
 import { deriveDurableWalletProofSecret } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -92,3 +93,4 @@ describe("browser CTF redeem atomic preparation", () => {
     expect((await counters.reserve(REGULAR_KEYSET.id, 0)).start).toBe(1);
   });
 });
+vi.spyOn(Mint.prototype, "restore").mockResolvedValue({ outputs: [], signatures: [] });

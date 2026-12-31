@@ -409,3 +409,6 @@ function context() {
     requireCapturedProfile: vi.fn(),
   };
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

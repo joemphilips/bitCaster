@@ -568,7 +568,7 @@ async function createFixture(realWallet = false) {
   const outputs = new Map<string, OutputData>()
   const calls = { walletFor: 0, load: 0, quote: 0, prepare: 0, check: 0, complete: 0, restore: 0 }
   const wallet = {
-    mint: { mintUrl: MINT_URL },
+    mint: { mintUrl: MINT_URL, restore: async () => ({ outputs: [] }) },
     loadMint: async () => {
       calls.load += 1
     },
@@ -686,6 +686,7 @@ async function createFixture(realWallet = false) {
     } = {},
   ) =>
     new NativeBolt11MintQuoteCoordinator({
+      seed: Buffer.from(WALLET_SEED_HEX, 'hex'),
       directory,
       getFence: () => fence,
       walletFor: async (mintUrl, unit, source) => {
@@ -702,6 +703,7 @@ async function createFixture(realWallet = false) {
             },
           }
         const mint = new CashuMint(MINT_URL)
+        mint.restore = async () => ({ outputs: [], signatures: [] })
         mint.getInfo = async () => ({
           nuts: { '4': { methods: [{ method: 'bolt11', unit: 'msat' }], disabled: false } },
         })
@@ -1179,4 +1181,37 @@ test('onchain wrong network reports the default and option before saving', async
     { nativeLightningOps },
   )
   assert.match(result.error ?? '', /bitcoin.*--bitcoin-network/)
+})
+
+for (const stale of [true, false])
+  test('guards a new invoice and never rechecks saved outputs, stale=' + stale, async (t) => {
+    const f = await createFixture()
+    t.after(f.close)
+    const seed = Buffer.from(WALLET_SEED_HEX, 'hex')
+    const signed = OutputData.createSingleDeterministicData(1, seed, 0, KEYSET_ID).blindedMessage.B_
+    let checks = 0
+    f.wallet.mint.restore = async ({ outputs }) => {
+      checks++
+      return { outputs: outputs.filter((o) => stale && o.B_ === signed) }
+    }
+    const c = f.coordinator()
+    const q = await c.create({ mintUrl: MINT_URL, amountMsat: 1 })
+    assert.equal(await f.counter(), stale ? 152 : 1)
+    assert.equal(f.calls.prepare, 1)
+    const before = checks
+    assert.ok(before > 0)
+    f.setState(q.quoteId, 'PAID')
+    assert.equal((await c.recoverActivePage({ cursor: null })).outcomes[0].outcome, 'recovered')
+    assert.equal(checks, before)
+    assert.equal(f.calls.complete, 1)
+  })
+test('offline invoice guard leaves no invoice or custody changes', async (t) => {
+  const f = await createFixture()
+  t.after(f.close)
+  f.wallet.mint.restore = async () => {
+    throw Error('offline')
+  }
+  const before = await f.facts()
+  await assert.rejects(f.coordinator().create({ mintUrl: MINT_URL, amountMsat: 1 }), /offline/)
+  assert.deepEqual(await f.facts(), before)
 })

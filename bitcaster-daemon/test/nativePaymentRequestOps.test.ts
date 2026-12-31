@@ -421,6 +421,7 @@ async function fixture() {
     failAfterMintEffect: false,
     state: CheckStateEnum.UNSPENT as CheckStateEnum,
     restoreOutputs: false,
+    stale: false,
     foreignKeys: false,
     inactive: false,
     refuse: 0,
@@ -458,6 +459,16 @@ async function fixture() {
       counts.wallets++
       const customRequest = async <T>(args: RequestOptions): Promise<T> => {
         const endpoint = new URL(args.endpoint).pathname
+        if (endpoint === '/v1/restore') {
+          const outputs = control.stale
+            ? (args.requestBody as { outputs: { id: string }[] }).outputs.slice(0, 1)
+            : []
+          control.stale = false
+          return {
+            outputs,
+            signatures: outputs.map(({ id }) => ({ id, amount: 1, C_: KEYS['1'] })),
+          } as T
+        }
         if (endpoint === '/v1/info')
           return { name: 'mock mint', nuts: { '12': { supported: true } } } as T
         if (endpoint === '/v1/keysets')
@@ -919,3 +930,17 @@ test('request waits for the second outcome after the first is applied', async (t
   assert.equal(await f.ops().hasUncreditedRequests(), false)
   assert.equal(await f.targetCount(), old)
 })
+
+for (const proofs of [REGULAR, POSITIONS.slice(-1)])
+  test('receipt skips signed counter for ' + proofs[0]!.id, async (t) => {
+    const f = await fixture()
+    t.after(f.close)
+    await f.create()
+    f.control.stale = true
+    assert.equal((await f.ops().receive(message(proofs))).state, 'credited')
+    assert.equal(f.counts.swaps, 1)
+    const next = await f.query(
+      (db) => db.prepare('SELECT next_counter FROM custody_keyset_counters').get()!.next_counter,
+    )
+    assert.equal(Number(next), 151 + proofs.length)
+  })

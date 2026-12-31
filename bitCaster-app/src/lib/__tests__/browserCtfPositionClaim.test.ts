@@ -843,3 +843,6 @@ describe("browser canonical CTF position claim", () => {
     },
   );
 });
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

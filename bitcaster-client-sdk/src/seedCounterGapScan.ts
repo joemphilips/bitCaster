@@ -177,6 +177,22 @@ export async function findLastSignedSeedCounter(input: {
   }
 }
 
+export async function checkSeedCounterRange(
+  mint: SeedCounterRestoreClient,
+  seed: Uint8Array,
+  { keysetId, start, count }: { keysetId: string; start: number; count: number },
+): Promise<SeedCounterSkip | null> {
+  requireCounterRange(start, count)
+  const signedCounters: number[] = []
+  for (let offset = 0; offset < count; offset += SEED_COUNTER_PROBE_BATCH_MAX) {
+    const size = Math.min(count - offset, SEED_COUNTER_PROBE_BATCH_MAX)
+    signedCounters.push(...(await probeBatch(mint, seed, keysetId, start + offset, size)))
+  }
+  return signedCounters.length
+    ? skipPastSignedSeedOutputs({ mint, seed, keysetId, fromCounter: start, signedCounters })
+    : null
+}
+
 async function probeBatch(
   mint: SeedCounterRestoreClient,
   seed: Uint8Array,

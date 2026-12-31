@@ -1,3 +1,4 @@
+import { signedFirst } from "./interruptedRecovery";
 // @vitest-environment node
 import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import "fake-indexeddb/auto";
@@ -1131,6 +1132,12 @@ describe("browser melt real private counter preparation", () => {
     },
   );
 
+  it("skips signed withdrawal change", async () => {
+    const f = await realMeltFixture({ inputAmount: 4 });
+    await signedFirst(f.database);
+    expect((await f.run()).paid).toBe(true);
+    expect(f.ranges).toEqual([{ keysetId: KEYSET_ID, start: 151, count: 2, next: 153 }]);
+  });
   it("lets actual Cashu reserve exactly two blanks for overage3", async () => {
     const f = await realMeltFixture({ inputAmount: 4 });
     const result = await f.run();
@@ -2217,3 +2224,6 @@ function proofForOutput(output: OutputData): Proof {
     { id: KEYSET_ID, keys: KEYS },
   );
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

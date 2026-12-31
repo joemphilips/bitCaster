@@ -46,6 +46,7 @@ import {
   requireSameOperationAuthority,
 } from './ctfProofOperationAuthority.ts'
 import { isCanonicalNut02V2KeysetId } from './durableSeedDerivedPolicy.ts'
+import type { SeedCounterRestoreClient } from './seedCounterGapScan.ts'
 import { ctfNumericPayout, type CtfNumericResult } from './ctfNumericPayout.ts'
 import { classifyExactInputStates } from './exactInputStates.ts'
 import {
@@ -160,6 +161,7 @@ export interface RedeemWallet {
     getKeySets(): Promise<{ keysets: MintKeyset[] }>
     getKeys(keysetId?: string): Promise<{ keysets: MintKeys[] }>
     getCtfCondition?: Mint['getCtfCondition']
+    restore?: SeedCounterRestoreClient['restore']
   }
   redeemOutcomeProofs(options: { inputs: Proof[]; outputs: OutputDataLike[] }): Promise<Proof[]>
   checkProofsStates?(proofs: Array<Pick<Proof, 'id' | 'secret'>>): Promise<ProofState[]>

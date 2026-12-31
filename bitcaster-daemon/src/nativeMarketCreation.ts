@@ -162,6 +162,7 @@ function nativeCreationAdapters(
     async reclaimFee(record: MarketCreationRecord) {
       if (fee?.kind === 'prepared')
         await deps.coordinator.reclaimRegistrationFee(
+          deps.seed,
           fee.transferId,
           record.mintUrl,
           deps.wallet!,

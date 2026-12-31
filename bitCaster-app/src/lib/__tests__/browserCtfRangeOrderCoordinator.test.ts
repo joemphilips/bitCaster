@@ -1,3 +1,4 @@
+import { signedFirst } from "./interruptedRecovery";
 // @vitest-environment node
 import en from "@/i18n/locales/en.json";
 import "fake-indexeddb/auto";
@@ -627,7 +628,7 @@ describe("browser CTF range order coordinator", () => {
     expect(await database.custodyOperations.count()).toBeGreaterThan(0);
   });
 
-  it("durably consolidates one exact fragmented proof page", async () => {
+  it.each([false, true])("consolidates a fragmented page, stale=%s", async (stale) => {
     const preparation = persistedPreparation("range-consolidation");
     const inputs = [
       sourceProof(preparation.offerKeyset.id, 2, "fragment-a"),
@@ -642,6 +643,7 @@ describe("browser CTF range order coordinator", () => {
       },
     });
 
+    if (stale) await signedFirst(database);
     await coordinator.consolidateRound({
       seed: SEED,
       preparation,
@@ -651,6 +653,7 @@ describe("browser CTF range order coordinator", () => {
       consentedFeeFacts: coordinatorFeeFacts(preparation),
     });
 
+    expect((await database.walletCounterCursors.toArray())[0]?.next).toBe(stale ? 153 : 2);
     const retainedOperationKey = `${preparation.sourceOperationId}:consolidation:0`;
     const operationId = consolidationCustodyOperationId(retainedOperationKey);
     expect(await database.proofOperations.get(retainedOperationKey)).toBeUndefined();

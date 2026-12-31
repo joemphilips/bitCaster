@@ -1,3 +1,4 @@
+import { signedFirst } from "./interruptedRecovery";
 import {
   Amount,
   Mint,
@@ -29,6 +30,7 @@ import { prepareBrowserDeterministicOutgoingCashuSend } from "../browserDetermin
 import { browserOutgoingCounterPreparationFor } from "../browserOutgoingCounterPreparation";
 
 const draftWalletMock = vi.hoisted(() => ({
+  next: 17,
   create: null as
     | ((input: { counterSource: import("@cashu/cashu-ts").CounterSource }) => unknown)
     | null,
@@ -37,7 +39,7 @@ const draftWalletMock = vi.hoisted(() => ({
 vi.mock("../../stores/browser-wallet-counter-db", () => ({
   BrowserWalletCounterDexieStore: class {
     async readSnapshotInContext(_context: unknown, keysetId: string) {
-      return { keysetId, nextCounter: 17 };
+      return { keysetId, nextCounter: draftWalletMock.next };
     }
   },
 }));
@@ -61,7 +63,9 @@ const INPUT_PROOF = {
 } as Proof;
 
 describe("browser deterministic outgoing Cashu preparation", () => {
-  it("keeps the serialized operation contract and exact change locators", async () => {
+  it.each([false, true])("exact send locators, stale=%s", async (stale) => {
+    const start = stale ? 168 : 17;
+    if (stale) await signedFirst((n) => (draftWalletMock.next = n));
     let prepareCalls = 0;
     draftWalletMock.create = async ({ counterSource }) => ({
       getKeyset: () => ({ id: KEYSET_ID, verify: () => true }),
@@ -107,6 +111,7 @@ describe("browser deterministic outgoing Cashu preparation", () => {
       tooLargeAdvice: "smaller-amount",
     });
 
+    draftWalletMock.next = 17;
     expect(prepareCalls).toBe(1);
     expect(operation.operationId).toBe("browser-send-1");
     expect(operation.mintUrl).toBe("https://mint.example");
@@ -114,10 +119,10 @@ describe("browser deterministic outgoing Cashu preparation", () => {
     expect(operation.preview.sendOutputs).toHaveLength(1);
     expect(operation.preview.keepOutputs).toHaveLength(1);
     expect(keepProofDerivationLocators).toEqual([
-      { schemaVersion: 1, kind: "nut13", keysetId: KEYSET_ID, counter: 18 },
+      { schemaVersion: 1, kind: "nut13", keysetId: KEYSET_ID, counter: start + 1 },
     ]);
     expect(browserOutgoingCounterPreparationFor(operation).transcript.changes()).toEqual([
-      { keysetId: KEYSET_ID, expectedNextCounter: 17, nextCounter: 19 },
+      { keysetId: KEYSET_ID, expectedNextCounter: start, nextCounter: start + 2 },
     ]);
   });
 
@@ -255,3 +260,6 @@ function createPreview(counterStart: number): SwapPreview {
     unselectedProofs: [],
   };
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

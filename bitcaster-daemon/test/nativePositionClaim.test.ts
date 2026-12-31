@@ -1352,6 +1352,7 @@ class ClaimWallet {
   conditionInfo: unknown
   evidenceError?: Error
   readonly mint = {
+    restore: async () => ({ outputs: [] }),
     getCtfCondition: async () => {
       if (this.evidenceError) throw this.evidenceError
       return this.conditionInfo
@@ -1567,6 +1568,7 @@ class RegularMintTransport {
   wallet(fixture: Awaited<ReturnType<typeof createFixture>>, source?: CounterSource) {
     const customRequest = async <T>({ endpoint, requestBody }: RequestOptions): Promise<T> => {
       const route = new URL(endpoint).pathname
+      if (route === '/v1/restore') return { outputs: [], signatures: [] } as T
       if (route === '/v1/info')
         return { name: 'mock mint', nuts: { '12': { supported: true } } } as T
       if (route === '/v1/keysets') return { keysets: [keyset(REGULAR_ID)] } as T
@@ -2020,4 +2022,20 @@ test('Claim missing custody link is partial authority and cannot become pending 
   } finally {
     await fixture.dispose()
   }
+})
+
+test('redeem skips signed counters before the first request', async (t) => {
+  const f = await createFixture()
+  t.after(f.dispose)
+  await f.add('stale', CURRENT_ID)
+  const signed = OutputData.createSingleDeterministicData(1, Buffer.alloc(64, 17), 0, REGULAR_ID)
+  f.wallet.mint.restore = async ({ outputs }) => ({
+    outputs: outputs.filter((o) => o.B_ === signed.blindedMessage.B_),
+  })
+  assert.equal((await claimDaemonPosition(f.common)).legs[0].state, 'completed')
+  assert.equal(f.wallet.requests.length, 1)
+  const db = await openDaemonStateSqlite(f.directory)
+  t.after(() => db.close())
+  const row = db.prepare('SELECT next_counter FROM custody_keyset_counters').get()
+  assert.equal(row!.next_counter, 154)
 })

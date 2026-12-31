@@ -576,3 +576,7 @@ describe("Claim with the browser's durable NUT-13 counter", () => {
     ).toBeUndefined();
   });
 });
+
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

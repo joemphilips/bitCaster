@@ -573,6 +573,7 @@ async function fixture() {
     },
     checkProofsStates: async (proofs: readonly Pick<Proof, 'id' | 'secret'>[]) =>
       states(proofs, control.state),
+    mint: { restore: async () => ({ outputs: [] }) },
     getKeyset: () => ({ id: REGULAR_ID, unit: 'msat', keys: KEYS, fee: 0, verify: () => true }),
   }
   const service = (

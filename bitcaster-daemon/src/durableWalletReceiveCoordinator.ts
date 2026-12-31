@@ -3,7 +3,6 @@ import {
   type PreparedDaemonWalletReceive,
 } from './speculativeWalletReceivePreparation.ts'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
-import { createSpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
 import { reserveAndConstructDurableSeedDerivedOutputs } from '@bitcaster-market/client-sdk/durableSeedDerivedOutputs'
 import type { WalletProofImportSource } from './walletProofImportSqlite.ts'
 import { splitAmount, MintOperationError, type Proof } from '@cashu/cashu-ts'
@@ -51,7 +50,7 @@ import type { CustodyScopeFence } from './profileFencing.ts'
 import { createDaemonStateSqliteSession } from './stateSqlite.ts'
 import type { StateSqliteFaultPhase } from './stateSqlite.ts'
 import {
-  readDaemonCounterSnapshots,
+  guardedDaemonCounterTranscript,
   commitDaemonCounterTranscript,
   DaemonCounterSnapshotConflictError,
   admitExactAvailableWalletProofsFromDatabase,
@@ -375,13 +374,15 @@ export class DaemonDurableWalletReceiveCoordinator {
           throw new OutcomeReceiveError('The receive fee consumes this outcome. Keep the token.')
         if (keyset.finalExpiry !== null && keyset.finalExpiry * 1000 < this.#now())
           throw new OutcomeReceiveError('The outcome keyset expired. Keep the token.')
-        const transcript = createSpeculativeCounterTranscript(
-          await readDaemonCounterSnapshots({
+        const transcript = await guardedDaemonCounterTranscript(
+          {
             storage: this.#storage,
             mutation: { fence, observedAtMs: this.#now() },
             keysetIds: [keysetId],
             binding: { normalizedMint: mintUrl, unit },
-          }),
+          },
+          seed,
+          wallet.mint,
         )
         const { outputData, plan } = await reserveAndConstructDurableSeedDerivedOutputs({
           seed,

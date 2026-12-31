@@ -1,3 +1,4 @@
+import { signedFirst } from "./interruptedRecovery";
 import {
   mintDenominationKeys,
   mintDenominationPrivateKey,
@@ -142,6 +143,12 @@ describe("browser durable ordinary receive", () => {
     };
   }
 
+  it("skips signed ordinary receive outputs", async () => {
+    const database = createDatabase();
+    await signedFirst(database);
+    await receiveBrowserDurableWalletToken(ordinaryImport(database, receivePreview()));
+    expect((await database.walletCounterCursors.toArray())[0]?.next).toBe(152);
+  });
   it("ends each paste of a spent token and keeps the translated refusal", async () => {
     const database = createDatabase();
     const preview = receivePreview();
@@ -352,8 +359,9 @@ describe("browser durable ordinary receive", () => {
     expect(await database.walletCounterCursors.count()).toBe(0);
   });
 
-  it("receives conditional proofs through one durable fee-conserving operation", async () => {
+  it.each([false, true])("conditional receipt, stale=%s", async (stale) => {
     const database = createConditionalDatabase();
+    if (stale) await signedFirst(database);
     const inputProof = conditionalInputProof();
     const receiveWallet = conditionalWallet(inputProof);
     const context = receiveContext(database);
@@ -413,7 +421,7 @@ describe("browser durable ordinary receive", () => {
         browserWalletScope(seed).scopeId,
         CONDITIONAL_KEYSET_ID,
       ]),
-    ).toMatchObject({ next: 2 });
+    ).toMatchObject({ next: stale ? 153 : 2 });
   });
 
   it.each([
@@ -1969,3 +1977,6 @@ function statesForProofs(proofs: readonly Proof[], state: CheckStateEnum | "UNKN
     witness: null,
   }));
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

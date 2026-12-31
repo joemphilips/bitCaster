@@ -6,6 +6,7 @@ import {
   SEED_COUNTER_PROBE_BATCH_MAX,
   SEED_COUNTER_SKIP_AFTER_LAST_SIGNED,
   findLastSignedSeedCounter,
+  checkSeedCounterRange,
   findSignedSeedOutputs,
   nextSeedCounterAfterLastSigned,
   skipPastSignedSeedOutputs,
@@ -189,4 +190,35 @@ test('the ADR-051 cursor rule continues 151 counters after the last signed count
   assert.equal(nextSeedCounterAfterLastSigned(0), 151)
   assert.equal(nextSeedCounterAfterLastSigned(169), 320)
   assert.throws(() => nextSeedCounterAfterLastSigned(-1), /counter/)
+})
+
+test('a clean check asks only for the reserved counters once', async () => {
+  for (const count of [1, 100, 101, 256]) {
+    const { mint, requests } = signingMint([])
+    assert.equal(
+      await checkSeedCounterRange(mint, SEED, { keysetId: KEYSET_ID, start: 9, count }),
+      null,
+    )
+    assert.ok(requests.every((batch) => batch.length <= 100))
+    assert.ok(requests.flat().every((o) => o.amount.toBigInt() === 1n))
+    assert.deepEqual(
+      requests.flat().map((o) => o.B_),
+      plannedOutputs(KEYSET_ID, 9, count).map((o) => o.B_),
+    )
+  }
+})
+
+test('a hit beyond 150 starts a gap scan', async () => {
+  const { mint } = signingMint([167, 279])
+  const skip = await checkSeedCounterRange(mint, SEED, {
+    keysetId: KEYSET_ID,
+    start: 9,
+    count: 256,
+  })
+  assert.deepEqual(skip, {
+    keysetId: KEYSET_ID,
+    fromCounter: 9,
+    lastSignedCounter: 279,
+    nextCounter: 430,
+  })
 })

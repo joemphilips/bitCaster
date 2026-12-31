@@ -243,6 +243,7 @@ import {
   DaemonCounterSnapshotConflictError,
   getProofOperation,
   readDaemonCounterSnapshots,
+  guardedDaemonCounterTranscript,
   prepareCtfConsolidationProofOperationWithExactReservation,
   prepareProofOperationWithExactReservation,
   prepareCtfRangeRefundProofOperationFromDatabase,
@@ -3480,15 +3481,17 @@ async function prepareSourceOperation(
 async function sourceCounterTranscript(
   authority: PreparedMintAuthority,
   keysetIds: readonly string[],
+  seed?: Uint8Array,
 ): Promise<SpeculativeCounterTranscript> {
   const mutation = authority.mutation()
-  const snapshots = await readDaemonCounterSnapshots({
+  const input = {
     storage: createDaemonStateSqliteSession(profileDir()),
     mutation,
     keysetIds,
-    binding: { normalizedMint: authority.preparation.mintUrl, unit: 'msat' },
-  })
-  return createSpeculativeCounterTranscript(snapshots)
+    binding: { normalizedMint: authority.preparation.mintUrl, unit: 'msat' as const },
+  }
+  if (seed) return guardedDaemonCounterTranscript(input, seed, authority.mint)
+  return createSpeculativeCounterTranscript(await readDaemonCounterSnapshots(input))
 }
 
 async function availableSourceProofs(
@@ -3621,9 +3624,8 @@ async function consolidateSourceProofs(
       await resumeConsolidationOperation(existing, authority, walletSeedHex, wallet, dependencies)
       return
     }
-    const transcript = await sourceCounterTranscript(authority, [
-      authority.preparationInput.offerKeyset.id,
-    ])
+    const ids = [authority.preparationInput.offerKeyset.id]
+    const transcript = await sourceCounterTranscript(authority, ids, walletSeed(walletSeedHex))
     const operation = await prepareCtfRangeConsolidationOperation({
       operationId,
       rangeOperationId: authority.preparation.operationId,

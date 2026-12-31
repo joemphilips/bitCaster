@@ -1062,6 +1062,7 @@ async function createRegistrationFeeFixture(directory: string): Promise<Registra
             state: mintSpent ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT,
             witness: null,
           })),
+        mint: { restore: async () => ({ outputs: [] }) },
         getKeyset: (keysetId) => {
           if (keysetId !== undefined && keysetId !== FEE_KEYSET_ID) {
             throw new Error('registration fee fixture keyset is missing')

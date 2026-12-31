@@ -620,3 +620,6 @@ describe("registerConditionWithFee", () => {
     expect(mocks.executeOutgoing).toHaveBeenCalledOnce();
   });
 });
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));
