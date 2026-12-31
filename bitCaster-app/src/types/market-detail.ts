@@ -268,33 +268,6 @@ export type TradeFeasibilityReason =
 /** Read-only server preview state. The response remains generated SDK data. */
 export type FokOrderPreviewState = UseFokOrderPreviewResult;
 
-/** Legacy local quote shape kept for the isolated arithmetic helper tests. */
-export interface LimitOrderPreview {
-  limitPrice: number;
-  amount: number;
-  sharesIfFilled?: number;
-  quoteSubunits: number;
-  creatorFee: number;
-  mintFee: number;
-  potentialPayout: number;
-  totalCost: number;
-}
-
-/** Legacy local quote shape. New UI props use FokOrderPreviewState. */
-export interface TradePreview {
-  amount: number;
-  predictedOdds: number;
-  priceImpact: number;
-  averageExecutionPrice?: number;
-  executableShares?: number;
-  hasExecutableLiquidity?: boolean;
-  quoteSubunits: number;
-  mintFee: number;
-  potentialPayout: number;
-  creatorFee: number;
-  totalCost: number;
-}
-
 /**
  * Display-only Participation Score facts for one order. `chargeScore` is the
  * order's tariff, paid from the Score balance. `purchaseScore` is the Score

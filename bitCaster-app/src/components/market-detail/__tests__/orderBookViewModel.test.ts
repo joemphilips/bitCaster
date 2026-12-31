@@ -94,6 +94,21 @@ describe("deriveExecutableOrderBook", () => {
     ).toBe(true);
   });
 
+  it("does not treat complementary-book asks as executable market-buy liquidity", () => {
+    expect(
+      hasExecutableLiquidity({
+        side: "Buy",
+        divisibility: 1_000,
+        book: null,
+        complementBook: {
+          bids: [],
+          asks: [{ price: 350, amount: 1_000, total: 1_000 }],
+          spread: 0,
+        },
+      }),
+    ).toBe(false);
+  });
+
   it("counts only positive direct bids as SELL liquidity", () => {
     expect(
       hasExecutableLiquidity({
