@@ -88,6 +88,41 @@ describe("useBrowserCtfRangeOrderRecovery", () => {
     });
   });
 
+  it("rescans local journals once for queued wakes and stops on a wallet change", async () => {
+    vi.useFakeTimers();
+    const blocked = deferred<{ recovered: number; pending: never[] }>();
+    mocks.recoverBrowserCtfRangeOrders.mockReturnValueOnce(blocked.promise);
+    mountRecovery();
+    await flush();
+    const wake = () => publishBrowserCtfRangeRecoveryWake({ scopeId: "wallet-scope-a" });
+    wake();
+    wake();
+    blocked.resolve({ recovered: 0, pending: [] });
+    await flush();
+    publishBrowserCtfRangeRecoveryWake({ scopeId: "wallet-scope-b" });
+    await flush();
+    expect(mocks.recoverPendingTokenReceives).toHaveBeenCalledTimes(2);
+    expect(mocks.recoverPendingWalletMints).toHaveBeenCalledTimes(2);
+    expect(mocks.recoverKeysetCountersForMint).toHaveBeenCalledOnce();
+    expect(mocks.recoverPendingTokenReceives).toHaveBeenLastCalledWith(
+      expect.objectContaining({ repairCurrentInventory: false }),
+    );
+    mocks.recoverBrowserCtfRangeOrders.mockResolvedValueOnce({
+      pending: [{ retryAtMs: Date.now() + 120_000 }],
+    });
+    wake();
+    await flush();
+    mocks.recoverPendingWalletMints.mockResolvedValue({ pending: 1 });
+    wake();
+    await flush();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(mocks.recoverPendingWalletMints).toHaveBeenCalledTimes(5);
+    mocks.activeScope = "wallet-scope-b";
+    wake();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mocks.recoverPendingWalletMints).toHaveBeenCalledTimes(5);
+  });
+
   it("defers active recovery and wakes the existing scheduler once after failure settles", async () => {
     beginBrowserCtfRangeOrderAttempt({
       scopeId: "wallet-scope-a",

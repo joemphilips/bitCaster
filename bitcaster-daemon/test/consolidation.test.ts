@@ -296,7 +296,7 @@ function largeHolding() {
 /** A T3 consolidation whose mint counts the inputs of each convert. */
 function countedConsolidation(
   failAtCall: number | null = null,
-  deps: Partial<ReturnType<typeof depsForMarket>> = {},
+  deps: Partial<ReturnType<typeof depsForMarket>> & { triggerCustodyRecovery?: () => void } = {},
 ) {
   const inputCounts: number[] = []
   const convert = depsForMarket().ctfConvert
@@ -340,13 +340,33 @@ test('wallet.consolidateMarket consolidates a large holding in pages', async () 
   })
 })
 
+test('a rest that costs more than it returns ends a paged consolidation without an error', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(largeHolding().slice(0, 66))
+    const mint = countedConsolidation()
+
+    const response = await mint.run()
+
+    assert.equal(response.ok, true, JSON.stringify(response))
+    assert.equal(response.code, 'ctf-consolidation-no-gain')
+    assert.deepEqual(mint.inputCounts, [64])
+    assert.equal((response.result as { collateralReturnedMsat: number }).collateralReturnedMsat, 31)
+  })
+})
+
 test('an uncertain consolidation page stops the run and keeps its inputs locked', async () => {
   await withDaemonHome(async () => {
     await seedWallet(largeHolding().slice(0, 128))
-    const mint = countedConsolidation(2)
+    let wakes = 0
+    const mint = countedConsolidation(2, {
+      triggerCustodyRecovery: () => {
+        wakes++
+      },
+    })
 
     const response = await mint.run()
-    assert.equal(response.ok, true)
+    assert.equal(response.ok, false)
+    assert.equal(wakes, 1)
     assert.equal(response.error, 'CTF consolidation mint result is uncertain')
     const result = response.result as { collateralReturnedMsat: number; convertFeeMsat: number }
     assert.equal(result.collateralReturnedMsat, 31)

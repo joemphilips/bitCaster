@@ -4,6 +4,7 @@ import {
 } from "../../../../bitcaster-client-sdk/test/support/mintDenominationKeys.ts";
 // @vitest-environment node
 import "fake-indexeddb/auto";
+import { interruptedRecovery } from "./interruptedRecovery";
 import { bytesToHex } from "@noble/curves/utils.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import {
@@ -128,6 +129,45 @@ afterEach(async () => {
 });
 
 describe("browser durable ordinary receive", () => {
+  it("continues an interrupted receive after an empty pass", async () => {
+    const context = receiveContext(createDatabase());
+    await new BrowserDurableCustodyAdapter(context.database!).ensureScope(
+      browserWalletScope(seed),
+      1,
+    );
+    const preview = receivePreview();
+    const mint = wallet(preview, proofForOutput(preview.keepOutputs![0]!));
+    const walletForMint = vi.fn(async () => mint);
+    await interruptedRecovery(
+      browserWalletScope(seed).scopeId,
+      async () => (await recoverBrowserDurableWalletReceives({ context, walletForMint })).pending,
+      async () => {
+        expect(walletForMint).not.toHaveBeenCalled();
+        vi.mocked(mint.completeSwap).mockRejectedValueOnce(new Error("lost reply"));
+        vi.mocked(mint.checkProofsStates)
+          .mockResolvedValueOnce(statesFor(preview, CheckStateEnum.PENDING) as never)
+          .mockResolvedValue(statesFor(preview, CheckStateEnum.SPENT) as never);
+        await expect(
+          receiveBrowserDurableWalletToken({
+            token: "cashuB-token",
+            mintUrl: MINT,
+            unit: "msat",
+            wallet: mint,
+            context,
+          }),
+        ).rejects.toThrow("lost reply");
+      },
+    );
+    expect(mint.completeSwap).toHaveBeenCalledOnce();
+    expect(mint.mint.restore).toHaveBeenCalledOnce();
+    const { proofs } = await readBrowserCurrentCustodyProofPage({
+      context,
+      selectability: "selectable",
+      cursor: null,
+    });
+    expect(proofs.map((p) => Number(p.amount))).toEqual([1]);
+  });
+
   it("rejects a V3 conditional input before keyset loading or funds mutation", async () => {
     const database = createConditionalDatabase();
     const proof = { ...conditionalInputProof(), id: `02${"aa".repeat(32)}` };

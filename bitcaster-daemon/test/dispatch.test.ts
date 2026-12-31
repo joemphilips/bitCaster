@@ -1736,6 +1736,8 @@ test('daemon dispatch persists wallet and order state', async (t) => {
             ...scoreDisabledEngineMethods,
             getParticipationScore: async () => {
               scoreReads += 1
+              if (scoreReads === 5)
+                throw new EngineClientError(503, 'busy', undefined, undefined, 0)
               return scoreReads <= 4
                 ? scoreResponse({ balance: -1 })
                 : scoreResponse({ balance: 20, purchasedTotal: 21 })

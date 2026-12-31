@@ -4235,7 +4235,7 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
       participationScoreToMsat(plan.topUpScore),
       score.purchasedTotal,
     )
-    let refreshedScore = await input.client.getParticipationScore()
+    let refreshedScore = await retryEngineRead(() => input.client.getParticipationScore())
     if (refreshedScore.purchasedTotal <= score.purchasedTotal) {
       throw new Error('Participation Score credit is not available for this capability')
     }
@@ -4256,7 +4256,7 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
         participationScoreToMsat(refreshedPlan.topUpScore),
         purchasedBeforeSecondDelivery,
       )
-      refreshedScore = await input.client.getParticipationScore()
+      refreshedScore = await retryEngineRead(() => input.client.getParticipationScore())
       if (refreshedScore.purchasedTotal <= purchasedBeforeSecondDelivery) {
         throw new Error('Participation Score credit is not available for this capability')
       }
@@ -4433,6 +4433,7 @@ async function consolidateMarket(input: {
     // The condition got its result after the pending check. The inputs are released.
     if (error instanceof CtfConversionRefusedError)
       return { ok: false, code: error.code, error: `market ${conditionId} is not pending` }
+    input.deps.triggerCustodyRecovery?.()
     throw error
   }
   const pagesLeft = (input.pagesLeft ?? CTF_CONSOLIDATION_PAGES_MAX) - 1
@@ -4446,7 +4447,9 @@ async function consolidateMarket(input: {
     rest = normalizeRpcError(error)
   }
   const next = rest.result as WalletConsolidationResult | undefined
-  if (!rest.ok || next?.status !== 'consolidated') return { ...rest, ok: true, result }
+  // A rest without a gain is the normal end.
+  const ok = rest.ok || rest.code === 'ctf-consolidation-no-gain'
+  if (next?.status !== 'consolidated') return { ...rest, ok, result }
   return {
     ...rest,
     result: {

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import "fake-indexeddb/auto";
+import { interruptedRecovery } from "./interruptedRecovery";
 import { NEW_WALLET_OPERATION_INPUT_LIMIT } from "@bitcaster/client-sdk/walletOperationSize";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -108,6 +109,40 @@ afterEach(async () => {
 });
 
 describe("browser durable wallet melt", () => {
+  it("continues an interrupted withdrawal after an empty pass", async () => {
+    const database = createDatabase();
+    const context = meltContext(database);
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "input", 7n));
+    const change = proofForOutput(OutputData.createSingleData(1, KEYSET_ID, "change", 11n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-wake");
+    await new BrowserDurableCustodyAdapter(database).ensureScope(browserWalletScope(SEED), 1);
+    const wallet = meltWallet(meltPreview(quote, input, change), {
+      state: "PAID",
+      change: [change],
+    });
+    const walletForMint = vi.fn(async () => wallet);
+    await interruptedRecovery(
+      browserWalletScope(SEED).scopeId,
+      async () =>
+        (await recoverBrowserDurableWalletMeltsInPass({ walletForMint, context })).pending,
+      async () => {
+        expect(walletForMint).not.toHaveBeenCalled();
+        vi.mocked(wallet.completeMelt).mockRejectedValueOnce(new Error("lost reply"));
+        const pending = { quote: quote.quote, state: "PENDING" as const, change: [] };
+        vi.mocked(wallet.checkMeltQuote)
+          .mockResolvedValueOnce(pending)
+          .mockResolvedValueOnce(pending);
+        await expect(
+          meltBrowserDurableWallet({ quote, mintUrl: MINT, proofs: [input], wallet, context }),
+        ).rejects.toThrow("lost reply");
+      },
+    );
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+    expect(wallet.createMeltChangeProofs).toHaveBeenCalledOnce();
+    expect((await database.proofs.toArray()).map((p) => Number(p.amount))).toEqual([1]);
+  });
+
   it("selects a canonical successor when a retired predecessor remains in the legacy cache", async () => {
     const database = createDatabase();
     const predecessor = proofForOutput(

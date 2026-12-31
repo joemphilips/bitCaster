@@ -32,22 +32,9 @@ import { useOrderSettlementLifecycle } from "@/hooks/useOrderSettlementLifecycle
 import { useHeldPositionCloseNotifications } from "@/hooks/useHeldPositionCloseNotifications";
 import { useOnchainDepositStartCheck } from "@/hooks/useOnchainDepositStartCheck";
 import { useSettingsStore } from "@/stores/settings";
-import {
-  getWalletForMnemonicUnit,
-  useBalance,
-  useWalletStore,
-  DEFAULT_MINT_URL,
-} from "@/stores/wallet";
+import { useBalance, useWalletStore, DEFAULT_MINT_URL } from "@/stores/wallet";
 import { ToastContainer } from "@/components/ui/Toast";
-import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
-import {
-  recoverBrowserDurableBolt11MintQuotesInPass,
-  watchPendingBrowserDurableBolt11MintQuotes,
-} from "@/lib/browserDurableBolt11MintQuote";
-import {
-  recoverBrowserDurableWalletMeltsInPass,
-  walletMeltRecoveryDelayMs,
-} from "@/lib/browserDurableWalletMelt";
+import { useBrowserPaymentRecovery } from "@/hooks/useBrowserPaymentRecovery";
 import { startNip17Listener, stopNip17Listener } from "@/lib/nip17-listener";
 import { effectiveRelayUrls } from "@/lib/relayDefaults";
 import { refreshMintInfoWithoutActivating, userAddAndSelectMint } from "@/lib/walletOps";
@@ -67,7 +54,6 @@ import {
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
-import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { SecretBackupDialogs } from "@/components/shared/SecretBackupDialogs";
@@ -270,132 +256,8 @@ function AppRoutes() {
     walletMintUrls,
   });
 
-  // BOLT11 quote recovery is independent from CTF range recovery. One pass
-  // checks each pending quote at most once. An online event starts a new pass.
-  // The app also watches each unexpired pending quote, so a deposit completes
-  // after its sheet closes.
-  useEffect(() => {
-    if (!walletMnemonic || !nostrSignerReady) return;
-    const scopeId = browserWalletScopeIdFromMnemonic(walletMnemonic);
-    if (scopeId === null) return;
-    let cancelled = false;
-    let running = false;
-    let rerunRequested = false;
-    const runPass = async () => {
-      if (running) {
-        rerunRequested = true;
-        return;
-      }
-      running = true;
-      try {
-        do {
-          rerunRequested = false;
-          const passCutoffMs = Date.now();
-          let hasMore: boolean;
-          try {
-            do {
-              const result = await recoverBrowserDurableBolt11MintQuotesInPass({ passCutoffMs });
-              hasMore = result.hasMore;
-            } while (!cancelled && hasMore);
-          } catch {
-            // A later online event can request one fresh bounded pass.
-          }
-        } while (!cancelled && rerunRequested);
-      } finally {
-        running = false;
-      }
-    };
-    const onOnline = () => void runPass();
-    window.addEventListener("online", onOnline);
-    void runPass();
-    const stopWatchingQuotes = watchPendingBrowserDurableBolt11MintQuotes();
-    return () => {
-      cancelled = true;
-      window.removeEventListener("online", onOnline);
-      stopWatchingQuotes();
-    };
-  }, [nostrSignerReady, walletMnemonic]);
-
+  useBrowserPaymentRecovery(walletMnemonic, nostrSignerReady);
   useOnchainDepositStartCheck(walletMnemonic, nostrSignerReady);
-
-  // Wallet melts are persisted before mint I/O. Recover their bounded active
-  // work after startup and when connectivity returns.
-  useEffect(() => {
-    if (!walletMnemonic || !nostrSignerReady) return;
-    const scopeId = browserWalletScopeIdFromMnemonic(walletMnemonic);
-    if (scopeId === null) return;
-    let cancelled = false;
-    let running = false;
-    let rerunRequested = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let timerDueAt = 0;
-    // A shorter delay replaces a later timer, so an unsettled melt never waits for the slow
-    // on-chain cadence.
-    const schedule = (delayMs: number) => {
-      if (cancelled) return;
-      const dueAt = Date.now() + delayMs;
-      if (timer !== undefined) {
-        if (dueAt >= timerDueAt) return;
-        clearTimeout(timer);
-      }
-      timerDueAt = dueAt;
-      timer = setTimeout(() => {
-        timer = undefined;
-        void runPass();
-      }, delayMs);
-    };
-    const runPass = async () => {
-      if (running) {
-        rerunRequested = true;
-        return;
-      }
-      running = true;
-      const waiting = { pending: 0, waitingOnchain: 0 };
-      try {
-        do {
-          rerunRequested = false;
-          let cursor: string | null = null;
-          let hasMore = true;
-          do {
-            if (cancelled) return;
-            const context = captureBrowserMintPersistenceContext();
-            const result = await recoverBrowserDurableWalletMeltsInPass({
-              context,
-              cursor,
-              walletForMint: async (mintUrl, unit) =>
-                (await getWalletForMnemonicUnit(
-                  mintUrl,
-                  unit,
-                  walletMnemonic,
-                )) as import("@/lib/browserDurableWalletMelt").BrowserDurableWalletMeltWallet,
-            });
-            waiting.pending += result.pending;
-            waiting.waitingOnchain += result.waitingOnchain;
-            cursor = result.nextCursor;
-            hasMore = result.hasMore;
-          } while (!cancelled && hasMore);
-        } while (!cancelled && rerunRequested);
-      } catch {
-        waiting.pending += 1;
-      } finally {
-        running = false;
-        const delayMs = walletMeltRecoveryDelayMs(waiting);
-        if (delayMs !== null) schedule(delayMs);
-        if (rerunRequested && !cancelled) {
-          rerunRequested = false;
-          void runPass();
-        }
-      }
-    };
-    const onOnline = () => void runPass();
-    window.addEventListener("online", onOnline);
-    void runPass();
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) clearTimeout(timer);
-      window.removeEventListener("online", onOnline);
-    };
-  }, [nostrSignerReady, walletMnemonic]);
 
   // Continuous NIP-17 listener so inbound payment-request DMs are
   // processed regardless of which route is mounted. The per-view

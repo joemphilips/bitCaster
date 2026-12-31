@@ -1,3 +1,4 @@
+import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import { selectMeltInputs } from "@bitcaster/client-sdk/walletProofSelection";
 import Dexie from "dexie";
@@ -320,9 +321,10 @@ async function runBrowserMelt(
   };
   const scope = browserWalletScope(input.context.seed);
   const adapter = new BrowserDurableCustodyAdapter(input.context.database ?? db);
-  return withMeltOwner(input.context, scope, adapter, (owner, now) =>
+  const attempt = withMeltOwner(input.context, scope, adapter, (owner, now) =>
     runMeltWithOwner(input, scope, adapter, owner, now),
   );
+  return wakeOnUnfinished(scope.scopeId, attempt, (result) => result.state === "pending");
 }
 
 /** Run `action` as the custody owner of the scope, inside the wallet profile lock. */

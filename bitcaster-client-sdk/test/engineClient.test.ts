@@ -26,6 +26,7 @@ import type { components } from '../src/generated/api.ts'
 import { decodeOrderQuotePaymentBounds } from '../src/tradeTicket.ts'
 import { decodeDurableCustodyWalletId } from '../src/durableCustody.ts'
 import {
+  reconcileDurableRecipientDelivery,
   MarketFundingRejectedError,
   deriveDurableRecipientTupleFingerprint,
   type DurableRecipientDeliverySubmission,
@@ -703,6 +704,31 @@ test('BitcasterEngineClient.getParticipationScore reads authenticated Score stat
       auth: 'Nostr auth',
     },
   ])
+})
+
+test('retries interrupted delivery reads but never repeats the POST', async () => {
+  const submission = durableRecipientSubmission('11111111-1111-4111-8111-111111111111')
+  const methods: string[] = []
+  const client = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    fetchImpl: async (_, init) => {
+      methods.push(init?.method ?? 'GET')
+      switch (methods.length) {
+        case 1:
+          throw new TypeError('offline')
+        case 2:
+          return new Response(null, { status: 404 })
+        case 3:
+          throw new TypeError('lost POST reply')
+        case 4:
+          return new Response(null, { status: 503 })
+        default:
+          return Response.json(durableRecipientStatus(submission, 'credited'))
+      }
+    },
+  })
+  assert.equal((await reconcileDurableRecipientDelivery({ client, submission }))?.state, 'credited')
+  assert.deepEqual(methods, ['GET', 'GET', 'POST', 'GET', 'GET'])
 })
 
 test('BitcasterEngineClient reads one authenticated durable Cashu delivery status and maps 404 to null', async () => {

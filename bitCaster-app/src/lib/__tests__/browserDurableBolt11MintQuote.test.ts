@@ -1,5 +1,7 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
+import { REGULAR_KEYSET, signOutputs } from "./fixtures/browserCtfRedeemFixture";
+import { interruptedRecovery } from "./interruptedRecovery";
 import Dexie from "dexie";
 import {
   OutputData,
@@ -99,6 +101,8 @@ import {
   watchPendingBrowserDurableBolt11MintQuotes,
 } from "../browserDurableBolt11MintQuote";
 
+const { browserDurableWalletMintStore } =
+  await vi.importActual<typeof import("../cashu")>("../cashu");
 const SCOPE = browserWalletScope(new Uint8Array(64)).scopeId;
 const MINT_URL = "https://mint.test";
 const UNIT = "sat";
@@ -130,7 +134,7 @@ beforeEach(async () => {
   mocks.restoreExactMintOutputs.mockReset();
   mocks.waitForMintQuotePaidForUnit.mockReset();
   mocks.waitForMintQuotePaidForUnit.mockResolvedValue(() => undefined);
-  mocks.browserDurableWalletMintStore.mockClear();
+  mocks.browserDurableWalletMintStore.mockReset();
   mocks.wallet.createMintQuote.mockResolvedValue({
     quote: "quote-1",
     request: "lnbc1invoice",
@@ -190,6 +194,79 @@ afterEach(async () => {
 });
 
 describe("browser durable BOLT11 mint quote coordinator", () => {
+  it("continues an interrupted Lightning issue after an empty pass", async () => {
+    const { wallet } = mocks;
+    const context = mocks.context();
+    const database: BitcasterDB = context.database;
+    context.seed = new Uint8Array(64);
+    const unit = "msat";
+    const id = REGULAR_KEYSET.id;
+    const keyset = new Keyset(id, unit, true, 0);
+    keyset.keys = REGULAR_KEYSET.keys;
+    wallet.getKeyset.mockReturnValue(keyset);
+    await new BrowserWalletCounterDexieStore({ database, scopeId: SCOPE }).restoreInContext(
+      { mintUrl: MINT_URL, unit },
+      id,
+      0,
+      false,
+      () => undefined,
+    );
+    const output = OutputData.createSingleDeterministicData(1, context.seed, 0, id);
+    wallet.prepareMint.mockImplementationOnce(async (_method, _amount, quote, options) => {
+      const range = await mocks.source().reserve(id, 1);
+      options.onCountersReserved({ keysetId: id, ...range, next: 1 });
+      return {
+        method: "bolt11",
+        payload: { quote: quote.quote, outputs: [output.blindedMessage] },
+        outputData: [output],
+        keysetId: id,
+        quote,
+      };
+    });
+    mocks.browserDurableWalletMintStore.mockImplementation(browserDurableWalletMintStore);
+    mocks.restoreExactMintOutputs.mockResolvedValueOnce(signOutputs([output]));
+    vi.stubGlobal("navigator", { locks: context.lockManager });
+    await interruptedRecovery(
+      SCOPE,
+      async () =>
+        (
+          await recoverBrowserDurableBolt11MintQuotesInPass({
+            passCutoffMs: Date.now() + 1,
+            watchingInvoices: true,
+          })
+        ).pending,
+      async () => {
+        expect(wallet.checkMintQuote).not.toHaveBeenCalled();
+        const { quote } = await createBrowserDurableBolt11MintQuote({
+          amount: 1,
+          unit,
+          mintUrl: MINT_URL,
+        });
+        const onResult = vi.fn();
+        await subscribeActiveBrowserDurableBolt11MintQuote({ quote, onResult });
+        wallet.completeMint
+          .mockRejectedValueOnce(new Error("lost reply"))
+          .mockRejectedValue(duplicateOutputError());
+        wallet.checkMintQuote
+          .mockRejectedValueOnce(new Error("offline"))
+          .mockResolvedValue({ quote: "quote-1", state: "ISSUED" });
+        await mocks.waitForMintQuotePaidForUnit.mock.calls[0]![1]({
+          status: "PAID",
+          quote: { state: "PAID" },
+        });
+        expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ status: "ERROR" }));
+      },
+    );
+    expect(mocks.restoreExactMintOutputs).toHaveBeenCalledOnce();
+    expect(wallet.completeMint).toHaveBeenCalledTimes(2);
+    expect((await database.mintQuotes.toArray()).map((r) => r.recoveryState)).toEqual([
+      "completed",
+    ]);
+    expect(
+      (await database.custodyProofs.toArray()).map((p) => [p.selectability, Number(p.amount)]),
+    ).toEqual([["selectable", 1]]);
+  });
+
   it("passes a mint refusal for an amount outside the limits to the caller unchanged", async () => {
     const refusal = new MintOperationError(
       11006,
@@ -673,6 +750,20 @@ describe("browser durable BOLT11 mint quote coordinator", () => {
     expect(row?.quote.observedState).toBe("UNPAID");
     expect(row?.recoveryState).toBe("pending");
     expect(row?.lastRecoveryAttemptAtMs).toBeGreaterThan(0);
+    expect(
+      await recoverBrowserDurableBolt11MintQuotesInPass({
+        passCutoffMs: row.lastRecoveryAttemptAtMs + 1,
+        watchingInvoices: true,
+      }),
+    ).toEqual({ pending: 0, hasMore: false });
+    mocks.wallet.checkMintQuote.mockRejectedValueOnce(new Error("mint is gone"));
+    expect(
+      await recoverBrowserDurableBolt11MintQuotesInPass({
+        passCutoffMs: row.lastRecoveryAttemptAtMs + 2,
+        watchingInvoices: true,
+      }),
+    ).toEqual({ pending: 0, hasMore: false });
+    expect(await quoteRecoveryState(created.quote.quoteRecordId)).toBe("pending");
     expect(mocks.wallet.completeMint).not.toHaveBeenCalled();
   });
 

@@ -1,3 +1,4 @@
+import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import { requireValidCashuProofs } from "@bitcaster/client-sdk";
 import Dexie from "dexie";
@@ -222,7 +223,7 @@ export async function receiveBrowserDurableWalletToken(
   const adapter = new BrowserDurableCustodyAdapter(context.database ?? db);
   const now = context.now ?? Date.now;
   const randomId = context.randomId ?? (() => crypto.randomUUID());
-  return withWalletProfileLock(
+  const attempt = withWalletProfileLock(
     scope.scopeId,
     async () => {
       const owner = await claimOwner(adapter, scope, now, randomId);
@@ -308,6 +309,7 @@ export async function receiveBrowserDurableWalletToken(
     },
     context.lockManager,
   );
+  return wakeOnUnfinished(scope.scopeId, attempt);
 }
 
 /** Prepare one exact deterministic receive plan. The caller must persist it before mint I/O. */

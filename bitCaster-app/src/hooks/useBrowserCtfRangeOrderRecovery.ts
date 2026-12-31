@@ -13,7 +13,8 @@ import {
 } from "@/lib/browserWalletProfile";
 import {
   deferBrowserCtfRangeOrderRecovery,
-  listenForBrowserCtfRangeRecoveryWake,
+  startWalletRecoveryLoop,
+  RECOVERY_RETRY_MS,
 } from "@/lib/browserCtfRangeOrderRecoveryWake";
 import {
   admitBrowserKeysetDeferrals,
@@ -29,7 +30,6 @@ import {
 } from "@/lib/walletRecoveryPassSummary";
 import { uploadBrowserRecoveryIndexAfterRecovery } from "@/lib/browserRecoveryIndex";
 
-const RANGE_RECOVERY_RETRY_MS = 15_000;
 /** A seed restore pass that ran out of budget continues soon. */
 const SEED_RESTORE_CONTINUE_MS = 1_000;
 
@@ -59,11 +59,11 @@ const STAGE_COMPLETED: WalletRecoveryStageOutcome = { state: "completed" };
 const stageWaits = (reason: "operation" | "scan-continues"): WalletRecoveryStageOutcome => ({
   state: "pending",
   reason,
-  retryAtMs: Date.now() + RANGE_RECOVERY_RETRY_MS,
+  retryAtMs: Date.now() + RECOVERY_RETRY_MS,
 });
 const stageFailed = (): WalletRecoveryStageOutcome => ({
   state: "failed",
-  retryAtMs: Date.now() + RANGE_RECOVERY_RETRY_MS,
+  retryAtMs: Date.now() + RECOVERY_RETRY_MS,
 });
 
 /** An error class name. A name of another form is not reported. */
@@ -122,14 +122,9 @@ export function useBrowserCtfRangeOrderRecovery(input: {
     const summaryTag = walletRecoveryTag({ scopeId, epoch }, mintUrls);
     let summary: WalletRecoveryPassWriter | null = null;
     let cancelled = false;
-    let running = false;
-    let rerunRequested = false;
-    let receivesRecovered = false;
     let receiveCacheRepaired = false;
     let receiveRecoveryAfterOperationId: string | null = null;
-    let mintsRecovered = false;
     let countersRecovered = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
 
     // A late result of an earlier activation of this wallet (A -> B -> A) is
     // not current, also before React renders the new activation.
@@ -137,25 +132,7 @@ export function useBrowserCtfRangeOrderRecovery(input: {
       const activation = activeBrowserWalletActivation();
       return !cancelled && activation.scopeId === scopeId && activation.epoch === epoch;
     };
-    const clearRetry = () => {
-      if (timer !== undefined) clearTimeout(timer);
-      timer = undefined;
-    };
-    const schedule = (delayMs = RANGE_RECOVERY_RETRY_MS) => {
-      if (!isCurrent() || timer !== undefined) return;
-      timer = setTimeout(() => {
-        timer = undefined;
-        void runRecovery();
-      }, delayMs);
-    };
     const runRecovery = async () => {
-      if (!isCurrent()) return;
-      clearRetry();
-      if (running) {
-        rerunRequested = true;
-        return;
-      }
-      running = true;
       const pass = beginWalletRecoveryPass(summaryTag, isCurrent);
       summary = pass;
       let passRan = false;
@@ -164,38 +141,29 @@ export function useBrowserCtfRangeOrderRecovery(input: {
       // The deferral markers and the restore keep their own durable backoffs.
       let retryAtMs: number | null = null;
       try {
-        if (!receivesRecovered) {
-          try {
-            const result = await recoverPendingTokenReceives({
-              repairCurrentInventory: !receiveCacheRepaired,
-              afterOperationId: receiveRecoveryAfterOperationId,
-            });
-            receiveCacheRepaired = true;
-            receiveRecoveryAfterOperationId = result.lastAttemptedOperationId;
-            receivesRecovered = result.pending === 0;
-            retryRequired ||= !receivesRecovered;
-            pass.walletStage(
-              "receives",
-              receivesRecovered ? STAGE_COMPLETED : stageWaits("operation"),
-            );
-          } catch (error) {
-            retryRequired = true;
-            pass.walletStage("receives", stageFailedWith("receives", error));
-          }
+        try {
+          const result = await recoverPendingTokenReceives({
+            repairCurrentInventory: !receiveCacheRepaired,
+            afterOperationId: receiveRecoveryAfterOperationId,
+          });
+          receiveCacheRepaired = true;
+          receiveRecoveryAfterOperationId = result.lastAttemptedOperationId;
+          retryRequired ||= result.pending > 0;
+          pass.walletStage("receives", result.pending ? stageWaits("operation") : STAGE_COMPLETED);
+        } catch (error) {
+          retryRequired = true;
+          pass.walletStage("receives", stageFailedWith("receives", error));
         }
-        if (!isCurrent()) return;
-        if (!mintsRecovered) {
-          try {
-            const result = await recoverPendingWalletMints();
-            mintsRecovered = result.pending === 0;
-            retryRequired ||= !mintsRecovered;
-            pass.walletStage("mints", mintsRecovered ? STAGE_COMPLETED : stageWaits("operation"));
-          } catch (error) {
-            retryRequired = true;
-            pass.walletStage("mints", stageFailedWith("mints", error));
-          }
+        if (!isCurrent()) return null;
+        try {
+          const result = await recoverPendingWalletMints();
+          retryRequired ||= result.pending > 0;
+          pass.walletStage("mints", result.pending ? stageWaits("operation") : STAGE_COMPLETED);
+        } catch (error) {
+          retryRequired = true;
+          pass.walletStage("mints", stageFailedWith("mints", error));
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         if (deferBrowserCtfRangeOrderRecovery(scopeId)) {
           retryRequired = true;
           pass.walletStage("rangeOrders", stageWaits("operation"));
@@ -227,7 +195,7 @@ export function useBrowserCtfRangeOrderRecovery(input: {
             pass.walletStage("rangeOrders", stageFailedWith("rangeOrders", error));
           }
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         try {
           const result = await recoverBrowserDurableOutgoingCashuTransfersInPass({
             mintUrls,
@@ -246,7 +214,7 @@ export function useBrowserCtfRangeOrderRecovery(input: {
           retryRequired = true;
           pass.walletStage("outgoing", stageFailedWith("outgoing", error));
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         // The automatic seed restore event and the index-read scans (ADR-039,
         // amendment 2026-11-09). The restore scans the regular keysets with
         // the ADR-051 cursor rule, so it runs before the regular counters,
@@ -261,7 +229,7 @@ export function useBrowserCtfRangeOrderRecovery(input: {
               mnemonic: walletMnemonic,
               mintUrl,
             });
-            if (!isCurrent()) return;
+            if (!isCurrent()) return null;
             pass.seedRestorePass(mintUrl, result, Date.now() + SEED_RESTORE_CONTINUE_MS);
             restoreMore ||= result.status === "more";
             retryAtMs = earliest(retryAtMs, result.retryAtMs);
@@ -271,10 +239,10 @@ export function useBrowserCtfRangeOrderRecovery(input: {
           hintsSettled = false;
           retryRequired = true;
           if (restoreMintUrl !== null) {
-            pass.seedRestorePass(restoreMintUrl, "error", Date.now() + RANGE_RECOVERY_RETRY_MS);
+            pass.seedRestorePass(restoreMintUrl, "error", Date.now() + RECOVERY_RETRY_MS);
           }
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         if (!countersRecovered) {
           let counterMintUrl: string | null = null;
           try {
@@ -282,8 +250,8 @@ export function useBrowserCtfRangeOrderRecovery(input: {
             for (const mintUrl of mintUrls) {
               counterMintUrl = mintUrl;
               const result = await recoverKeysetCountersForMint(mintUrl, { baseAsset: "sat" });
-              if (!isCurrent()) return;
-              pass.regularCounters(mintUrl, result, Date.now() + RANGE_RECOVERY_RETRY_MS);
+              if (!isCurrent()) return null;
+              pass.regularCounters(mintUrl, result, Date.now() + RECOVERY_RETRY_MS);
               // A PENDING proof waits in its deferral marker, which the
               // deferral admission retries with a backoff. Only a failure retries here.
               complete &&= result.complete || result.failed === false;
@@ -293,11 +261,11 @@ export function useBrowserCtfRangeOrderRecovery(input: {
           } catch {
             retryRequired = true;
             if (counterMintUrl !== null) {
-              pass.regularCounters(counterMintUrl, "error", Date.now() + RANGE_RECOVERY_RETRY_MS);
+              pass.regularCounters(counterMintUrl, "error", Date.now() + RECOVERY_RETRY_MS);
             }
           }
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         // A counter-only scan skipped outputs that another client of this
         // seed signed. Their deferral markers wait for admission until their
         // backoff ends (ADR-033).
@@ -306,7 +274,7 @@ export function useBrowserCtfRangeOrderRecovery(input: {
           for (const mintUrl of mintUrls) {
             resyncMintUrl = mintUrl;
             const result = await admitBrowserKeysetDeferrals({ scopeId, mintUrl });
-            if (!isCurrent()) return;
+            if (!isCurrent()) return null;
             // The deferral rows show what waits.
             pass.resyncPass(mintUrl, STAGE_COMPLETED);
             retryAtMs = earliest(retryAtMs, result.retryAtMs);
@@ -315,43 +283,28 @@ export function useBrowserCtfRangeOrderRecovery(input: {
           retryRequired = true;
           if (resyncMintUrl !== null) pass.resyncPass(resyncMintUrl, stageFailed());
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         passRan = true;
         // A held asset-monitoring report waits for the earlier report's hints.
         if (hintsSettled) publishBrowserSeedPositionRestoreHintsSettled(scopeId);
       } finally {
-        running = false;
         // A pass that stopped early is dropped with every summary write.
         if (passRan) pass.complete();
         else pass.discard();
         if (summary === pass) summary = null;
-        if (!isCurrent()) return;
-        uploadBrowserRecoveryIndexAfterRecovery(scopeId);
-        if (rerunRequested) {
-          rerunRequested = false;
-          void runRecovery();
-        } else if (restoreMore) {
-          schedule(SEED_RESTORE_CONTINUE_MS);
-        } else if (retryRequired) {
-          schedule();
-        } else if (retryAtMs !== null) {
-          schedule(Math.max(SEED_RESTORE_CONTINUE_MS, retryAtMs - Date.now()));
-        }
       }
+      if (!isCurrent()) return null;
+      uploadBrowserRecoveryIndexAfterRecovery(scopeId);
+      if (restoreMore) return SEED_RESTORE_CONTINUE_MS;
+      const wait =
+        retryAtMs === null ? null : Math.max(SEED_RESTORE_CONTINUE_MS, retryAtMs - Date.now());
+      return retryRequired ? earliest(RECOVERY_RETRY_MS, wait) : wait;
     };
-    const onOnline = () => void runRecovery();
-    const stopRecoveryWake = listenForBrowserCtfRangeRecoveryWake(scopeId, () => {
-      void runRecovery();
-    });
-    window.addEventListener("online", onOnline);
-    void runRecovery();
+    const stop = startWalletRecoveryLoop(scopeId, runRecovery, isCurrent);
     return () => {
       cancelled = true;
-      rerunRequested = false;
       summary?.discard();
-      clearRetry();
-      window.removeEventListener("online", onOnline);
-      stopRecoveryWake();
+      stop();
     };
   }, [epoch, nostrSignerReady, walletMnemonic, walletMintUrls]);
 }

@@ -979,7 +979,7 @@
     "lnurlAmountRange": "{{min}}〜{{max}} satsを入力してください。",
     "mintUnavailable": "ミントが応答しません。支払いは行っていません。もう一度お試しください。",
     "invoiceExpiredBeforePayment": "支払いが届く前にLightningインボイスの期限が切れました。",
-    "invoiceRecoveryFailed": "入金の状態を確認できませんでした。",
+    "invoiceRecoveryFailed": "入金の状態を確認できませんでした。アプリが自動でもう一度確認します。",
     "invoiceStatusRetrying": "支払いを確認するためにミントに接続できません。再試行しています…",
     "onchainNotSupported": "オンチェーン送金には対応していません。Lightningインボイスまたはアドレスを使用してください。",
     "onchainDeposit": {

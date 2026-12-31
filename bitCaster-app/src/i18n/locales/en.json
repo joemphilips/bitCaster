@@ -988,7 +988,7 @@
     "lnurlAmountRange": "Enter {{min}} to {{max}} sats.",
     "mintUnavailable": "The mint did not respond. Nothing was paid. Try again.",
     "invoiceExpiredBeforePayment": "The Lightning invoice expired before payment arrived.",
-    "invoiceRecoveryFailed": "The deposit status could not be confirmed.",
+    "invoiceRecoveryFailed": "The deposit status could not be confirmed. The app checks it again automatically.",
     "invoiceStatusRetrying": "Cannot reach the mint to check the payment. Retrying…",
     "onchainNotSupported": "On-chain payments are not supported. Use a Lightning invoice or address.",
     "onchainDeposit": {
