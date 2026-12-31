@@ -11,6 +11,7 @@ import {
   Amount,
   CheckStateEnum,
   Keyset,
+  MintOperationError,
   OutputData,
   type CounterSource,
   createBlindSignature,
@@ -26,6 +27,8 @@ import {
 } from "@cashu/cashu-ts";
 import { deriveRootCtfOutcomeCollectionId } from "@bitcaster/client-sdk/durableCtfRangeOperation";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import i18n from "@/i18n";
+import { walletOperationErrorMessage } from "../walletOperationError";
 import {
   abortPreparedBrowserDurableWalletReceive,
   bindPreparedBrowserDurableWalletReceiveOperation,
@@ -129,6 +132,158 @@ afterEach(async () => {
 });
 
 describe("browser durable ordinary receive", () => {
+  function ordinaryImport(database: BitcasterDB, preview: SwapPreview) {
+    return {
+      token: "cashuB-token",
+      mintUrl: MINT,
+      unit: "msat" as const,
+      wallet: wallet(preview, proofForOutput(preview.keepOutputs![0]!)),
+      context: receiveContext(database),
+    };
+  }
+
+  it("ends each paste of a spent token and keeps the translated refusal", async () => {
+    const database = createDatabase();
+    const preview = receivePreview();
+    const input = ordinaryImport(database, preview);
+    const { wallet: mint, context } = input;
+    const refusal = new MintOperationError(11001, "Token already spent");
+    vi.mocked(mint.completeSwap).mockRejectedValue(refusal);
+    vi.mocked(mint.checkProofsStates)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(statesFor(preview, CheckStateEnum.SPENT) as never);
+    vi.mocked(mint.mint.restore).mockResolvedValue({ outputs: [], signatures: [] });
+    const walletForMint = vi.fn(async () => mint);
+    for (const attempt of [1, 2]) {
+      const error = await receiveBrowserDurableWalletToken(input).catch((e: unknown) => e);
+      expect(error).toBe(refusal);
+      expect(walletOperationErrorMessage(error, i18n.getFixedT("en"))).toBe(
+        "This token was already redeemed.",
+      );
+      if (attempt === 1) {
+        expect(await database.custodyActiveWork.count()).toBe(1);
+        expect(mint.mint.restore).not.toHaveBeenCalled();
+        const pass = await recoverBrowserDurableWalletReceives({ context, walletForMint });
+        expect(pass.pending).toBe(0);
+        walletForMint.mockClear();
+      }
+      const rows = await database.custodyOperations.toArray();
+      expect(rows.map((row) => row.record.operation.state)).toEqual(Array(attempt).fill("aborted"));
+      expect((await database.walletCounterCursors.toArray())[0]?.next).toBe(attempt);
+      expect(await database.custodyActiveWork.count()).toBe(0);
+      expect(await database.custodyProofs.count()).toBe(0);
+      expect(await recoverBrowserDurableWalletReceives({ context, walletForMint })).toEqual({
+        pending: 0,
+        repaired: [],
+        lastAttemptedOperationId: null,
+      });
+      expect(walletForMint).not.toHaveBeenCalled();
+      expect(mint.mint.restore).toHaveBeenCalledTimes(attempt);
+    }
+  });
+
+  it("ends an old active receive once when two tabs select it before the lock", async () => {
+    const database = createDatabase();
+    const preview = receivePreview();
+    const input = ordinaryImport(database, preview);
+    const { wallet: mint, context } = input;
+    vi.mocked(mint.completeSwap).mockRejectedValueOnce(new Error("lost reply"));
+    await expect(receiveBrowserDurableWalletToken(input)).rejects.toThrow("lost reply");
+    expect(await database.custodyActiveWork.count()).toBe(1);
+    expect(mint.checkProofsStates).not.toHaveBeenCalled();
+    vi.mocked(mint.checkProofsStates).mockResolvedValue(
+      statesFor(preview, CheckStateEnum.SPENT) as never,
+    );
+    vi.mocked(mint.mint.restore).mockResolvedValue({ outputs: [], signatures: [] });
+    const walletForMint = vi.fn(async () => mint);
+    const lockManager = {
+      request: async (_name: string, _options: LockOptions, callback: () => Promise<unknown>) => {
+        const first = await recoverBrowserDurableWalletReceives({ context, walletForMint });
+        expect(first).toMatchObject({ pending: 0, repaired: [] });
+        return callback();
+      },
+    } as Pick<LockManager, "request">;
+    expect(
+      await recoverBrowserDurableWalletReceives({
+        context: { ...context, lockManager },
+        walletForMint,
+      }),
+    ).toMatchObject({ pending: 0, repaired: [] });
+    expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe("aborted");
+    expect(walletForMint).toHaveBeenCalledOnce();
+    expect(mint.mint.restore).toHaveBeenCalledOnce();
+  });
+
+  it.each(["failed", "partial", "profile changed", "pending"] as const)(
+    "keeps the receipt active with %s evidence until the mint confirms a final spend",
+    async (uncertain) => {
+      const database = createDatabase();
+      const preview = { ...receivePreview(), amount: Amount.from(2) };
+      preview.inputs.push(...receivePreview(1, "second").inputs);
+      preview.keepOutputs!.push(...receivePreview(1).keepOutputs!);
+      const input = ordinaryImport(database, preview);
+      const { wallet: mint, context } = input;
+      let current = true;
+      context.requireCapturedProfile = () => {
+        if (!current) throw new Error("profile changed");
+      };
+      vi.mocked(mint.completeSwap).mockRejectedValue(new MintOperationError(11001, "spent"));
+      const states = statesFor(preview, CheckStateEnum.SPENT);
+      if (uncertain === "pending") states[1]!.state = CheckStateEnum.PENDING;
+      vi.mocked(mint.checkProofsStates).mockResolvedValue(states as never);
+      vi.mocked(mint.mint.restore).mockImplementation(async ({ outputs }) => {
+        if (uncertain === "failed") throw new Error("offline");
+        if (uncertain === "partial") return { outputs: outputs.slice(0, 1), signatures: [{}] };
+        if (uncertain === "profile changed") current = false;
+        return { outputs: [], signatures: [] };
+      });
+      await expect(receiveBrowserDurableWalletToken(input)).rejects.toThrow();
+      expect(await database.custodyActiveWork.count()).toBe(1);
+      expect(mint.mint.restore).toHaveBeenCalledTimes(uncertain === "pending" ? 0 : 1);
+      current = true;
+      if (uncertain === "pending") states[1]!.state = CheckStateEnum.UNSPENT;
+      vi.mocked(mint.mint.restore).mockResolvedValue({ outputs: [], signatures: [] });
+      expect(
+        await recoverBrowserDurableWalletReceives({ context, walletForMint: async () => mint }),
+      ).toMatchObject({ pending: 0, repaired: [] });
+      expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe(
+        "aborted",
+      );
+    },
+  );
+
+  it("keeps a conditional receipt after a keyset refusal and credits the same swap later", async () => {
+    const database = createConditionalDatabase();
+    const context = receiveContext(database);
+    await markConditionalCounterReady(database);
+    const proof = conditionalInputProof();
+    const mint = conditionalWallet(proof);
+    const refusal = new MintOperationError(12002, "inactive keyset");
+    vi.mocked(mint.completeConditionalSwap!).mockRejectedValueOnce(refusal);
+    await expect(
+      receiveBrowserDurableWalletToken({
+        token: "cashuB-conditional-token",
+        mintUrl: MINT,
+        unit: "msat",
+        asset: "conditional",
+        conditionalInputProofs: [proof],
+        ensureConditionalCounterReady: async () => undefined,
+        wallet: mint,
+        context,
+      }),
+    ).rejects.toBe(refusal);
+    expect(await database.custodyActiveWork.count()).toBe(1);
+    expect(await database.custodyProofs.count()).toBe(0);
+    const walletForMint = async () => mint;
+    const recovered = await recoverBrowserDurableWalletReceives({ context, walletForMint });
+    expect(recovered.repaired).toHaveLength(2);
+    const swaps = vi.mocked(mint.completeConditionalSwap!).mock.calls;
+    expect(swaps).toHaveLength(2);
+    expect(swaps[1]).toEqual(swaps[0]);
+    expect(await database.custodyProofs.count()).toBe(2);
+    expect(await database.custodyActiveWork.count()).toBe(0);
+  });
+
   it("continues an interrupted receive after an empty pass", async () => {
     const context = receiveContext(createDatabase());
     await new BrowserDurableCustodyAdapter(context.database!).ensureScope(
@@ -494,7 +649,7 @@ describe("browser durable ordinary receive", () => {
     ["direct", "empty"],
     ["direct", "partial"],
   ] as const)(
-    "keeps conditional %s recovery with %s restore unresolved without outgoing abort authority",
+    "ends conditional %s recovery only for an empty restore (got %s)",
     async (entryPoint, restoreShape) => {
       const database = createConditionalDatabase();
       const inputProof = conditionalInputProof();
@@ -551,7 +706,10 @@ describe("browser durable ordinary receive", () => {
           context,
           walletForMint: async () => restart,
         });
-        expect(recovered).toMatchObject({ pending: 1, repaired: [] });
+        expect(recovered).toMatchObject({
+          pending: restoreShape === "empty" ? 0 : 1,
+          repaired: [],
+        });
       } else {
         await expect(
           receiveBrowserDurableWalletToken({
@@ -571,6 +729,9 @@ describe("browser durable ordinary receive", () => {
         );
       }
       expect(restart.completeConditionalSwap).not.toHaveBeenCalled();
+      expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe(
+        restoreShape === "empty" ? "aborted" : "dispatch-intent",
+      );
       expect(await database.custodyOperations.count()).toBe(1);
       expect(await database.custodyProofs.count()).toBe(0);
       expect(await database.proofs.count()).toBe(0);
@@ -1224,7 +1385,19 @@ describe("browser durable ordinary receive", () => {
           }),
       }),
     ).resolves.toEqual([]);
-    expect(await database.custodyOperations.get([scopeId, operation.operationId])).toBeUndefined();
+    expect(await database.custodyOperations.count()).toBe(0);
+    // Pasting that same bearer afterwards must end only the new receipt.
+    vi.mocked(first.completeSwap).mockRejectedValueOnce(new MintOperationError(11001, "spent"));
+    await expect(
+      receiveBrowserDurableWalletToken({
+        token,
+        mintUrl: MINT,
+        unit: "msat",
+        wallet: first,
+        context,
+      }),
+    ).rejects.toThrow("spent");
+    expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe("aborted");
     expect((await database.outgoingCashuTransfers.toArray())[0]?.transfer.deliveryState).toBe(
       "bearer-spent",
     );

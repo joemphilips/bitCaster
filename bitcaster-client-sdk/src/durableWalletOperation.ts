@@ -1319,9 +1319,13 @@ async function checkReceive(
   refusalCode?: number,
 ): Promise<DurableWalletReceiveExecutionResult> {
   const inputs = operation.preview.inputs
-  const states = await input.wallet.checkProofsStates(
-    inputs.map(({ id, secret }) => ({ id, secret })),
-  )
+  let states: readonly ProofState[]
+  try {
+    states = await input.wallet.checkProofsStates(inputs.map(({ id, secret }) => ({ id, secret })))
+  } catch (error) {
+    if (refusalCode === undefined) throw error
+    return { state: 'nonterminal', proofs: [] }
+  }
   const classification = classifyExactInputStates(inputs, states)
   switch (classification.kind) {
     case 'spent':

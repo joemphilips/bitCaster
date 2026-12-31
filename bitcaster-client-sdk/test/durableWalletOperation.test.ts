@@ -1795,6 +1795,26 @@ function runReceive(
   })
 }
 
+test('a failed proof-state read reports the original refusal when one exists', async () => {
+  const operation = receiveOperation('failed-read')
+  const h = receiveHarness({ operation })
+  const refusal = Object.assign(Error('spent'), { name: 'MintOperationError', code: 11001 })
+  const offline = Error('offline')
+  const input = {
+    operationId: operation.operationId,
+    settle: 'receive' as const,
+    store: h.store,
+    restoreExactOutputs: h.restoreExactOutputs,
+    wallet: {
+      completeSwap: () => Promise.reject(refusal),
+      checkProofsStates: () => Promise.reject(offline),
+    },
+  }
+  await assert.rejects(runDurableWalletReceiveOperation({ ...input, mode: 'recover' }), offline)
+  await assert.rejects(runDurableWalletReceiveOperation({ ...input, mode: 'execute' }), refusal)
+  assert.equal(h.calls.restores, 0)
+})
+
 for (const operation of [conditionalReceiveOperation('rotate'), receiveOperation('rotate', 2, 2)]) {
   for (const mode of ['execute', 'recover'] as const)
     test('keyset refusal matrix ' + operation.asset + ' ' + mode, async () => {
