@@ -149,7 +149,7 @@ async function resumeExistingFeeTransfer(
   if (transfer.deliveryState === 'bearer-spent') {
     return { kind: 'already-spent', transferId, feeProofs: [] }
   }
-  if (transfer.deliveryState === 'prepared') {
+  if (transfer.deliveryState === 'prepared' || transfer.deliveryState === 'delivery-pending') {
     if (wallet === undefined) return { kind: 'pending', transferId, feeProofs: [] }
     try {
       transfer = await coordinator.recover({
@@ -160,23 +160,6 @@ async function resumeExistingFeeTransfer(
       })
     } catch {
       // Recovery may report a nonterminal wallet operation. Keep this transfer as authority.
-      return { kind: 'pending', transferId, feeProofs: [] }
-    }
-    assertExactFeeTransfer(transfer, {
-      transferId,
-      mintUrl: input.mintUrl,
-      amountMsat: input.requiredFeeMsat,
-    })
-  } else if (transfer.deliveryState === 'delivery-pending') {
-    if (wallet === undefined) return { kind: 'pending', transferId, feeProofs: [] }
-    try {
-      transfer = await coordinator.recover({
-        transfer,
-        amountMsat: input.requiredFeeMsat,
-        mintUrl: input.mintUrl,
-        wallet,
-      })
-    } catch {
       return { kind: 'pending', transferId, feeProofs: [] }
     }
     assertExactFeeTransfer(transfer, {
