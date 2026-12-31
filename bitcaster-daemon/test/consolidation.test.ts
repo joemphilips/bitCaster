@@ -939,6 +939,7 @@ test('wallet.consolidateMarket blocks a competing wallet send before mint I/O', 
         {
           ...depsForMarket(),
           createCashuWallet: () => ({
+            mint: { restore: async () => ({ outputs: [] }) },
             loadMint: async () => undefined,
             receive: async () => [],
             send: async () => ({ keep: [], send: [] }),

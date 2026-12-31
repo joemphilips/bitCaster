@@ -338,6 +338,7 @@ function redeemingMint(
   const requests: Array<{ readonly inputs: readonly Proof[] }> = []
   const wallet = {
     mint: {
+      restore: async () => ({ outputs: [], signatures: [] }),
       getKeySets: async () => ({ keysets }),
       getKeys: async (id?: string) => ({
         keysets: id === undefined ? keysets : keysets.filter((keyset) => keyset.id === id),

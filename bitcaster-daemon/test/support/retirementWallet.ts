@@ -62,6 +62,7 @@ export class FakeRetirementWallet {
       if (this.conditionInfo === undefined) throw new Error('condition info unavailable')
       return this.conditionInfo
     },
+    restore: async () => ({ outputs: [], signatures: [] }),
     getKeySets: async () => ({ keysets: [regularKeyset(), ...this.conditionals.values()] }),
     getKeys: async (keysetId?: string) => ({
       keysets: [
@@ -234,6 +235,7 @@ export class FakeRegularMint {
         route === `/v1/keys/${REGULAR_KEYSET_ID}`
       )
         return { keysets: [regularKeyset()] } as T
+      if (route === '/v1/restore') return { outputs: [], signatures: [] } as T
       if (route === '/v1/checkstate') {
         const { Ys } = requestBody as { Ys: string[] }
         return {

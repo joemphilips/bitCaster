@@ -1059,6 +1059,7 @@ async function createFixture(
                     ],
                   },
             }),
+            restore: async () => ({ outputs: [], signatures: [] }),
             getKeySets: async () => ({
               keysets: [keyset(regularId), ...conditionalIds.map(keyset)],
             }),
