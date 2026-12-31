@@ -74,6 +74,9 @@ vi.mock("../browserWalletProfile", async () => {
     await vi.importActual<typeof import("../browserWalletProfile")>("../browserWalletProfile");
   return { ...actual, activeBrowserWalletScopeId: () => mocks.activeScopeId };
 });
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));
 vi.mock("../walletProfileLock", () => ({
   withWalletProfileLock: mocks.lock,
 }));
