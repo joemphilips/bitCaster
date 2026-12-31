@@ -5,6 +5,7 @@ import type { ActiveCtfRangeMintKeyset } from "@bitcaster/client-sdk/ctfRangeOrd
 import type * as db from "../stores/browser-wallet-counter-db";
 import { browserSeedCounterRestoreClient } from "./browserCtfRangeOrderOutputCheck";
 import { browserWalletScope } from "./browserCtfRangeOrderSource";
+import { normalizeUrl } from "./url";
 
 export async function planCounters(
   seed: Uint8Array,
@@ -25,7 +26,7 @@ export async function planCounters(
       "inputFeePpk" in selected
         ? selected
         : {
-            canonicalMintUrl: mintUrl,
+            canonicalMintUrl: normalizeUrl(mintUrl),
             unit: "msat" as const,
             active: true as const,
             id,
