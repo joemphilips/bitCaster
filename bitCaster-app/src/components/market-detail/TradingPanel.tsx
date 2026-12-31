@@ -44,7 +44,7 @@ import {
   summarizeCtfRangeOrderFees,
   regularCtfRangeOrderFeeTotal,
 } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
-import { OUTCOME_TERM } from "@/lib/outcomeTerms";
+import { FUTURES_SIDE_TERM, OUTCOME_TERM } from "@/lib/outcomeTerms";
 import { TRADE_COMMENT_MAX_LENGTH } from "@bitcaster/client-sdk/tradeComment";
 import { DepositStep } from "@/components/market-creation/DepositStep";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
@@ -441,7 +441,7 @@ function NumericOutcomes({
           ? sellOutcomeAvailability(market, sellHoldings, { side }, positionsRestoring)
           : null;
         const message = availability && sellAvailabilityMessage(availability);
-        const name = t(side === "hi" ? "trade.long" : "trade.short");
+        const name = FUTURES_SIDE_TERM[side];
         const label = isSell ? t("trade.sellSide", { side: name }) : name;
         const price = market.quote[side];
         const leverage = isSell || price === null ? null : positionLeverage(market, price);
@@ -479,7 +479,7 @@ function NumericOutcomes({
             </span>
             {leverage !== null && (
               <span className={`mt-1 block font-mono text-sm font-semibold ${text}`}>
-                {leverage.toFixed(1)}x
+                {leverage.toFixed(2)}x
               </span>
             )}
             {message && (
@@ -647,7 +647,7 @@ function formatFeeAmount(
     case "regular":
       return formatMsatSubunits(value);
     case "conditional": {
-      const outcome = futuresSide(asset.outcomeCollection, t) ?? asset.outcomeCollection;
+      const outcome = futuresSide(asset.outcomeCollection) ?? asset.outcomeCollection;
       return `${formatConditionalShareAmount(BigInt(value), divisibility)} ${t("trade.conditionalShares")} (${outcome})`;
     }
     default:
@@ -899,7 +899,7 @@ function FokOrderPreviewSection({
                   defaultValue: t("trade.previewNotFillable"),
                 }))}
         </p>
-        <p className="mt-2 text-xs">{t("trade.previewSnapshot")}</p>
+        {!refusal && <p className="mt-2 text-xs">{t("trade.previewSnapshot")}</p>}
         {priceLimitFacts !== null && (
           <div data-testid="fok-preview-price-limit-details" className="mt-2 space-y-1">
             <p data-testid="fok-preview-current-executable-price">
@@ -1137,20 +1137,12 @@ export function TradingPanel({
   const unitLabel = marketUnitLabel(baseAsset);
   const validDivisibility = parseMarketDivisibility(market.divisibility);
   const divisibility = validDivisibility ?? 0;
-  // The bound at which the selected side pays the complete share, then the other bound.
-  const numericBounds =
+  // The bound at which the selected side pays the complete share.
+  const fullPayoutIndex =
     market.type === "numeric" && (tradeSelection?.side === "hi" || tradeSelection?.side === "lo")
-      ? (tradeSelection.side === "hi"
-          ? [market.hiBound, market.loBound]
-          : [market.loBound, market.hiBound]
-        ).map((bound) => formatIndexValue(bound, market))
+      ? formatIndexValue(tradeSelection.side === "hi" ? market.hiBound : market.loBound, market)
       : null;
   const wholeShareLabel = divisibility > 0 ? formatShareFace(baseAsset, divisibility) : "";
-  const shareCountLabel = (shares: number) =>
-    t("trade.shareCount", {
-      count: shares,
-      formattedCount: shares.toLocaleString(),
-    });
   const [tradeAmountText, setTradeAmountText] = useState(
     tradeAmount > 0 ? String(tradeAmount) : "",
   );
@@ -1260,13 +1252,12 @@ export function TradingPanel({
 
   // Build confirm button text
   const getConfirmText = () => {
-    const sideLabel =
-      tradeSelection?.side === "hi"
-        ? t("trade.long")
-        : tradeSelection?.side === "lo"
-          ? t("trade.short")
-          : (tradeSelection?.side.toUpperCase() ?? "");
-    const amountLabel = shareCountLabel(tradeAmount);
+    const side = tradeSelection?.side;
+    const action = {
+      side: side === "hi" || side === "lo" ? FUTURES_SIDE_TERM[side] : (side?.toUpperCase() ?? ""),
+      count: tradeAmount,
+      formattedCount: tradeAmount.toLocaleString(),
+    };
     if (isTradeSubmitting) return t("trade.submittingOrder");
     if (signerConnecting) return t("settings.nostrConnecting");
     if (!walletReady) return t("wallet.startTrading");
@@ -1277,7 +1268,7 @@ export function TradingPanel({
       // button with its action label.
       return recoveryDisplay.state === "unavailable"
         ? t("trade.sellHoldingsUnavailable")
-        : t("trade.confirmSell", { side: sideLabel, amount: amountLabel });
+        : t("trade.confirmSell", action);
     }
     if (isSell && selectedSellAmountUnavailable) {
       return selectedSellStatusMessage ?? t("trade.sellHoldingsUnavailable");
@@ -1297,8 +1288,7 @@ export function TradingPanel({
     if (previewNeedsAttention && !buyNeedsTopUp && !previewRefused)
       return t("trade.previewLoading");
 
-    if (isSell) return t("trade.confirmSell", { side: sideLabel, amount: amountLabel });
-    return t("trade.confirmBuy", { side: sideLabel, amount: amountLabel });
+    return t(isSell ? "trade.confirmSell" : "trade.confirmBuy", action);
   };
 
   if (otherMintSelected && !tradingDisabled) {
@@ -1505,13 +1495,9 @@ export function TradingPanel({
             </p>
           )}
           <p className="text-xs text-slate-400 dark:text-slate-500 mb-2">
-            {numericBounds === null
-              ? t("trade.wholeShareValue", { amount: wholeShareLabel })
-              : t("trade.numericShareValue", {
-                  amount: wholeShareLabel,
-                  full: numericBounds[0],
-                  zero: numericBounds[1],
-                })}
+            {t(fullPayoutIndex === null ? "trade.wholeShareValue" : "trade.numericShareValue", {
+              amount: wholeShareLabel,
+            })}
           </p>
 
           {/* Shares Input — one displayed share maps to a market-divisibility
@@ -1607,7 +1593,7 @@ export function TradingPanel({
               suppressFundingHint={suppressFundingHint || isTradeSubmitting}
               isSell={isSell}
               isComplement={selectedTokenIsComplement}
-              fullPayoutIndex={numericBounds?.[0] ?? null}
+              fullPayoutIndex={fullPayoutIndex}
               refusal={tradeRefusal}
             />
           )}

@@ -71,9 +71,9 @@ describe("PositionsList resolution state", () => {
 
   it.each([
     ["en", "HI", null, "Long", null],
-    ["ja", "LO", null, "ショート", null],
+    ["ja", "LO", null, "Short", null],
     ["en", "LO", "early", "Short", "Early end"],
-    ["ja", "HI", "on-time", "ロング", "終了"],
+    ["ja", "HI", "on-time", "Long", "終了"],
   ] as const)(
     "names the direction and the end of a numeric position in %s (%s, %s)",
     (language, outcomeId, ended, direction, end) => {

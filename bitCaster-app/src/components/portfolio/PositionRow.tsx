@@ -1,4 +1,4 @@
-import { outcomeDisplayName } from "@/lib/outcomeTerms";
+import { FUTURES_SIDE_TERM, outcomeDisplayName } from "@/lib/outcomeTerms";
 import { useEffect, useRef } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -97,7 +97,7 @@ export function PositionRow({
   const { futures } = position;
   const isLong = position.outcomeId === "HI";
   const positionLabel = futures
-    ? t(isLong ? "trade.long" : "trade.short")
+    ? FUTURES_SIDE_TERM[isLong ? "hi" : "lo"]
     : fallbackPositionLabel(position, sideLabel);
   const hasOutcomeLabel = Boolean(position.outcomeLabel?.trim());
   // The outcome color comes from the market read, so a loading row shows no swatch.

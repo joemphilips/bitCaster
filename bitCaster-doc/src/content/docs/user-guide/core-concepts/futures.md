@@ -51,7 +51,7 @@ After the end of a market, cash out and buy again in the new one.
 
 ## Whom you trade with
 
-You always trade with bitCaster's market maker, so there is no order book. The amount on the screen is a preview. The real price comes from about a second or more after your order arrives. If the price has moved too far by then, the order is not filled. Your sats come back, but a small fee can still apply.
+You always trade with bitCaster's market maker, so there is no order book. The amount on the screen is a preview. The real price comes from about a second or more after your order arrives. If the price has moved too far by then, the order is not filled. Your sats come back, but a small fee can still apply. The number of shares in one order is limited.
 
 bitCaster also runs the oracle that measures the price. That is a conflict of interest. For this reason the rules for the final price are public and fixed before a market opens. You still have to trust that the oracle follows them and publishes a result. Without a result, nobody can cash out. You can check the method in [Numeric markets](/technical/architecture/numeric-markets/).
 

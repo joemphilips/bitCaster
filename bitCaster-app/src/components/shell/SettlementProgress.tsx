@@ -519,7 +519,7 @@ function TradeEntry({
     binaryTradeOutcome(name, complement) ??
     (complement
       ? t("settlementProgress.notOutcome", { outcome: name })
-      : (futuresSide(name, t) ?? name));
+      : (futuresSide(name) ?? name));
   const side = entry.side ? t(`settlementProgress.sideOutcome.${entry.side}`, { outcome }) : null;
   return (
     <li

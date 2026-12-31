@@ -1465,8 +1465,8 @@ describe("failed trade list", () => {
   });
 
   it.each([
-    ["HI", en.trade.long],
-    ["LO", en.trade.short],
+    ["HI", "Long"],
+    ["LO", "Short"],
   ])("shows the outcome %s of a price market as %s", async (name, label) => {
     seedFailures(1, name);
     await database.ctfRangePreparations.put({ ...fixture(), orderRouteId: `condition-a-${name}` });

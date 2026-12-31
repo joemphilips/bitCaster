@@ -3,7 +3,7 @@ import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ComponentProps } from "react";
 import { TradingPanel } from "../TradingPanel";
 import type {
@@ -1027,12 +1027,29 @@ describe("TradingPanel", () => {
       const { rerender } = render(panel({ onTradeSelect }));
       const long = screen.getByTestId("trade-outcome-hi");
       const short = screen.getByTestId("trade-outcome-lo");
-      expect(long).toHaveTextContent("Long500sats10.0x");
-      expect(short).toHaveTextContent("Short250sats20.0x");
+      expect(long).toHaveTextContent("Long500sats10.00x");
+      expect(short).toHaveTextContent("Short250sats20.00x");
       fireEvent.click(short);
       expect(onTradeSelect).toHaveBeenCalledExactlyOnceWith({ side: "lo" });
       rerender(panel({ market: { ...numericMarket, quote: { hi: null, lo: null } } }));
       expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
+    });
+
+    it("keeps the name of the side in Japanese", async () => {
+      await act(() => i18n.changeLanguage("ja"));
+      onTestFinished(() => void i18n.changeLanguage("en"));
+      const holding = { selectableSubunits: 3_000_000, reservedSubunits: 0 };
+      const draft = {
+        tradeAmount: 3,
+        tradePreview: readyPreview(),
+        feeConsentCurrent: true,
+        sellHoldings: { status: "ready" as const, byOutcomeSetId: new Map([["LO", holding]]) },
+      };
+      const { rerender } = render(panel({ ...draft, tradeSelection: { side: "hi" } }));
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Long を3枚買う");
+      expect(screen.getByText("1枚の受取額は最大 1,000 sats です")).toBeInTheDocument();
+      rerender(panel({ ...draft, tradeSelection: { side: "lo" }, tradeSide: "Sell" }));
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Short を3枚売る");
     });
 
     it("has no limit order, no book, and no comment", () => {
@@ -1052,7 +1069,7 @@ describe("TradingPanel", () => {
         }),
       );
       expect(screen.getByTestId("trade-outcome-hi")).toBeEnabled();
-      expect(screen.getByTestId("trade-outcome-hi")).not.toHaveTextContent("10.0x");
+      expect(screen.getByTestId("trade-outcome-hi")).not.toHaveTextContent("10.00x");
       expect(screen.getByTestId("trade-outcome-lo")).toBeDisabled();
     });
   });
@@ -1365,7 +1382,7 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-quote-payment")).toHaveTextContent("15.000 sats");
     expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent(/^15\.000 sats$/);
     expect(screen.getByTestId("trade-grand-total")).toHaveTextContent("30.000 sats");
-    expect(screen.getByRole("button", { name: "Buy YES for 50 shares" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Buy 50 YES shares" })).toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.getByText("Mint fee")).toBeVisible();
     expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
@@ -1375,8 +1392,8 @@ describe("TradingPanel", () => {
   });
 
   it.each([
-    [1, "Buy YES for 1 share"],
-    [2, "Buy YES for 2 shares"],
+    [1, "Buy 1 YES share"],
+    [2, "Buy 2 YES shares"],
   ] as const)("localizes the confirmation share count for %s", (tradeAmount, buttonName) => {
     render(
       <TradingPanel
@@ -1962,7 +1979,7 @@ describe("TradingPanel", () => {
     expect(screen.queryByText(/0\.000 sats/)).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
     // The preview box states the refusal; the disabled button keeps its action label.
-    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Buy YES for 50 shares");
+    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Buy 50 YES shares");
     expect(screen.getByTestId("trade-confirm")).not.toHaveTextContent("cannot be filled");
 
     rerender(

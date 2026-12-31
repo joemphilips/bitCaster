@@ -534,7 +534,7 @@ describe("empty states during the wallet recovery", () => {
     expect(screen.getByTestId("trade-outcome-yes")).toBeDisabled();
     // The status row states the recovery. The disabled button keeps its action label.
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
-    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell YES for 2 shares");
+    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell 2 YES shares");
     expect(statusRow()).toHaveAttribute("data-state", "pending");
     expect(within(statusRow()).getByRole("status")).toHaveTextContent("Recovering wallet…");
   });
@@ -545,7 +545,7 @@ describe("empty states during the wallet recovery", () => {
     renderSell();
 
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
-    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell YES for 2 shares");
+    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell 2 YES shares");
     expect(screen.getAllByText("Checking wallet…")).toHaveLength(1);
     expect(statusRow()).toHaveAttribute("data-state", "checking");
   });
@@ -597,7 +597,7 @@ describe("empty states during the wallet recovery", () => {
       expect(screen.queryByTestId("sell-holding-status")).not.toBeInTheDocument();
       expect(screen.getByTestId("trade-outcome-yes")).toBeDisabled();
       expect(screen.getByTestId("trade-confirm")).toBeDisabled();
-      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell YES for 2 shares");
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell 2 YES shares");
       expect(statusRow()).toHaveAttribute("data-state", "complete");
     });
 

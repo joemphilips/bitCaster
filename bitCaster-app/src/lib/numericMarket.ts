@@ -1,4 +1,5 @@
 import type { components } from "@/generated/api";
+import { FUTURES_SIDE_TERM } from "@/lib/outcomeTerms";
 import type { ChartTimeframe, NumericMarketDetail, PriceHistory } from "@/types/market-detail";
 
 type Wire = components["schemas"];
@@ -69,9 +70,9 @@ export function futuresFeedTitle(
 }
 
 /** "Long" or "Short" for the two outcomes of a price market. Null for each other outcome. */
-export function futuresSide(outcome: string, t: (key: string) => string): string | null {
-  if (outcome === "HI") return t("trade.long");
-  return outcome === "LO" ? t("trade.short") : null;
+export function futuresSide(outcome: string): string | null {
+  if (outcome === "HI") return FUTURES_SIDE_TERM.hi;
+  return outcome === "LO" ? FUTURES_SIDE_TERM.lo : null;
 }
 
 /** The current market of each range of one asset, the highest leverage first. */

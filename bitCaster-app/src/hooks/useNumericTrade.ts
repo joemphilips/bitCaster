@@ -58,14 +58,13 @@ function refusalText(facts: QuoteFacts, t: Translate): string | null {
   switch (facts.refusal) {
     case null:
       return null;
-    case "numeric-position-limit": {
+    case "numeric-position-limit":
+    case "numeric-flow-limit": {
       const count = Math.floor((facts.maxFaceAmountSubunits ?? 0) / NUMERIC_MARKET_DIVISIBILITY);
-      return count > 0
-        ? t("trade.numericRefusal.largest", { count, formattedCount: count.toLocaleString() })
-        : t("trade.numericRefusal.full");
+      if (count > 0)
+        return t("trade.numericRefusal.largest", { count, formattedCount: count.toLocaleString() });
+      return t(`trade.numericRefusal.${facts.refusal === "numeric-flow-limit" ? "busy" : "full"}`);
     }
-    case "numeric-flow-limit":
-      return t("trade.numericRefusal.busy");
     case "numeric-near-bound":
       return t("trade.numericRefusal.nearBound");
     case "numeric-market-ended":

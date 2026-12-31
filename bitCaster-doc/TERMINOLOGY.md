@@ -52,8 +52,8 @@ site gets another language.
 | Market page section that shows Top comments                   | Top traders' comments | トップトレーダーのコメント |
 | Section with the markets on real-world events                 | Predictions           | 予測                       |
 | Section with the markets on a price                           | Futures               | 先物                       |
-| Position that gains when the price rises                      | Long                  | ロング                     |
-| Position that gains when the price falls                      | Short                 | ショート                   |
+| Position that gains when the price rises                      | Long                  | Long                       |
+| Position that gains when the price falls                      | Short                 | Short                      |
 | How strongly a new position reacts to the price               | leverage              | レバレッジ                 |
 | Price that the oracle calculates from several exchanges       | index                 | インデックス               |
 | End of a market because the price reached its range edge      | early end             | 早期終了                   |

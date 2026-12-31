@@ -407,7 +407,7 @@ describe("historical activity presentation", () => {
 
   it.each([
     ["HI", "en", "Long", "US dollar 5x"],
-    ["LO", "ja", "ショート", "米ドル 5x"],
+    ["LO", "ja", "Short", "米ドル 5x"],
   ])("names the direction and the range of a numeric trade (%s, %s)", async (...facts) => {
     const [outcomeId, language, direction, title] = facts;
     await i18n.changeLanguage(language);

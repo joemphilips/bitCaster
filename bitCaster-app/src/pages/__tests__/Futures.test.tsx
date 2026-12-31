@@ -356,11 +356,11 @@ it("shows the live prices of the selected side and no price without a reading", 
   await draft(2);
   const long = screen.getByTestId("trade-outcome-hi");
   expect(long).toHaveTextContent("508sats");
-  expect(long).toHaveTextContent(/\d+\.\dx/);
+  expect(long).toHaveTextContent(/\d+\.\d{2}x/);
   expect(screen.getByTestId("trade-outcome-lo")).toHaveTextContent("504sats");
   fireEvent.click(screen.getByTestId("trade-tab-sell"));
   expect(long).toHaveTextContent("496sats");
-  expect(long).not.toHaveTextContent(/\d+\.\dx/);
+  expect(long).not.toHaveTextContent(/\d+\.\d{2}x/);
   tick({ readingNumber: 2, hiBuy: null, hiSell: null, loBuy: null, loSell: null, index: null });
   expect(within(long).getByLabelText(/unavailable/i)).toBeInTheDocument();
 });
@@ -460,7 +460,9 @@ it.each([
   ["insufficient_liquidity", "numeric-position-limit", 7 * NUMERIC_D, "At most 7 shares"],
   ["insufficient_liquidity", "numeric-position-limit", 0, "No new orders on this side"],
   ["insufficient_liquidity", "numeric-flow-limit", 0, "Too many orders right now"],
+  ["insufficient_liquidity", "numeric-flow-limit", 1 * NUMERIC_D, "At most 1 share can"],
   ["market_unavailable", "numeric-near-bound", 0, "close to the end of this range"],
+  ["market_unavailable", "numeric-near-bound", 30 * NUMERIC_D, "close to the end of this range"],
   ["market_unavailable", "numeric-market-ended", 0, "Trading in this market has ended."],
   ["temporarily_unavailable", "order-price-unavailable", null, "No price right now"],
 ])("says why the market refuses an order now (%s, %s, %s)", async (reason, refusal, max, text) => {
@@ -468,7 +470,10 @@ it.each([
   preview.numeric.maxFaceAmountSubunits = max;
   mocks.quote.mockResolvedValue({ preview, ticket: null, place: null });
   await draft(20);
-  expect(await screen.findByTestId("fok-preview-nonfillable")).toHaveTextContent(text);
+  const box = await screen.findByTestId("fok-preview-nonfillable");
+  expect(box).toHaveTextContent(text);
+  // The reason is complete, so the general text about a snapshot is not there.
+  expect(box).not.toHaveTextContent("snapshot");
   expect(confirm()).toBeDisabled();
   expect(mocks.fees).not.toHaveBeenCalled();
 });
@@ -493,7 +498,7 @@ it("asks for the missing sats and checks the cost again after a deposit", async 
     } as never),
   );
   await waitFor(() => expect(confirm()).toBeEnabled());
-  expect(confirm()).toHaveTextContent("Buy Long");
+  expect(confirm()).toHaveTextContent("Buy 2 Long shares");
   expect(mocks.place).not.toHaveBeenCalled();
 });
 

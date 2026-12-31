@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
-import { futuresTitle } from "@/lib/numericMarket";
+import { futuresSide, futuresTitle } from "@/lib/numericMarket";
 import { normalizeUrl } from "@/lib/url";
 import { useFuturesStore } from "@/stores/futures";
 import { rollSummary, rollWaits, useRollsStore } from "@/stores/rolls";
@@ -28,8 +28,7 @@ export function UnfinishedRolls({ onContinue }: { onContinue: (marketId: string)
         <span>
           {target && (
             <b className="font-semibold">
-              {futuresTitle(target.facts, t)} {t(roll.side === "HI" ? "trade.long" : "trade.short")}
-              :{" "}
+              {futuresTitle(target.facts, t)} {futuresSide(roll.side)}:{" "}
             </b>
           )}
           {rollSummary(roll, t)}

@@ -11,6 +11,7 @@ import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHe
 import { ArrowDownLeft, ArrowUpRight, ShoppingCart, Tag, Trophy, Coins } from "lucide-react";
 import { assertNever } from "@/lib/enumDiscipline";
 import { futuresTitle } from "@/lib/numericMarket";
+import { FUTURES_SIDE_TERM } from "@/lib/outcomeTerms";
 
 const TYPE_META: Record<
   ActivityType,
@@ -364,7 +365,7 @@ function tradeTokenLabel(item: ActivityItem, t: ReturnType<typeof useTranslation
   const details = item.tradeDetails!;
   const outcomes = item.activityMarket?.outcomes;
   if (item.activityMarket?.numeric)
-    return t(details.outcomeId === "HI" ? "trade.long" : "trade.short");
+    return FUTURES_SIDE_TERM[details.outcomeId === "HI" ? "hi" : "lo"];
   if (
     details.tokenSide === "Complement" &&
     outcomes?.length === 2 &&
