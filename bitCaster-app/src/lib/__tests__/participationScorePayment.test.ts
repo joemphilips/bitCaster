@@ -368,7 +368,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
 
       await expect(
         reconcileParticipationScorePayment({ mintUrl: "https://mint.example" }),
-      ).rejects.toThrow("first-trade fee payment is awaiting confirmation");
+      ).rejects.toThrow("first-trade fee payment is not confirmed yet");
       expect(mocks.clearBrowserParticipationScoreDeliveryPointer).not.toHaveBeenCalled();
       expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
     });
@@ -542,7 +542,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
 
     await expect(
       ensureParticipationScoreForNextMatch({ mintUrl: "https://mint.example", requiredScore: 1 }),
-    ).rejects.toThrow(/first-trade fee payment is awaiting confirmation/);
+    ).rejects.toThrow(/first-trade fee payment is not confirmed yet/);
 
     expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
   });
