@@ -339,9 +339,13 @@ test('the target cannot change between preview and start', async () => {
   assert.equal(orders.length, 0)
 })
 
-/** The error of the real client when `fetch` fails. */
-function lostConnection(t: TestContext) {
-  t.mock.method(globalThis, 'fetch', () => Promise.reject(new TypeError('Failed to fetch')))
+/** The error of the real client when `fetch` fails, or when the connection ends in the answer. */
+function lostConnection(t: TestContext, inAnswer = false) {
+  const body = () => new ReadableStream({ start: (c) => c.error(new TypeError('terminated')) })
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (inAnswer) return new Response(body())
+    throw new TypeError('Failed to fetch')
+  })
   return new BitcasterEngineClient({ baseUrl: 'http://engine.test' }).getParticipationScore()
 }
 
@@ -349,6 +353,7 @@ for (const [name, refuse] of [
   ['no price', () => refusedNumericPreview('temporarily_unavailable', 'order-price-unavailable')],
   ['a fault of the engine', () => Promise.reject(new EngineClientError(502, ''))],
   ['a lost connection', lostConnection],
+  ['a connection that ends in the answer', (t: TestContext) => lostConnection(t, true)],
 ] as const)
   test(`${name} after the sale does not end a move`, { timeout: 5000 }, async (t) => {
     const { a, preview, orders } = wallet()
