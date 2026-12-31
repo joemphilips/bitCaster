@@ -13,6 +13,7 @@ import {
   ExternalLink,
   Languages,
   Check,
+  MessageCircle,
 } from "lucide-react";
 import { InlineAmount } from "@/components/shared/InlineAmount";
 import { useTranslation } from "react-i18next";
@@ -22,6 +23,7 @@ import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 
 /** Both account menus link here. */
 export const DOCS_URL = "https://bitcasterdoc.com/";
+export const DISCORD_URL = "https://discord.gg/4Nfnnzkd5";
 
 interface UserMenuProps {
   user: {
@@ -220,6 +222,17 @@ export function UserMenu({
             >
               <BookOpen className="w-4 h-4" />
               <span>{t("nav.docs")}</span>
+              <ExternalLink className="w-3 h-3 ml-auto text-slate-500" />
+            </a>
+            <a
+              href={DISCORD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setIsOpen(false)}
+              className="w-full px-4 py-3 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center space-x-2"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>Discord</span>
               <ExternalLink className="w-3 h-3 ml-auto text-slate-500" />
             </a>
             <div className="border-t border-slate-200 dark:border-slate-700" />

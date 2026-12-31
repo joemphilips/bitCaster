@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import { AppShell } from "../AppShell";
+import { DISCORD_URL } from "../UserMenu";
 
 // Notifications own network-backed state. Keep the shell and both menus real.
 vi.mock("../NotificationBell", () => ({ NotificationBell: () => null }));
@@ -87,18 +88,21 @@ describe.each([
     expect(screen.queryByRole("button", { name: labels.logout })).not.toBeInTheDocument();
   });
 
-  it("opens the docs in a new tab and closes the menu", async () => {
+  it.each([
+    [labels.docs, "https://bitcasterdoc.com/"],
+    ["Discord", DISCORD_URL],
+  ])("opens %s in a new tab and closes the menu", async (name, href) => {
     await i18n.changeLanguage(language);
     const { onNavigate } = renderShell(true);
     openMenu(layout, language);
 
-    const docs = screen.getByRole("link", { name: labels.docs });
-    expect(docs).toHaveAttribute("href", "https://bitcasterdoc.com/");
-    expect(docs).toHaveAttribute("target", "_blank");
-    expect(docs.getAttribute("rel")?.split(" ").sort()).toEqual(["noopener", "noreferrer"]);
-    fireEvent.click(docs);
+    const link = screen.getByRole("link", { name });
+    expect(link).toHaveAttribute("href", href);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link.getAttribute("rel")?.split(" ").sort()).toEqual(["noopener", "noreferrer"]);
+    fireEvent.click(link);
 
     expect(onNavigate).not.toHaveBeenCalled();
-    expect(screen.queryByRole("link", { name: labels.docs })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
   });
 });

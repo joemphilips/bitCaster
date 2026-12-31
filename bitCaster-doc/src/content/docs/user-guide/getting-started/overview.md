@@ -68,3 +68,5 @@ For now, bitCaster uses your [Nostr](https://en.wikipedia.org/wiki/Nostr) accoun
 ## Get started
 
 Open [bitcaster.market](https://bitcaster.market/markets) and create an account. Back up your key and recovery phrase before you try a small trade. If you would rather use the command line or an AI agent, see [Trade through an AI agent](/user-guide/getting-started/ai-trading/).
+
+Questions or ideas? Join our [Discord](https://discord.gg/4Nfnnzkd5). We never ask for your key or recovery phrase.

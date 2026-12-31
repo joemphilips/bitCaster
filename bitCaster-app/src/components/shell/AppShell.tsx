@@ -5,7 +5,7 @@ import { TrendingUp, Search, User, Sparkles, ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LANGUAGES } from "@/i18n";
 import { MainNav } from "./MainNav";
-import { DOCS_URL, UserMenu } from "./UserMenu";
+import { DISCORD_URL, DOCS_URL, UserMenu } from "./UserMenu";
 import { NotificationBell } from "./NotificationBell";
 import { BitCasterLogo } from "./BitCasterLogo";
 import { EnvironmentLink } from "./EnvironmentLink";
@@ -357,6 +357,17 @@ export function AppShell({
               className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
             >
               <span>{t("nav.docs")}</span>
+              <ExternalLink className="w-4 h-4 ml-auto" aria-hidden="true" />
+            </a>
+
+            <a
+              href={DISCORD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setMobileUserMenuOpen(false)}
+              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
+            >
+              <span>Discord</span>
               <ExternalLink className="w-4 h-4 ml-auto" aria-hidden="true" />
             </a>
 

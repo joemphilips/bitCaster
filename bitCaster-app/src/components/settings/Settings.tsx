@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { getRelayUrlValidationError } from "@/lib/walletOps";
 import { safeHostname } from "@/lib/url";
+import { DISCORD_URL } from "@/components/shell/UserMenu";
 import { AddMintForm } from "@/components/shared/AddMintForm";
 import { SecretBackupDialog } from "@/components/shared/SecretBackupDialogs";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
@@ -266,10 +267,7 @@ export function Settings({
             {[
               { label: t("settings.sourceCode"), href: "https://github.com/joemphilips/bitCaster" },
               { label: t("settings.documentation"), href: "https://bitcasterdoc.com" },
-              {
-                label: t("settings.support"),
-                href: "https://github.com/joemphilips/bitCaster/issues",
-              },
+              { label: t("settings.support"), href: DISCORD_URL },
             ].map((link) => (
               <a
                 key={link.label}
