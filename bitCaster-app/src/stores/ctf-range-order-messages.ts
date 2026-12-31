@@ -1,5 +1,8 @@
 import type { BrowserCtfRangeOrderErrorCode } from "@/lib/browserCtfRangeOrderCoordinator";
-import { BROWSER_CTF_RANGE_ORDER_ERROR_CODES } from "@/lib/browserCtfRangeOrderCoordinator";
+import {
+  BROWSER_CTF_RANGE_ORDER_ERROR_CODES,
+  rejectedOrderErrorCode,
+} from "@/lib/browserCtfRangeOrderCoordinator";
 import { assertNever } from "@/lib/enumDiscipline";
 import { db, type BitcasterDB, type BrowserCtfRangeMessageRow } from "./proof-db";
 
@@ -169,51 +172,11 @@ export async function resolveTerminalBrowserCtfRangeMessages(
 
 /** Whether a terminal journal makes the message false. */
 function terminalJournalResolves(code: BrowserCtfRangeOrderErrorCode): boolean {
-  switch (code) {
-    case "recovery-pending":
-    case "mint-source-uncertain":
-    case "order-submission-uncertain":
-      return true;
-    case "source-preparation-pending":
-    case "invalid-order-type":
-    case "insufficient-funds":
-    case "score-top-up-required":
-    case "score-top-up-cancelled":
-    case "asset-recovery-failed":
-    case "source-preparation-failed":
-    case "custody-commit-failed":
-    case "capability-creation-failed":
-    case "capability-validation-failed":
-    case "order-attempt-ended":
-    case "settlement-capability-invalid-request":
-    case "settlement-capability-invalid-artifact":
-    case "settlement-capability-policy-rejected":
-    case "settlement-capability-score-required":
-    case "settlement-capability-not-found":
-    case "settlement-capability-conflict":
-    case "settlement-capability-market-unavailable":
-    case "settlement-capability-request-too-large":
-    case "settlement-capability-admission-limited":
-    case "settlement-capability-capacity-exhausted":
-    case "settlement-capability-admission-unavailable":
-    case "order-invalid-request":
-    case "order-invalid-comment":
-    case "order-invalid-note":
-    case "order-market-not-found":
-    case "order-capability-not-found":
-    case "order-capability-route-mismatch":
-    case "order-capability-not-current":
-    case "order-processing-conflict":
-    case "order-market-closed":
-    case "numeric-market-ended":
-    case "numeric-near-bound":
-    case "numeric-position-limit":
-    case "numeric-order-too-small":
-    case "order-submission-rejected":
-      return false;
-    default:
-      return assertNever(code);
-  }
+  return (
+    code === "recovery-pending" ||
+    code === "mint-source-uncertain" ||
+    code === "order-submission-uncertain"
+  );
 }
 
 /**
@@ -244,51 +207,9 @@ export async function readBrowserCtfRangeOrderRefusalOperations(
  * when the engine refuses the request before any write.
  */
 export function isOrderRequestRefusalCode(code: BrowserCtfRangeOrderErrorCode): boolean {
-  switch (code) {
-    case "settlement-capability-invalid-request":
-    case "settlement-capability-invalid-artifact":
-    case "settlement-capability-policy-rejected":
-    case "settlement-capability-score-required":
-    case "settlement-capability-not-found":
-    case "settlement-capability-conflict":
-    case "settlement-capability-market-unavailable":
-    case "settlement-capability-request-too-large":
-    case "settlement-capability-admission-limited":
-    case "settlement-capability-capacity-exhausted":
-    case "settlement-capability-admission-unavailable":
-    case "order-invalid-request":
-    case "order-invalid-comment":
-    case "order-invalid-note":
-    case "order-market-not-found":
-    case "order-capability-not-found":
-    case "order-capability-route-mismatch":
-    case "order-capability-not-current":
-    case "order-processing-conflict":
-    case "order-market-closed":
-    case "numeric-market-ended":
-    case "numeric-near-bound":
-    case "numeric-position-limit":
-    case "numeric-order-too-small":
-    case "order-submission-rejected":
-      return true;
-    case "invalid-order-type":
-    case "insufficient-funds":
-    case "score-top-up-required":
-    case "score-top-up-cancelled":
-    case "asset-recovery-failed":
-    case "source-preparation-failed":
-    case "source-preparation-pending":
-    case "mint-source-uncertain":
-    case "custody-commit-failed":
-    case "capability-creation-failed":
-    case "capability-validation-failed":
-    case "order-attempt-ended":
-    case "order-submission-uncertain":
-    case "recovery-pending":
-      return false;
-    default:
-      return assertNever(code);
-  }
+  if (!ERROR_CODES.has(code)) return assertNever(code as never);
+  // The coordinator preserves engine refusals and maps everything else to the fallback refusal.
+  return rejectedOrderErrorCode(code) === code;
 }
 
 export async function pageActiveBrowserCtfRangeMessages(

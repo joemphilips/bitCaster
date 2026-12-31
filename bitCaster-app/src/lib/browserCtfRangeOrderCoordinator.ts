@@ -4374,7 +4374,7 @@ function preparationAsset(preparation: PersistedCtfRangeOrderPreparation): Durab
 }
 
 /** The user-visible code of a definitive refusal of the one-step order request. */
-function rejectedOrderErrorCode(code: string | null): BrowserCtfRangeOrderErrorCode {
+export function rejectedOrderErrorCode(code: string | null): BrowserCtfRangeOrderErrorCode {
   return ENGINE_REFUSAL_MESSAGES.find((known) => known === code) ?? "order-submission-rejected";
 }
 
