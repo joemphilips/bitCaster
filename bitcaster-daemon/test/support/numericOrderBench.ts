@@ -61,7 +61,7 @@ export const ORDER_ID = '22222222-2222-4222-8222-222222222222'
 const START_MS = 1_800_000_000_000
 const SEED_HEX = '11'.repeat(64)
 const ROOT = Uint8Array.from([...new Uint8Array(31), 1])
-const COORDINATOR_KEY = 'f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9'
+const COORDINATOR_PUBLIC_KEY = 'f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9'
 const REFERENCE = {
   artifactId: '11111111-1111-4111-8111-111111111111',
   bindingDigest: 'ef'.repeat(32),
@@ -262,7 +262,7 @@ class NumericEngine {
     const path = url.pathname
     this.requests.push(`${method} ${path.replace(NUMERIC_CONDITION_ID, '{condition}')}`)
     if (path === '/api/v1/settlement-capabilities/policy')
-      return Response.json({ coordinatorPubkey: COORDINATOR_KEY })
+      return Response.json({ coordinatorPubkey: COORDINATOR_PUBLIC_KEY })
     if (path === '/api/v1/markets/query') return Response.json({ markets: [] })
     if (path === `/api/v1/markets/${NUMERIC_CONDITION_ID}/registration`)
       return this.registration === null ? problem(404, null) : Response.json(this.registration)
