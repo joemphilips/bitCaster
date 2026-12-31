@@ -199,7 +199,7 @@ describe("DurableWalletErrors", () => {
     render(<DurableWalletErrors />);
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "The mint result is uncertain. Funds recovery is pending.",
+      en.walletRecovery.errors["mint-source-uncertain"],
     );
     fireEvent.click(screen.getByRole("button", { name: "Dismiss this wallet alert" }));
 
@@ -276,9 +276,7 @@ describe("DurableWalletErrors", () => {
 
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent(en.walletRecovery.orderFailure);
-      expect(alert).toHaveTextContent(
-        "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
-      );
+      expect(alert).toHaveTextContent(en.walletRecovery.fundsReleased);
       expect(alert).toHaveTextContent("Mint code: 11008");
     } finally {
       mocks.page = original;
@@ -303,6 +301,7 @@ describe("DurableWalletErrors", () => {
 
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent("Mint code: 11002");
+      expect(alert).toHaveTextContent(en.walletRecovery.recoveryStopped);
       fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
 
       expect(mocks.retry).toHaveBeenCalledWith({ scopeId: "scope-1", operationId: "range-1" });

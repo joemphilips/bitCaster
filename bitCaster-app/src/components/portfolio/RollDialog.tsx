@@ -19,6 +19,7 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
   const { t, i18n } = useTranslation();
   const [preview, setPreview] = useState<RollPreview | null>(null);
   const [stop, setStop] = useState<RollStop | "fee" | null>(null);
+  const [failedPreview, setFailedPreview] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const roll = useRollsStore((s) => s.rolls[marketId]);
   const run = useRollsStore((s) => s.run);
@@ -30,12 +31,15 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
     if (running) return;
     let current = true;
     setPreview(null);
+    setFailedPreview(false);
     void previewBrowserRoll(marketId).then(
       (value) => {
         if (current) setPreview(value);
       },
       (error: unknown) => {
-        if (current) setStop(error instanceof RollError ? error.reason : "interrupted");
+        if (!current) return;
+        setStop(error instanceof RollError ? error.reason : "interrupted");
+        setFailedPreview(true);
       },
     );
     return () => {
@@ -57,6 +61,11 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
     // Another tab can complete the move before this one starts.
     if (result?.status === "done") return onClose();
     if (result?.status !== "recovering") setStop(result?.stopReason ?? "interrupted");
+    setAttempt((current) => current + 1);
+  };
+
+  const readAgain = () => {
+    setStop(null);
     setAttempt((current) => current + 1);
   };
 
@@ -151,14 +160,16 @@ export function RollDialog({ marketId, onClose }: { marketId: string; onClose: (
               </button>
               <button
                 type="button"
-                disabled={!lines || !canStart}
-                onClick={() => void start()}
+                disabled={running || (preview ? !canStart : !failedPreview)}
+                onClick={() => (preview ? void start() : readAgain())}
                 className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-600 py-2.5 font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
               >
-                {(running || (preview === null && stop === null)) && (
+                {(running || (preview === null && !failedPreview)) && (
                   <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
                 )}
-                {t(started ? "futures.roll.continue" : "futures.roll.confirm")}
+                {failedPreview
+                  ? t("common.retry")
+                  : t(started ? "futures.roll.continue" : "futures.roll.confirm")}
               </button>
             </div>
           </section>

@@ -201,7 +201,6 @@ describe("useFokOrderCapacityPreview", () => {
     });
     expect(capacityClient.previewFokOrderCapacity).toHaveBeenCalledTimes(1);
     expect(capacity.result.current.status).toBe("loading");
-    expect(capacity.result.current.error).toBeNull();
 
     const exact = renderHook(() =>
       useFokOrderPreview({ client: exactClient, request: exactRequest }),

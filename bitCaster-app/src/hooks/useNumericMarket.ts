@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { mergeNumericMarket } from "@bitcaster/client-sdk/numericMarket";
 import { requireNumericRegistrationOfMint } from "@bitcaster/client-sdk/ctfNumericCondition";
 import { fetchNumericMarket, MarketDetailUnavailableError } from "@/lib/markets";
@@ -14,10 +14,11 @@ const TICK_LIFE_MS = 3_000;
 const REFRESH_MS = 60_000;
 
 export function useNumericMarket(conditionId: string, mintUrl: string) {
-  const [market, setMarket] = useState<(Market & { mintUrl: string }) | null>();
+  const [market, setMarket] = useState<Market & { mintUrl: string }>();
   const [live, setLive] = useState<ReturnType<typeof mergeNumericMarket>>();
   const [silent, setSilent] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     let leave: (() => void) | undefined;
@@ -38,7 +39,7 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
     void fetchNumericMarket(conditionId)
       .then(async (value) => {
         if (!active) return;
-        if (!value) return setMarket(null);
+        if (!value) throw new MarketDetailUnavailableError();
         const { numeric } = await loadCachedMintMetadata({ mintUrl, conditionId });
         if (!active) return;
         if (!numeric) throw new MarketDetailUnavailableError();
@@ -72,7 +73,7 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
       clearTimeout(expiry);
       leave?.();
     };
-  }, [conditionId, mintUrl]);
+  }, [attempt, conditionId, mintUrl]);
 
   const current =
     market && (market.id !== conditionId || market.mintUrl !== mintUrl) ? undefined : market;
@@ -89,6 +90,7 @@ export function useNumericMarket(conditionId: string, mintUrl: string) {
     market: current,
     live: now,
     failed,
+    retry: useCallback(() => setAttempt((current) => current + 1), []),
     preview,
   };
 }

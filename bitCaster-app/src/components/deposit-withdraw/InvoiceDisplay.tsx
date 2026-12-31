@@ -9,13 +9,13 @@ interface InvoiceDisplayProps {
   bolt11: string;
   amountSats: number;
   amountLabel?: string;
-  status: "pending" | "paid" | "expired" | "error";
+  status: "pending" | "paid" | "expired";
   /** Bolt11 expiry (unix seconds). Drives the live "expires in Xm Ys" line. */
   expiresAtSec?: number;
-  /** Last poll/mint error to surface under the status pill. */
+  /** What the user must know about a paid or expired invoice. */
   errorMessage?: string | null;
   onClose?: () => void;
-  /** Shown as a "Try again" button when status is 'expired' or 'error'. */
+  /** Offers a new invoice when this one expired. */
   onRegenerate?: () => void;
   onPaid?: () => void;
 }
@@ -81,16 +81,13 @@ export function InvoiceDisplay({
             {status === "expired" && (
               <span className="text-sm text-red-400">{t("deposit.invoiceExpired")}</span>
             )}
-            {status === "error" && (
-              <span className="text-sm text-red-400">{t("deposit.paymentFailed")}</span>
-            )}
           </div>
-          {errorMessage && (status === "expired" || status === "error") && (
-            <span className="text-xs text-red-300/80 max-w-xs text-center break-words">
+          {errorMessage && status !== "pending" && (
+            <span className="max-w-xs text-center text-xs text-slate-300 break-words">
               {errorMessage}
             </span>
           )}
-          {(status === "expired" || status === "error") && onRegenerate && (
+          {status === "expired" && onRegenerate && (
             <button
               type="button"
               onClick={onRegenerate}

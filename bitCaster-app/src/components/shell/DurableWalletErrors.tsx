@@ -82,7 +82,9 @@ function alertText(
   funds: "pending" | "refunded" | undefined,
   lock: FundsLockText,
 ): string {
-  const text = t(`walletRecovery.errors.${message.code}`);
+  const text = t(
+    message.retryable ? "walletRecovery.recoveryStopped" : `walletRecovery.errors.${message.code}`,
+  );
   return funds === undefined ? text : withFundsSentence(t, text, funds, lock);
 }
 

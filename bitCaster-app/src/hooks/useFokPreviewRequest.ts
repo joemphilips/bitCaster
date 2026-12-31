@@ -8,7 +8,6 @@ export interface FokPreviewRequestState<TResponse> {
   status: FokPreviewStatus;
   requestKey: string | null;
   response: TResponse | null;
-  error: string | null;
   retryAfterSeconds: number | null;
 }
 
@@ -24,9 +23,6 @@ export interface UseFokPreviewRequestOptions<TRequest, TResponse> {
   debounceMs?: number;
   snapshotRequest: (request: TRequest) => TRequest;
   preview: (request: TRequest, signal?: AbortSignal) => Promise<TResponse>;
-  mapError: (
-    error: unknown,
-  ) => Pick<FokPreviewRequestState<TResponse>, "error" | "retryAfterSeconds">;
 }
 
 interface InternalFokPreviewRequestState<TResponse> extends FokPreviewRequestState<TResponse> {
@@ -37,7 +33,6 @@ const IDLE_STATE: InternalFokPreviewRequestState<never> = {
   status: "idle",
   requestKey: null,
   response: null,
-  error: null,
   retryAfterSeconds: null,
   inputIdentity: null,
 };
@@ -56,27 +51,6 @@ export function isFokPreviewAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-export function mapFokPreviewError<TResponse>(
-  error: unknown,
-): Pick<FokPreviewRequestState<TResponse>, "error" | "retryAfterSeconds"> {
-  if (error instanceof EngineClientError && error.status === 429) {
-    return {
-      error: "Preview is temporarily rate limited.",
-      retryAfterSeconds: error.retryAfterSeconds ?? null,
-    };
-  }
-  if (error instanceof EngineClientError && error.status >= 400 && error.status < 500) {
-    return {
-      error: "Preview request was rejected.",
-      retryAfterSeconds: null,
-    };
-  }
-  return {
-    error: "Preview is temporarily unavailable.",
-    retryAfterSeconds: null,
-  };
-}
-
 export function useFokPreviewRequest<TRequest, TResponse>({
   request,
   requestKey,
@@ -85,7 +59,6 @@ export function useFokPreviewRequest<TRequest, TResponse>({
   debounceMs = 0,
   snapshotRequest,
   preview,
-  mapError,
 }: UseFokPreviewRequestOptions<TRequest, TResponse>): UseFokPreviewRequestResult<TResponse> {
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [state, setState] = useState<InternalFokPreviewRequestState<TResponse>>(
@@ -136,7 +109,6 @@ export function useFokPreviewRequest<TRequest, TResponse>({
       status: "loading",
       requestKey,
       response: null,
-      error: null,
       retryAfterSeconds: null,
       inputIdentity,
     });
@@ -163,15 +135,15 @@ export function useFokPreviewRequest<TRequest, TResponse>({
           status: "ready",
           requestKey,
           response,
-          error: null,
           retryAfterSeconds: null,
           inputIdentity,
         });
       } catch (error) {
         if (!isCurrent() || controller.signal.aborted || isFokPreviewAbortError(error)) return;
-        const mappedError = mapError(error);
-        if (error instanceof EngineClientError && error.status === 429) {
-          recordCooldown(cooldownConditionId, mappedError.retryAfterSeconds);
+        const limited = error instanceof EngineClientError && error.status === 429;
+        const retryAfterSeconds = limited ? (error.retryAfterSeconds ?? null) : null;
+        if (limited) {
+          recordCooldown(cooldownConditionId, retryAfterSeconds);
           if (rateLimitRetries < FOK_PREVIEW_RATE_LIMIT_RETRIES) {
             rateLimitRetries += 1;
             schedule(Math.max(cooldownDelayMs(cooldownConditionId), RATE_LIMIT_RETRY_FALLBACK_MS));
@@ -182,7 +154,7 @@ export function useFokPreviewRequest<TRequest, TResponse>({
           status: "error",
           requestKey,
           response: null,
-          ...mappedError,
+          retryAfterSeconds,
           inputIdentity,
         });
       }
@@ -198,14 +170,13 @@ export function useFokPreviewRequest<TRequest, TResponse>({
       if (controllerRef.current === controller) controllerRef.current = null;
       if (generationRef.current === generation) generationRef.current += 1;
     };
-  }, [cooldownConditionId, delayMs, inputIdentity, mapError, preview, requestKey, snapshotRequest]);
+  }, [cooldownConditionId, delayMs, inputIdentity, preview, requestKey, snapshotRequest]);
 
   if (state.inputIdentity !== inputIdentity) {
     return {
       status: requestKey === null ? "idle" : "loading",
       requestKey,
       response: null,
-      error: null,
       retryAfterSeconds: null,
       refresh,
     };

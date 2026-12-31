@@ -157,7 +157,7 @@ describe("MintDetailPage removal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The wallet operation could not start. Try again.",
+      "This did not finish. Check your balance before you try again.",
     );
     expect(mocks.removeMint).not.toHaveBeenCalled();
   });

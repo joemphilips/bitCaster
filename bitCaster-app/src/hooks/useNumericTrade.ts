@@ -7,7 +7,7 @@ import { NUMERIC_PRICE_TOLERANCE_SUBUNITS } from "@bitcaster/client-sdk/tradeTic
 import { rememberMarketTitle } from "@/hooks/useMarketTitles";
 import { useMarketTradeRecovery, type SubmittedTradeOrder } from "@/hooks/useMarketTradeRecovery";
 import type { useNumericMarket } from "@/hooks/useNumericMarket";
-import { mapFokPreviewError, useFokPreviewRequest } from "@/hooks/useFokPreviewRequest";
+import { useFokPreviewRequest } from "@/hooks/useFokPreviewRequest";
 import {
   useParticipationScoreBalance,
   useSellHoldings,
@@ -38,6 +38,7 @@ import {
 import { accountReady, useLoginDialogStore } from "@/stores/loginDialog";
 import { useNotificationsStore } from "@/stores/notifications";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
+import { takeTradeRetryRequest, useTradeRetryRequest } from "@/stores/tradeRetryRequest";
 import { useWalletStore } from "@/stores/wallet";
 import type { MarketDetailProps, TradeSide } from "@/types/market-detail";
 
@@ -78,7 +79,7 @@ function refusalText(facts: QuoteFacts, t: Translate): string | null {
 export function useNumericTrade({
   conditionId,
   title,
-  verified: { market, preview, live },
+  verified: { market, preview, live, failed, retry },
   mintUrl,
 }: {
   conditionId: string;
@@ -157,7 +158,6 @@ export function useNumericTrade({
       },
       [preview],
     ),
-    mapError: mapFokPreviewError,
   });
   if (quote.response !== null) {
     if (quote.response !== quoted.response)
@@ -327,8 +327,21 @@ export function useNumericTrade({
     return {
       ...quote,
       response: response && { ...response, quotePaymentSubunits: bound ?? null },
+      // Without the terms of the market, no quote can start.
+      ...(failed && !market && { status: "error" as const, refresh: retry }),
     };
-  }, [quote, ticket]);
+  }, [failed, market, quote, retry, ticket]);
+
+  // A Retry from a failure notice opens this form with the same order.
+  const retryRequest = useTradeRetryRequest((s) => s.request);
+  useEffect(() => {
+    if (retryRequest?.conditionId !== conditionId || submitting) return;
+    takeTradeRetryRequest(retryRequest);
+    setNotice(null);
+    setOutcome(retryRequest.orderRouteId.endsWith("-HI") ? "HI" : "LO");
+    setSide(retryRequest.side);
+    setShares(retryRequest.amountSubunits / NUMERIC_MARKET_DIVISIBILITY);
+  }, [conditionId, retryRequest, submitting]);
 
   const change = () => setNotice((current) => (current?.settling ? current : null));
   const view = {

@@ -474,7 +474,7 @@ describe("TopUpOverlay", () => {
     await user.type(screen.getByTestId("top-up-ecash-input"), "cashuB-token");
     await user.click(screen.getByTestId("top-up-ecash-submit"));
     expect(await screen.findByRole("status")).toHaveTextContent("Another tab");
-    expect(screen.queryByText(/operation could not start/i)).toBeNull();
+    expect(screen.queryByText(/this did not finish/i)).toBeNull();
     expect(ingressReceiveCashuToken).toHaveBeenCalledOnce();
   });
 
@@ -589,6 +589,20 @@ describe("TopUpOverlay", () => {
     await waitFor(() => expect(onCancel).toHaveBeenCalledOnce());
   });
 
+  it("offers no second payment when a paid invoice is not in the balance yet", async () => {
+    render(
+      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+    );
+    await userEvent.click(screen.getByTestId("top-up-continue"));
+    await screen.findByTestId("bolt11-display");
+    const onResult = subscribeActiveBrowserDurableBolt11MintQuote.mock.calls[0][0].onResult;
+    act(() => onResult({ status: "ERROR" }));
+
+    expect(screen.getByText("Payment received!")).toBeInTheDocument();
+    expect(screen.getByText(/Do not pay again/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Re-quote" })).not.toBeInTheDocument();
+  });
+
   it("waits for a regenerating quote cleanup before native cancellation", async () => {
     let resolveHide: () => void;
     hideBrowserDurableBolt11MintQuote.mockImplementationOnce(
@@ -601,7 +615,7 @@ describe("TopUpOverlay", () => {
     await userEvent.click(screen.getByTestId("top-up-continue"));
     await screen.findByTestId("bolt11-display");
     const onResult = subscribeActiveBrowserDurableBolt11MintQuote.mock.calls[0][0].onResult;
-    act(() => onResult({ status: "ERROR" }));
+    act(() => onResult({ status: "EXPIRED" }));
 
     await userEvent.click(screen.getByRole("button", { name: "Re-quote" }));
     expect(hideBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();

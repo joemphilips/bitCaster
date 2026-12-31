@@ -3,6 +3,7 @@ import "@/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
+import { requestTradeRetry, useTradeRetryRequest } from "@/stores/tradeRetryRequest";
 import {
   numericPreviewRequest,
   numericRegistration,
@@ -423,6 +424,33 @@ it("sells what the wallet holds and shows the least that the user gets", async (
   await waitFor(() => expect(confirm()).toBeEnabled());
   fireEvent.change(screen.getByTestId("trade-amount-input"), { target: { value: "4" } });
   await waitFor(() => expect(confirm()).toBeDisabled());
+});
+
+it("fills the form again with a failed order", async () => {
+  show("/futures/usd");
+  await screen.findByTestId("trade-outcome-hi");
+  const orderRouteId = `${ID}-LO`;
+  act(() =>
+    requestTradeRetry({
+      conditionId: ID,
+      orderRouteId,
+      tokenSide: "Outcome",
+      side: "Sell",
+      amountSubunits: 3 * NUMERIC_D,
+    }),
+  );
+  expect(await screen.findByTestId("trade-amount-input")).toHaveValue(3);
+  expect(screen.getByTestId("trade-tab-sell")).toHaveAttribute("aria-selected", "true");
+  expect(useTradeRetryRequest.getState().request).toBeNull();
+});
+
+it("reads the terms of the market again after a failed read", async () => {
+  mocks.registration.mockRejectedValueOnce(new Error("offline"));
+  show("/futures/usd");
+  fireEvent.click(await screen.findByTestId("trade-outcome-hi"));
+  fireEvent.change(screen.getByTestId("trade-amount-input"), { target: { value: "2" } });
+  fireEvent.click(await screen.findByTestId("fok-preview-retry"));
+  await waitFor(() => expect(mocks.quote).toHaveBeenCalledOnce());
 });
 
 it("places nothing when the price moved out of the accepted limit", async () => {

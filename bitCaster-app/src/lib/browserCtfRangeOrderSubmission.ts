@@ -59,7 +59,6 @@ import {
 import { getBoundedCanonicalRangeProofsForKeyset } from "@/stores/proof-db";
 import { getWalletForMnemonicUnit } from "@/stores/wallet";
 import {
-  BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE,
   BrowserCtfRangeOrderCoordinator,
   BrowserCtfRangeOrderError,
   buildBrowserCtfRangeOrderPreparation,
@@ -646,7 +645,7 @@ function rangeSourcePlanError(kind: RangeSourcePlanRefusal) {
     case "output-limit":
       return new BrowserCtfRangeOrderError(
         "source-preparation-failed",
-        consolidationPlanMessage(kind),
+        browserCtfRangeOrderErrorMessage("settlement-capability-request-too-large"),
       );
     default:
       return assertNever(kind);
@@ -656,7 +655,7 @@ function rangeSourcePlanError(kind: RangeSourcePlanRefusal) {
 function insufficientSourceError(shortfall: CtfRangeSourceShortfall) {
   return new BrowserCtfRangeOrderError(
     "insufficient-funds",
-    consolidationPlanMessage("insufficient"),
+    browserCtfRangeOrderErrorMessage("insufficient-funds"),
     shortfall,
   );
 }
@@ -664,7 +663,7 @@ function insufficientSourceError(shortfall: CtfRangeSourceShortfall) {
 function assetRecoveryFailed() {
   return new BrowserCtfRangeOrderError(
     "asset-recovery-failed",
-    "The wallet could not recover the exact funds for this order.",
+    browserCtfRangeOrderErrorMessage("asset-recovery-failed"),
   );
 }
 
@@ -746,10 +745,7 @@ function assertApprovedFeeFacts(
       paidConsolidationFeeSubunits: committedFeeSubunits,
     });
   } catch {
-    throw new BrowserCtfRangeOrderError(
-      "source-preparation-failed",
-      "Wallet proof fees changed. Review the updated trade cost and try again.",
-    );
+    throw new BrowserCtfRangeOrderError("source-preparation-failed", i18n.t("trade.feesChanged"));
   }
 }
 
@@ -988,7 +984,7 @@ async function loadCurrentSourceMaxOutputs(
   ) {
     throw new BrowserCtfRangeOrderError(
       "source-preparation-failed",
-      "The mint keysets changed while this order was being prepared. Start a new order to continue.",
+      browserCtfRangeOrderErrorMessage("source-preparation-failed"),
     );
   }
   return facts.maxOutputs;
@@ -1175,19 +1171,6 @@ function assertNever(value: never): never {
   throw new Error(`Unsupported browser range source variant: ${String(value)}`);
 }
 
-function consolidationPlanMessage(kind: RangeSourcePlanRefusal): string {
-  switch (kind) {
-    case "insufficient":
-      return "The wallet does not have enough exact funds for this order.";
-    case "not-reducible":
-      return "The wallet proofs cannot be reduced under the mint input limit.";
-    case "round-limit":
-      return "The wallet proof consolidation exceeded its safe round limit.";
-    case "output-limit":
-      return "The selected source exceeds the mint output limit.";
-  }
-}
-
 export async function recoverBrowserCtfRangeOrders(input: {
   readonly mnemonic: string;
   readonly mintUrls: readonly string[];
@@ -1362,7 +1345,7 @@ function counterReadinessError(error: unknown): BrowserCtfRangeOrderError {
     "source-preparation-failed",
     error instanceof WalletKeysetCounterPendingError
       ? i18n.t("trade.walletFundsPendingAtMint")
-      : "The wallet could not finish preparing this order. No order was submitted. Please try again.",
+      : browserCtfRangeOrderErrorMessage("source-preparation-failed"),
   );
 }
 
@@ -1535,7 +1518,7 @@ async function reserveCheckedRangePreparation(
     ) {
       throw new BrowserCtfRangeOrderError(
         "source-preparation-failed",
-        BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE,
+        browserCtfRangeOrderErrorMessage("source-preparation-failed"),
       );
     }
     throw error;

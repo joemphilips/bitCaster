@@ -168,8 +168,6 @@ vi.mock("../cashu", () => ({
 
 vi.mock("../browserCtfRangeOrderCoordinator", () => ({
   orderPreparationLock: (id: string) => "order:" + id,
-  BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE:
-    "The wallet could not finish preparing this order. No order was submitted. Please try again.",
   buildBrowserCtfRangeOrderPreparation: mocks.buildPreparation,
   browserCtfRangeOrderErrorMessage: (code: string) => `message for ${code}`,
   BrowserCtfRangeOrderError: class extends Error {
@@ -1199,7 +1197,7 @@ describe("submitBrowserCtfRangeOrder", () => {
   it("records a terminal order explanation without stale pending-funds recovery", async () => {
     const ended = new BrowserCtfRangeOrderError(
       "order-attempt-ended",
-      "The prepared order attempt ended before the order request. No order was submitted.",
+      en.walletRecovery.errors["order-attempt-ended"],
     );
     mocks.readPreparation.mockResolvedValue({ revision: 5, lifecycleState: "terminal" });
     mocks.prepareAndSubmit.mockRejectedValueOnce(ended);
@@ -1292,8 +1290,7 @@ describe("submitBrowserCtfRangeOrder", () => {
         }),
       ).rejects.toMatchObject({
         code: "source-preparation-failed",
-        message:
-          "The wallet could not finish preparing this order. No order was submitted. Please try again.",
+        message: "message for source-preparation-failed",
       });
       expect(mocks.classifyFundedPlan).not.toHaveBeenCalled();
       expect(mocks.consolidateRound).not.toHaveBeenCalled();
@@ -1512,7 +1509,7 @@ describe("submitBrowserCtfRangeOrder", () => {
           "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
         consentedFeeFacts: feeFacts("Buy", { source: "1" }),
       }),
-    ).rejects.toThrow("Wallet proof fees changed");
+    ).rejects.toThrow(en.trade.feesChanged);
 
     expect(mocks.consolidateRound).not.toHaveBeenCalled();
     expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
@@ -1566,7 +1563,7 @@ describe("submitBrowserCtfRangeOrder", () => {
     ]);
 
     await expect(submitRangeOrder("client-replanned-fee", 1, "1")).rejects.toThrow(
-      "Wallet proof fees changed",
+      en.trade.feesChanged,
     );
 
     expect(mocks.consolidateRound).toHaveBeenCalledOnce();
@@ -1924,7 +1921,7 @@ describe("submitBrowserCtfRangeOrder", () => {
   it("records no wallet alert when the user stopped the order wait", async () => {
     const stopped = new BrowserCtfRangeOrderError(
       "order-submission-rejected",
-      "The engine rejected the order. It will not retry.",
+      en.walletRecovery.errors["order-submission-rejected"],
       null,
       { stopCause: "user-cancelled" },
     );
@@ -1982,7 +1979,7 @@ describe("submitBrowserCtfRangeOrder", () => {
   it("stores the mint code of a refused submission with its order alert", async () => {
     const ended = new BrowserCtfRangeOrderError(
       "order-attempt-ended",
-      "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
+      en.walletRecovery.fundsReleased,
     );
     Object.assign(ended, {
       mintError: { code: 11008, detail: "Duplicate outputs" },
@@ -2114,8 +2111,7 @@ describe("submitBrowserCtfRangeOrder", () => {
 
     await expect(submitRangeOrder("client-unchecked")).rejects.toMatchObject({
       code: "source-preparation-failed",
-      message:
-        "The wallet could not finish preparing this order. No order was submitted. Please try again.",
+      message: "message for source-preparation-failed",
     });
     expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
     // Nothing was reserved, so no durable order alert is written.

@@ -201,11 +201,6 @@ function isClosedForTrading(market: MarketDetailType): boolean {
   return isMarketClosed(market.state);
 }
 
-export function assertMarketAcceptsOrders(market: MarketDetailType): void {
-  if (!isClosedForTrading(market)) return;
-  throw new Error("This market is closed and no longer accepts orders.");
-}
-
 export function tradeSelectionIntentKey(selection: TradeSelection): string {
   return `${selection.side}:${selection.outcomeId ?? ""}`;
 }
@@ -1320,7 +1315,7 @@ export function MarketDetailPage() {
         ? t("market.preparationDelayed")
         : error === "unavailable"
           ? t("market.detailsUnavailable")
-          : "Failed to load market. Please check that the mint is running.";
+          : t("market.loadFailed");
   const marketBaseAsset = market ? normalizeMarketBaseAsset(market.baseAsset) : "sat";
   const [tradeSelection, setTradeSelection] = useState<TradeSelection | null>(null);
   const [tradeAmount, setTradeAmount] = useState(0);
@@ -1908,6 +1903,8 @@ export function MarketDetailPage() {
   }, []);
   useEffect(() => {
     if (retryRequest === null || market === null || isTradeSubmitting) return;
+    // The Futures page takes the request after the redirect.
+    if (market.type === "numeric") return;
     if (retryRequest.conditionId !== market.id) return;
     takeTradeRetryRequest(retryRequest);
     const selection = tradeSelectionForRetry(market, retryRequest);
@@ -2262,7 +2259,7 @@ export function MarketDetailPage() {
       if (ticket === null || ticket === undefined) {
         setTradeSubmitStatus({
           kind: "info",
-          message: "Review the current fillable price preview before submitting the order.",
+          message: t("trade.previewUnavailable"),
         });
         return;
       }
@@ -2287,15 +2284,10 @@ export function MarketDetailPage() {
         return true;
       };
       if (abortIfAttemptStale()) return;
-      try {
-        assertMarketAcceptsOrders(market);
-      } catch (error) {
+      if (isClosedForTrading(market)) {
         setTradeSubmitStatus({
           kind: "error",
-          message:
-            error instanceof Error
-              ? error.message
-              : "This market is closed and no longer accepts orders.",
+          message: t("walletRecovery.errors.order-market-closed"),
         });
         return;
       }
@@ -2339,7 +2331,7 @@ export function MarketDetailPage() {
         if (abortIfAttemptStale()) return;
         setTradeSubmitStatus({
           kind: "error",
-          message: "Could not refresh market status before submitting the order.",
+          message: t("trade.orderCheckFailed"),
         });
         tradeSubmitInFlightRef.current = false;
         setIsTradeSubmitting(false);
@@ -2349,7 +2341,7 @@ export function MarketDetailPage() {
       if (isClosedForTrading(latestMarket)) {
         setTradeSubmitStatus({
           kind: "error",
-          message: "This market is closed and no longer accepts orders.",
+          message: t("walletRecovery.errors.order-market-closed"),
         });
         tradeSubmitInFlightRef.current = false;
         setIsTradeSubmitting(false);
@@ -2358,13 +2350,14 @@ export function MarketDetailPage() {
       if (!marketShapeMatches(market, latestMarket)) {
         setTradeSubmitStatus({
           kind: "error",
-          message: "Market metadata changed before submission. Review the market and try again.",
+          message: t("walletRecovery.errors.order-processing-conflict"),
         });
         tradeSubmitInFlightRef.current = false;
         setIsTradeSubmitting(false);
         return;
       }
 
+      let refusal: string | null = null;
       try {
         if (abortIfAttemptStale()) return;
         const finalPreview = await previewClient.previewFokOrder({
@@ -2374,26 +2367,17 @@ export function MarketDetailPage() {
           price: ticket.request.price,
           faceAmountSubunits: ticket.request.amountSubunits,
         });
-        if (abortIfAttemptStale()) return;
         if (
           !finalPreview.fullFillAvailable ||
           !acceptedQuotePaymentFits(ticket, finalPreview.quotePaymentSubunits)
-        ) {
-          throw new Error(
-            "The order is no longer fillable at the confirmed terms. Refresh the preview and confirm again.",
-          );
-        }
-      } catch (error) {
-        if (abortIfAttemptStale()) return;
-        setTradeSubmitStatus({
-          kind: "error",
-          message:
-            error instanceof Error &&
-            error.message ===
-              "The order is no longer fillable at the confirmed terms. Refresh the preview and confirm again."
-              ? error.message
-              : "The order preview is temporarily unavailable. Review the terms and try again.",
-        });
+        )
+          refusal = "trade.numericRefusal.moved";
+      } catch {
+        refusal = "trade.orderCheckFailed";
+      }
+      if (abortIfAttemptStale()) return;
+      if (refusal !== null) {
+        setTradeSubmitStatus({ kind: "error", message: t(refusal) });
         tradeSubmitInFlightRef.current = false;
         setIsTradeSubmitting(false);
         return;
@@ -2441,7 +2425,8 @@ export function MarketDetailPage() {
               key: exactFeePreviewKey,
               feeFacts: consentedFeeFacts,
             });
-            throw new Error("Wallet fee facts changed. Review the updated trade cost and retry.");
+            setTradeSubmitStatus({ kind: "error", message: t("trade.feesChanged") });
+            return;
           }
         }
         if (abortIfAttemptStale()) return;
@@ -2651,7 +2636,7 @@ export function MarketDetailPage() {
       if (ticket === null || ticket === undefined) {
         setTradeSubmitStatus({
           kind: "info",
-          message: "Review the current fillable price preview before submitting the order.",
+          message: t("trade.previewUnavailable"),
         });
         return;
       }
@@ -2667,15 +2652,10 @@ export function MarketDetailPage() {
         return true;
       };
       if (abortIfAttemptStale()) return;
-      try {
-        assertMarketAcceptsOrders(market);
-      } catch (error) {
+      if (isClosedForTrading(market)) {
         setTradeSubmitStatus({
           kind: "error",
-          message:
-            error instanceof Error
-              ? error.message
-              : "This market is closed and no longer accepts orders.",
+          message: t("walletRecovery.errors.order-market-closed"),
         });
         return;
       }
@@ -2709,15 +2689,10 @@ export function MarketDetailPage() {
 
   const handleWalletRequired = useCallback(() => {
     if (market) {
-      try {
-        assertMarketAcceptsOrders(market);
-      } catch (error) {
+      if (isClosedForTrading(market)) {
         setTradeSubmitStatus({
           kind: "error",
-          message:
-            error instanceof Error
-              ? error.message
-              : "This market is closed and no longer accepts orders.",
+          message: t("walletRecovery.errors.order-market-closed"),
         });
         return;
       }
@@ -3027,7 +3002,7 @@ export function MarketDetailPage() {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
         <div role="status" className="text-slate-400 motion-safe:animate-pulse">
-          {preparingCreation ? t("market.preparing") : "Loading market..."}
+          {preparingCreation ? t("market.preparing") : t("common.loading")}
         </div>
       </div>
     );
@@ -3041,12 +3016,14 @@ export function MarketDetailPage() {
   if (visibleError || !market) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[50vh] gap-4">
-        <div className="text-red-400">{visibleError ?? "Market not found"}</div>
+        <div className="text-red-400">
+          {visibleError ?? t("walletRecovery.errors.order-market-not-found")}
+        </div>
         <button
           onClick={() => void loadMarket({ singleFlight: true })}
           className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
         >
-          Retry
+          {t("common.retry")}
         </button>
       </div>
     );

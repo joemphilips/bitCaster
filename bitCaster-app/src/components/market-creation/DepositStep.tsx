@@ -26,6 +26,8 @@ import type { MarketBaseAsset } from "@/types/market-creation";
 import { assertNever } from "@/lib/enumDiscipline";
 import { useOrderHub } from "@/hooks/useOrderHub";
 import { useErrorAfterBlur } from "@/hooks/useErrorAfterBlur";
+import { WalletOperationTooLargeError } from "@bitcaster/client-sdk/walletOperationSize";
+import { WalletUserError, walletOperationErrorMessage } from "@/lib/walletOperationError";
 import {
   defaultCollateralUnit,
   formatMarketSubunits,
@@ -46,6 +48,14 @@ function awaitsFundingResult(progress: MarketFundingDeliveryProgress | null): bo
     default:
       return assertNever(progress);
   }
+}
+
+/** The payment keeps its state, so the same button continues it. Raw text names internals. */
+function fundingErrorText(error: unknown, t: (key: string) => string): string {
+  if (error instanceof WalletUserError || error instanceof WalletOperationTooLargeError)
+    return walletOperationErrorMessage(error, t);
+  console.warn("[funding] payment not confirmed", error);
+  return t("marketCreation.ecashSubmitError");
 }
 
 function parseFundingAmount(value: string): number | null {
@@ -234,9 +244,7 @@ export function DepositStep({
         setHeadReady(true);
       } catch (err) {
         if (!cancelled && current === generation.current) {
-          setError(
-            err instanceof Error ? err.message : tRef.current("marketCreation.ecashSubmitError"),
-          );
+          setError(fundingErrorText(err, tRef.current));
         }
       } finally {
         if (!cancelled && current === generation.current) setFundingBusy(false);
@@ -372,7 +380,7 @@ export function DepositStep({
         setTopUpStage("modal");
         return;
       }
-      setError(err instanceof Error ? err.message : t("marketCreation.ecashSubmitError"));
+      setError(fundingErrorText(err, t));
     } finally {
       if (current === generation.current) {
         inFlight.current = false;

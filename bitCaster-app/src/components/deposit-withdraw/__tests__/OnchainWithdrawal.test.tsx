@@ -416,7 +416,7 @@ describe("on-chain withdrawal view", () => {
     await h.rejectWithdraw(new Error("browser wallet melt fee reserve differs from the shown fee"));
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "The wallet operation could not start. Try again.",
+      "This did not finish. Check your balance before you try again.",
     );
     expect(screen.getByRole("button", { name: "Pay" })).toBeEnabled();
   });

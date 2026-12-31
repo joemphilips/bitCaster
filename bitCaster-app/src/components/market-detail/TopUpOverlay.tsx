@@ -28,7 +28,7 @@ import { useErrorAfterBlur } from "@/hooks/useErrorAfterBlur";
 import { useOnchainDeposit } from "@/hooks/useOnchainDeposit";
 
 type View = "amount" | "invoice";
-type InvoiceStatus = "pending" | "paid" | "expired" | "error";
+type InvoiceStatus = "pending" | "paid" | "expired";
 type TopUpMethod = "lightning" | "onchain" | "ecash";
 
 /** A top-up starts with at least this amount, enough for a few small trades. */
@@ -336,8 +336,9 @@ export function TopUpOverlay({
           setError(t("deposit.invoiceExpiredBeforePayment"));
           void stopActiveQuote();
           return;
+        // The invoice is paid, but this browser could not add the ecash yet.
         case "ERROR":
-          setStatus("error");
+          setStatus("paid");
           setError(t("deposit.invoiceRecoveryFailed"));
           return;
         default:
@@ -413,9 +414,8 @@ export function TopUpOverlay({
           // The field shows the mint limits read again after this refusal.
           recordDepositRefusal(amountMsat);
         } else {
-          const issue = walletOperationIssue(e, t);
-          if (typeof issue === "string") setStatus("error");
-          setError(issue);
+          setView("amount");
+          setError(walletOperationIssue(e, t));
         }
       }
       inflightRef.current = false;

@@ -302,11 +302,16 @@ it("cannot start without a quote, but can end after the last sale", async () => 
   await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
 });
 
-it("gives the reason when no move is possible", async () => {
-  wallet.preview.mockRejectedValue(new RollError("too-small"));
+it("gives the reason when no move is possible, and can read the amounts again", async () => {
+  wallet.preview
+    .mockRejectedValueOnce(new RollError("price"))
+    .mockResolvedValue(preview({ revision: 0 }));
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("too small to move");
-  expect(screen.getByRole("button", { name: "Move" })).toBeDisabled();
+  expect(await screen.findByRole("alert")).toHaveTextContent("The price moved");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Move" })).toBeEnabled());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(wallet.run).not.toHaveBeenCalled();
 });
 
 it("keeps a move that this tab runs when the saved moves are read again", async () => {

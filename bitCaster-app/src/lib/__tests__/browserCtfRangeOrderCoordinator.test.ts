@@ -1,4 +1,5 @@
 // @vitest-environment node
+import en from "@/i18n/locales/en.json";
 import "fake-indexeddb/auto";
 import { createTestLockManager } from "@/test/webLocks";
 import { orderPreparationLock } from "../browserCtfRangeOrderCoordinator";
@@ -2919,7 +2920,7 @@ describe("browser CTF range order coordinator", () => {
       .catch((error: unknown) => error);
     expect(rejection).toMatchObject({
       code: "settlement-capability-invalid-artifact",
-      message: "The engine rejected the capability artifact.",
+      message: en.walletRecovery.errors["settlement-capability-invalid-artifact"],
     });
     expect(String(rejection)).not.toContain("secret");
     expect((rejection as { cause?: unknown }).cause).toBeUndefined();
@@ -2997,7 +2998,7 @@ describe("browser CTF range order coordinator", () => {
   });
 
   it.each([
-    [409, "order-market-closed", "The engine rejected the order because the market closed."],
+    [409, "order-market-closed", "This market is closed. No order was placed."],
     [403, "numeric-market-ended", "Trading in this market has ended."],
     [
       409,
@@ -3006,6 +3007,12 @@ describe("browser CTF range order coordinator", () => {
     ],
     [409, "numeric-position-limit", "This amount is too large right now. Try a smaller amount."],
     [409, "numeric-order-too-small", "This amount is too small. Try a larger amount."],
+    [
+      409,
+      "numeric-flow-limit",
+      "Too many orders are open right now. No order was placed. Try a smaller amount, or wait a minute.",
+    ],
+    [503, "order-price-unavailable", "No price arrived in time. No order was placed. Try again."],
   ])(
     "keeps the reason of a refusal, not provider detail (%i %s)",
     async (status, code, message) => {
@@ -3013,6 +3020,9 @@ describe("browser CTF range order coordinator", () => {
       const preparation = persistedPreparation("range-coded-submission-rejection");
       const engine = engineMock({
         onSubmit: async () => {
+          // The client sends these two again. The last refusal arrives after the wait.
+          if (code === "numeric-flow-limit" || code === "order-price-unavailable")
+            throw new OrderQuoteRefreshWaitStopped("budget", true, code);
           throw new EngineClientError(
             status,
             "provider response contains a secret",
@@ -3719,7 +3729,7 @@ describe("browser CTF range order coordinator", () => {
     releaseCapability();
     await expect(attempt).rejects.toMatchObject({
       code: "order-attempt-ended",
-      message: "The prepared order attempt ended before the order request. No order was submitted.",
+      message: en.walletRecovery.errors["order-attempt-ended"],
     });
     expect(engineA.submitCalls).toBe(0);
     expect(engineB.submitCalls).toBe(0);
@@ -4528,8 +4538,7 @@ describe("browser CTF range final mint refusal", () => {
       code: "order-attempt-ended",
       released: true,
       // The consolidation rounds commit before the refused source swap.
-      message:
-        "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
+      message: en.walletRecovery.fundsReleased,
       mintError: { code: 11001 },
     });
     await expectReleasedPartialSell(fixture, { spentSecrets: [fixture.cash.secret] });
@@ -5510,8 +5519,7 @@ describe("browser CTF range output reuse and second sells", () => {
       coordinator.prepareAndSubmit({ seed: SEED, preparation, candidates: [seeded] }),
     ).rejects.toMatchObject({
       code: "order-attempt-ended",
-      message:
-        "The wallet could not finish preparing this order. No order was submitted. Please try again.",
+      message: en.walletRecovery.errors["source-preparation-failed"],
     });
     expect(
       await new BrowserDurableCustodyAdapter(database).readOperationSnapshot(

@@ -13,6 +13,7 @@ import {
   type BrowserCtfRangeOrderScorePreview,
 } from "@/lib/browserCtfRangeOrderSubmission";
 import { retryBrowserCtfRangeOrderRecovery } from "@/lib/browserCtfRangeRecoveryRetry";
+import { TradingFeePaymentError } from "@/lib/participationScorePayment";
 import { assertNever } from "@/lib/enumDiscipline";
 import type { OrderSettlementObservation } from "@/stores/orderSettlementObservations";
 import { getExactUnitBalance } from "@/stores/wallet";
@@ -243,13 +244,9 @@ export function orderFailureNotice(error: unknown, t: (key: string) => string): 
 
 /** The text of a submission that the engine or the wallet refused. */
 function orderErrorMessage(error: unknown, t: (key: string) => string): string {
-  if (
-    error instanceof BrowserCtfRangeOrderError &&
-    (error.code === "order-invalid-note" ||
-      error.code === "score-top-up-required" ||
-      error.code === "score-top-up-cancelled" ||
-      error.code === "settlement-capability-score-required")
-  )
-    return t(`walletRecovery.errors.${error.code}`);
-  return error instanceof Error ? error.message : "Failed to submit order.";
+  if (error instanceof BrowserCtfRangeOrderError || error instanceof TradingFeePaymentError)
+    return error.message;
+  // Other text names internals of the wallet or the transport.
+  console.warn("[trade] order failed", error);
+  return t("trade.orderFailedUnknown");
 }

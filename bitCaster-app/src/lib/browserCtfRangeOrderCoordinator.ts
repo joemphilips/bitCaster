@@ -364,9 +364,6 @@ function orderKeysetFor(
 }
 
 /** The text of an order that the mint output check refused before any mint request. */
-export const BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE =
-  "The wallet could not finish preparing this order. No order was submitted. Please try again.";
-
 export interface BrowserCtfRangeOrderCoordinatorDependencies {
   readonly wallet:
     | BrowserCtfRangeWallet
@@ -530,6 +527,8 @@ const ENGINE_REFUSAL_MESSAGES = [
   "numeric-near-bound",
   "numeric-position-limit",
   "numeric-order-too-small",
+  "numeric-flow-limit",
+  "order-price-unavailable",
 ] as const;
 
 export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
@@ -604,9 +603,6 @@ export class BrowserCtfRangeOrderError extends Error {
     this.retry = details.retry ?? null;
   }
 }
-
-const REFUSED_SOURCE_RELEASED_MESSAGE =
-  "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.";
 
 /**
  * ADR-037 gives GUI immediate-order authorizations a short default lifetime.
@@ -1957,7 +1953,7 @@ export class BrowserCtfRangeOrderCoordinator {
       }
       await this.#endUnfundedPreparation(scope, input.preparation);
       throw rangeError("order-attempt-ended", undefined, {
-        message: BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE,
+        message: browserCtfRangeOrderErrorMessage("source-preparation-failed"),
       });
     }
   }
@@ -2695,7 +2691,7 @@ export class BrowserCtfRangeOrderCoordinator {
     await this.#releaseReservation({ ...input, spentInputIndexes: settlement.spentInputIndexes });
     throw rangeError("order-attempt-ended", input.refusal, {
       released: true,
-      message: REFUSED_SOURCE_RELEASED_MESSAGE,
+      message: i18n.t("walletRecovery.fundsReleased"),
     });
   }
 
@@ -2824,7 +2820,7 @@ export class BrowserCtfRangeOrderCoordinator {
     }
     throw rangeError("order-attempt-ended", undefined, {
       released: true,
-      message: REFUSED_SOURCE_RELEASED_MESSAGE,
+      message: i18n.t("walletRecovery.fundsReleased"),
     });
   }
 
@@ -4571,59 +4567,7 @@ function isMintRecoveredRangeResult(value: unknown): boolean {
 }
 
 export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderErrorCode): string {
-  const messages: Record<BrowserCtfRangeOrderErrorCode, string> = {
-    "invalid-order-type": "The browser supports only FOK range orders.",
-    "insufficient-funds": "The wallet has insufficient selectable funds for this order.",
-    "score-top-up-required": i18n.t("walletRecovery.errors.score-top-up-required"),
-    "score-top-up-cancelled": i18n.t("walletRecovery.errors.score-top-up-cancelled"),
-    "asset-recovery-failed": "The wallet could not recover the exact funds for this order.",
-    "source-preparation-failed": "The wallet could not prepare the range authorization.",
-    "mint-source-uncertain": "The mint result is uncertain. Funds recovery is pending.",
-    "custody-commit-failed": "The wallet could not commit the durable range operation.",
-    "capability-creation-failed":
-      "The settlement capability result is uncertain. The order was not submitted.",
-    "capability-validation-failed": "The engine returned an invalid settlement capability.",
-    "order-attempt-ended":
-      "The prepared order attempt ended before the order request. No order was submitted.",
-    "settlement-capability-invalid-request":
-      "The engine rejected the capability request because its fields are invalid.",
-    "settlement-capability-invalid-artifact": "The engine rejected the capability artifact.",
-    "settlement-capability-policy-rejected":
-      "The engine rejected the capability because it does not meet admission policy.",
-    "settlement-capability-score-required": i18n.t(
-      "walletRecovery.errors.settlement-capability-score-required",
-    ),
-    "settlement-capability-not-found": "The engine could not find the capability request.",
-    "settlement-capability-conflict": "The capability request conflicts with an earlier request.",
-    "settlement-capability-market-unavailable": "The market is not available for this capability.",
-    "settlement-capability-request-too-large":
-      "The capability request exceeds a supported size or count limit.",
-    "settlement-capability-admission-limited": "Order admission is busy. No order was placed.",
-    "settlement-capability-capacity-exhausted":
-      "Order admission capacity is exhausted. No order was placed.",
-    "settlement-capability-admission-unavailable":
-      "Capability admission is temporarily unavailable. The capability result may be uncertain.",
-    "order-invalid-request":
-      "The engine rejected the order request because its fields are invalid.",
-    "order-invalid-note": "The server rejected the super chat note or its deletion request.",
-    "order-invalid-comment": "The engine rejected the order comment.",
-    "order-market-not-found": "The engine could not find the market.",
-    "order-capability-not-found": "The engine could not find the settlement capability.",
-    "order-capability-route-mismatch": "The settlement capability does not match the order route.",
-    "order-capability-not-current": "The settlement capability is not current for this order.",
-    "order-processing-conflict": "The engine rejected the order because processing conflicted.",
-    "order-market-closed": "The engine rejected the order because the market closed.",
-    "numeric-market-ended": i18n.t("walletRecovery.errors.numeric-market-ended"),
-    "numeric-near-bound": i18n.t("walletRecovery.errors.numeric-near-bound"),
-    "numeric-position-limit": i18n.t("walletRecovery.errors.numeric-position-limit"),
-    "numeric-order-too-small": i18n.t("walletRecovery.errors.numeric-order-too-small"),
-    "order-submission-rejected": "The engine rejected the order. It will not retry.",
-    "order-submission-uncertain": "The order acknowledgement is uncertain. It will not retry.",
-    "recovery-pending": "The durable range operation still requires funds recovery.",
-    "source-preparation-pending":
-      "An earlier sell in this market is still preparing its funds. Wait until it finishes.",
-  };
-  return messages[code];
+  return i18n.t(`walletRecovery.errors.${code}`);
 }
 
 function requireSourceKeysetId(value: string | undefined): string {

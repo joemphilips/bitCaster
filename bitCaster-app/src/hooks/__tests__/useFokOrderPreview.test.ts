@@ -226,7 +226,6 @@ describe("useFokOrderPreview", () => {
     await waitFor(() => expect(result.current.status).toBe("ready"));
     expect(result.current.response).toBe(nonfillableResponse);
     expect(result.current.response?.reason).toBe("insufficient_liquidity");
-    expect(result.current.error).toBeNull();
   });
 
   it("retries a 429 after Retry-After, then returns a coarse error", async () => {
@@ -243,7 +242,6 @@ describe("useFokOrderPreview", () => {
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(client.previewFokOrder).toHaveBeenCalledTimes(1);
     expect(result.current.status).toBe("loading");
-    expect(result.current.error).toBeNull();
 
     for (let retry = 1; retry <= FOK_PREVIEW_RATE_LIMIT_RETRIES; retry++) {
       await act(() => vi.advanceTimersByTimeAsync(16_999));
@@ -253,8 +251,6 @@ describe("useFokOrderPreview", () => {
     }
 
     expect(result.current.status).toBe("error");
-    expect(result.current.error).toBe("Preview is temporarily rate limited.");
-    expect(result.current.error).not.toContain("private response detail");
     expect(result.current.retryAfterSeconds).toBe(17);
     expect(result.current.response).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(60_000));
@@ -280,7 +276,6 @@ describe("useFokOrderPreview", () => {
     expect(client.previewFokOrder).toHaveBeenCalledTimes(2);
     expect(result.current.status).toBe("ready");
     expect(result.current.response).toBe(fillableResponse);
-    expect(result.current.error).toBeNull();
   });
 
   it("refreshes explicitly without changing request terms", async () => {

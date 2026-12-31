@@ -23,16 +23,18 @@ describe("walletOperationErrorMessage", () => {
     const internal = new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     expect(walletOperationErrorMessage(internal, en)).toBe(
-      "The wallet operation could not start. Try again.",
+      "This did not finish. Check your balance before you try again.",
     );
   });
 
   it("translates a fixed wallet refusal in English and Japanese", () => {
     const error = new WalletUserError("wallet.withdrawalBalanceInsufficient");
     expect(walletOperationErrorMessage(error, en)).toBe(
-      "The balance on this mint is too low for this amount.",
+      "The balance on this mint is too low for this amount and the mint fee. Use a smaller amount or deposit more.",
     );
-    expect(walletOperationErrorMessage(error, ja)).toBe("このミントの残高がこの金額に足りません。");
+    expect(walletOperationErrorMessage(error, ja)).toBe(
+      "このミントの残高が、この金額とミント手数料に足りません。金額を減らすか、入金してください。",
+    );
   });
 
   it("points a second token of the same mint to Show token and Reclaim", () => {

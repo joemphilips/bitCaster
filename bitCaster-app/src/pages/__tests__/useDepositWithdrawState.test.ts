@@ -1396,7 +1396,9 @@ describe("useDepositWithdrawState", () => {
       act(() => result.current.onNumpadPress("5"));
       await act(async () => result.current.onSendEcash());
 
-      expect(result.current.error).toBe("The balance on this mint is too low for this amount.");
+      expect(result.current.error).toBe(
+        "The balance on this mint is too low for this amount and the mint fee. Use a smaller amount or deposit more.",
+      );
       expect(useActivityLogStore.getState().items).toEqual([]);
     });
 
@@ -1507,7 +1509,7 @@ describe("useDepositWithdrawState", () => {
         "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
       ],
       // Raw error text is not shown.
-      ["error", "The wallet operation could not start. Try again."],
+      ["error", "This did not finish. Check your balance before you try again."],
     ] as const)(
       "shows melt success only for confirmed payment: %s",
       async (outcome, expectedError) => {

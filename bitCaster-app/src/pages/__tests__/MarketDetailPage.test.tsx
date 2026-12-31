@@ -12,7 +12,6 @@ import { createDurableCustodyProofMaterialRecord } from "@bitcaster/client-sdk/d
 import type { CtfRangeMintMetadata } from "@bitcaster/client-sdk/ctfRangeMintMetadata";
 import type { PriceHistory } from "@/types/market-detail";
 import {
-  assertMarketAcceptsOrders,
   booksByOutcomeSetFromDetail,
   buildPendingTopUpOrderIntent,
   composeMarketDetail,
@@ -687,7 +686,7 @@ function observeRealRangeFeePreview() {
 function insufficientExactFundsError() {
   return new BrowserCtfRangeOrderError(
     "insufficient-funds",
-    "The wallet does not have enough exact funds for this order.",
+    en.walletRecovery.errors["insufficient-funds"],
     "offered",
   );
 }
@@ -2813,10 +2812,12 @@ describe("MarketDetailPage live market status", () => {
       });
       if (change.startsWith("wallet") || change.startsWith("signer") || change === "route") {
         expect(screen.queryByText("Order completed.")).not.toBeInTheDocument();
-        expect(screen.queryByText("Submission refused")).not.toBeInTheDocument();
+        expect(screen.queryByText(en.trade.orderFailedUnknown)).not.toBeInTheDocument();
       } else if (change === "rejected") {
         await waitFor(() =>
-          expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Submission refused"),
+          expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
+            en.trade.orderFailedUnknown,
+          ),
         );
       } else {
         await waitFor(() =>
@@ -2947,7 +2948,7 @@ describe("MarketDetailPage live market status", () => {
       vi.mocked(fetchOrderBook).mockImplementation(async (marketId) =>
         marketId === "condition-yesno-Yes" ? askBook(400) : emptyBook,
       );
-      const refusal = "The engine rejected the order. It will not retry.";
+      const refusal = en.walletRecovery.errors["order-submission-rejected"];
       let finish: (() => void) | undefined;
       vi.mocked(submitBrowserCtfRangeOrder).mockImplementation(async (input) => {
         input.onQuotesRefreshing?.({ attempt: 1, remainingMs: 50_000 });
@@ -3041,7 +3042,7 @@ describe("MarketDetailPage live market status", () => {
 
     mocks.routeParams.id = "condition-other";
     view.rerender(<MarketDetailPage />);
-    expect(screen.getByText("Loading market...")).toBeInTheDocument();
+    expect(screen.getByText(en.common.loading)).toBeInTheDocument();
     await waitFor(() =>
       expect(vi.mocked(fetchMarketDetail)).toHaveBeenCalledWith("condition-other"),
     );
@@ -3066,7 +3067,7 @@ describe("MarketDetailPage live market status", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Market not found")).not.toBeInTheDocument();
     expect(
-      screen.queryByText("Failed to load market. Please check that the mint is running."),
+      screen.queryByText("The market could not be loaded. Check your connection and try again."),
     ).not.toBeInTheDocument();
     expect(fetchOrderBook).not.toHaveBeenCalled();
   });
@@ -3117,11 +3118,11 @@ describe("MarketDetailPage live market status", () => {
         }),
       );
       render(<MarketDetailPage />);
-      expect(screen.getByRole("status")).toHaveTextContent("Loading market...");
+      expect(screen.getByRole("status")).toHaveTextContent(en.common.loading);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2_000);
       });
-      expect(screen.getByRole("status")).toHaveTextContent("Loading market...");
+      expect(screen.getByRole("status")).toHaveTextContent(en.common.loading);
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
       await act(async () => {
         resolveDetail(yesNoMarket({ title: "Revisited market" }));
@@ -3201,7 +3202,7 @@ describe("MarketDetailPage live market status", () => {
         await Promise.resolve();
       });
       expect(
-        screen.getByText("Failed to load market. Please check that the mint is running."),
+        screen.getByText("The market could not be loaded. Check your connection and try again."),
       ).toBeInTheDocument();
       expect(fetchMarketDetail).toHaveBeenCalledTimes(1);
 
@@ -3211,7 +3212,7 @@ describe("MarketDetailPage live market status", () => {
 
       expect(screen.getByRole("heading", { name: "Recovered market" })).toBeInTheDocument();
       expect(
-        screen.queryByText("Failed to load market. Please check that the mint is running."),
+        screen.queryByText("The market could not be loaded. Check your connection and try again."),
       ).not.toBeInTheDocument();
       expect(fetchMarketDetail).toHaveBeenCalledTimes(2);
     } finally {
@@ -3330,7 +3331,7 @@ describe("MarketDetailPage live market status", () => {
       });
       expect(fetchMarketDetail).toHaveBeenCalledTimes(6);
       expect(
-        screen.getByText("Failed to load market. Please check that the mint is running."),
+        screen.getByText("The market could not be loaded. Check your connection and try again."),
       ).toBeInTheDocument();
     } finally {
       vi.clearAllTimers();
@@ -3433,9 +3434,9 @@ describe("MarketDetailPage live market status", () => {
     );
     expect(screen.queryByRole("heading", { name: "Old market" })).not.toBeInTheDocument();
     expect(
-      screen.queryByText("Failed to load market. Please check that the mint is running."),
+      screen.queryByText("The market could not be loaded. Check your connection and try again."),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText("Loading market...")).not.toBeInTheDocument();
+    expect(screen.queryByText(en.common.loading)).not.toBeInTheDocument();
   });
 
   it("preserves a loaded page when an optional background refresh fails", async () => {
@@ -3458,14 +3459,8 @@ describe("MarketDetailPage live market status", () => {
     await waitFor(() => expect(vi.mocked(fetchMarketDetail)).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("heading", { name: "Loaded market" })).toBeInTheDocument();
     expect(
-      screen.queryByText("Failed to load market. Please check that the mint is running."),
+      screen.queryByText("The market could not be loaded. Check your connection and try again."),
     ).not.toBeInTheDocument();
-  });
-
-  it("throws from the submit guard when the market is closed", () => {
-    expect(() => assertMarketAcceptsOrders(yesNoMarket({ state: "closed" }))).toThrow(
-      "This market is closed and no longer accepts orders.",
-    );
   });
 
   it.each(["confirmed", "needs_backup"] as const)(
@@ -3511,7 +3506,7 @@ describe("MarketDetailPage live market status", () => {
 
   it.each([
     { result: "success", message: "Order completed.", remainsVisible: false },
-    { result: "error", message: "The order was refused.", remainsVisible: true },
+    { result: "error", message: en.trade.orderFailedUnknown, remainsVisible: true },
     ...(
       [
         "score-top-up-required",
@@ -3535,10 +3530,10 @@ describe("MarketDetailPage live market status", () => {
       );
       mockAcceptedOrder();
       if (result === "error") {
-        vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(new Error(message));
+        vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(new Error("internal detail"));
       } else if (result !== "success") {
         vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(
-          new BrowserCtfRangeOrderError(result, "Participation Score diagnostic"),
+          new BrowserCtfRangeOrderError(result, message),
         );
       }
 
@@ -3927,7 +3922,7 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getByTestId("trade-confirm"));
     await waitFor(() =>
       expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Could not refresh market status before submitting",
+        en.trade.orderCheckFailed,
       ),
     );
     expect(screen.queryByTestId("trade-attempt-fees")).not.toBeInTheDocument();
@@ -5007,7 +5002,7 @@ describe("MarketDetailPage live market status", () => {
       feeFactsChanged = true;
       throw new BrowserCtfRangeOrderError(
         "source-preparation-failed",
-        "Wallet proof fees changed. Review the updated trade cost and try again.",
+        "The mint fees changed. No order was placed. Check the new cost and confirm again.",
       );
     });
 
@@ -5026,7 +5021,7 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
     await waitFor(() =>
       expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Wallet proof fees changed. Review the updated trade cost and try again.",
+        "The mint fees changed. No order was placed. Check the new cost and confirm again.",
       ),
     );
     expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1);
@@ -5100,7 +5095,7 @@ describe("MarketDetailPage live market status", () => {
       fireEvent.click(screen.getByTestId("trade-confirm"));
       await waitFor(() =>
         expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-          "Refresh the preview and confirm again.",
+          en.trade.numericRefusal.moved,
         ),
       );
       expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
@@ -5155,7 +5150,7 @@ describe("MarketDetailPage live market status", () => {
 
     await waitFor(() =>
       expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "The order is no longer fillable at the confirmed terms. Refresh the preview and confirm again.",
+        "The price moved before your order. Check the new price and try again.",
       ),
     );
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
@@ -5325,9 +5320,7 @@ describe("MarketDetailPage live market status", () => {
     vi.mocked(previewBrowserCtfRangeOrderFees).mockResolvedValue(rangeFeeFacts());
     fireEvent.click(screen.getByTestId("top-up-success"));
     await waitFor(() =>
-      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Wallet fee facts changed. Review the updated trade cost and retry.",
-      ),
+      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.feesChanged),
     );
     expect(
       mocks.previewFokOrder.mock.calls.slice(previewCallsBeforeTopUp).map(([request]) => request),
@@ -5426,9 +5419,7 @@ describe("MarketDetailPage live market status", () => {
 
     fireEvent.click(screen.getByTestId("top-up-success"));
     await waitFor(() =>
-      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Wallet fee facts changed. Review the updated trade cost and retry.",
-      ),
+      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.feesChanged),
     );
     expect(mocks.previewFokOrder.mock.calls.at(-1)?.[0]).toEqual(
       expect.objectContaining({ price: 400 }),
@@ -5613,9 +5604,7 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getByTestId("top-up-success"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Wallet fee facts changed. Review the updated trade cost and retry.",
-      ),
+      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.feesChanged),
     );
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
     await waitFor(() =>
@@ -6055,7 +6044,7 @@ describe("MarketDetailPage live market status", () => {
 
     await waitFor(() =>
       expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "The wallet does not have enough exact funds for this order.",
+        en.walletRecovery.errors["insufficient-funds"],
       ),
     );
     expect(previewBrowserCtfRangeOrderFees).toHaveBeenCalledTimes(2);
@@ -6107,9 +6096,7 @@ describe("MarketDetailPage live market status", () => {
       fireEvent.click(success);
 
       await waitFor(() =>
-        expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-          "Wallet fee facts changed. Review the updated trade cost and retry.",
-        ),
+        expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.feesChanged),
       );
       expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
     });

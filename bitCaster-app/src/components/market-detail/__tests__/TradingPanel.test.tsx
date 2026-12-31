@@ -93,7 +93,6 @@ function readyPreview(response: Partial<PreviewResponse> = {}): FokOrderPreviewS
       subsidyMayHelp: false,
       ...response,
     },
-    error: null,
     retryAfterSeconds: null,
     refresh: vi.fn(),
   };
@@ -104,7 +103,6 @@ function loadingPreview(): FokOrderPreviewState {
     status: "loading",
     requestKey: "preview-request",
     response: null,
-    error: null,
     retryAfterSeconds: null,
     refresh: vi.fn(),
   };
@@ -115,7 +113,6 @@ function errorPreview(retryAfterSeconds: number | null = null): FokOrderPreviewS
     status: "error",
     requestKey: "preview-request",
     response: null,
-    error: "Preview is temporarily rate limited.",
     retryAfterSeconds,
     refresh: vi.fn(),
   };
@@ -138,7 +135,6 @@ function readyCapacityPreview(
       previewRevision: "capacity-revision",
       ...overrides,
     },
-    error: null,
     retryAfterSeconds: null,
     refresh: vi.fn(),
   };
@@ -777,7 +773,7 @@ describe("TradingPanel", () => {
       expect(screen.getByTestId("fok-preview-capacity-status")).toHaveTextContent(
         status === "loading"
           ? "Checking the current market preview..."
-          : "The market preview is temporarily unavailable.",
+          : "The price could not be checked. Wait a moment and try again.",
       );
       expect(screen.getByTestId("trade-confirm")).toBeDisabled();
       expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
@@ -1906,7 +1902,7 @@ describe("TradingPanel", () => {
     );
 
     expect(screen.getByTestId("fok-preview-error")).toHaveTextContent(
-      "Preview is temporarily rate limited.",
+      "The price could not be checked. Wait a moment and try again.",
     );
     expect(screen.getByTestId("fok-preview-error")).toHaveTextContent("Try again in 17 seconds.");
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
@@ -2122,7 +2118,7 @@ describe("TradingPanel", () => {
   it.each([
     ["request_too_large", "This order size exceeds the supported preview limit. Try fewer shares."],
     ["market_unavailable", "This market is not available for trading."],
-    ["temporarily_unavailable", "The market preview is temporarily unavailable."],
+    ["temporarily_unavailable", "The price could not be checked. Wait a moment and try again."],
   ] as const)("explains the %s refusal distinctly", (reason, message) => {
     render(
       <TradingPanel
