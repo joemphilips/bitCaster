@@ -275,14 +275,18 @@ order and asks you to try again. The check sends the outputs of the order to
 the mint. It also sends the outputs at the positions that the locked order
 funds use. These outputs are not signed yet.
 
+A deposit, a withdrawal, a payment, a received token, and a cash-out get the same
+check before the app saves them. If the mint does not answer, the app saves
+nothing and shows no invoice.
+
 The app does not check the mint on a schedule. It checks a keyset (the mint
-keys of one asset) that it uses only when the check before an order finds
+keys of one asset) that it uses only when one of these checks finds
 outputs that another browser signed, or when the mint refuses outputs that
 another browser already used. Then the app skips past the outputs that the
 other browser signed after its own last output, and adds those funds and
 positions to this browser.
 
-When the check before an order finds outputs of another browser, or the mint
+When one of these checks finds outputs of another browser, or the mint
 refuses outputs that another browser already used, the app shows **This wallet
 was used in another browser. Use one browser at a time.** After the mint
 refuses an order because another browser used the same outputs or funds, the
@@ -406,7 +410,7 @@ You cannot set up an account or sign requests here. **Log out** is the only way 
 To use the same account, restore the wallet with the same phrase. Log in with the original Nostr key.
 Use one browser at a time for wallet actions. Another open browser can still
 run background work. The backup does not keep the outputs of two browsers in
-step. The app checks each order with the mint before it submits the order, so
+step. The app checks each order and each other wallet action with the mint first, so
 a move to another browser does not lose funds.
 
 When this browser reads the wallet backup and finds a keyset that another
