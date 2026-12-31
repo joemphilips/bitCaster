@@ -274,7 +274,7 @@ bitcaster-cli order rolls
 Omit `--shares` to start with the available position. Review the target and confirm.
 `--yes` accepts ordinary fees and Score charges for each order without a prompt.
 A roll never buys Score. It starts only with a balance of 20 Score for the tariffs
-plus the Score deposit of its largest order. For orders of up to 40 shares, that is 120 Score.
+plus the Score deposit of its largest order, sale or purchase. For orders of up to 40 shares, that is 120 Score.
 The client buys the same token side with confirmed net proceeds. It can use several orders.
 The share goal is `ceil(sold × targetWidth / sourceWidth)`, where width is upper minus lower.
 Before selling, the client checks that the estimated proceeds plus remaining cash can buy at least one share.

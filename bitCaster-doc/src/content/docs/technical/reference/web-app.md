@@ -14,7 +14,7 @@ has no price, so the app shows **No trades yet** or an em dash. Prices from
 confirmed trades are shown as probabilities with one decimal place, such as
 **53.3%**. A bid/ask midpoint is an order-entry reference only.
 
-After trading closes, the market header shows **Awaiting resolution** until
+In Predictions, the market header shows **Awaiting resolution** after trading closes until
 the engine has the verified result. Then it shows **Resolved** and the final
 outcome. A closed trading status alone does not resolve a market. Market cards,
 Portfolio, the creator dashboard, and profile pages use the same two terms.
@@ -165,7 +165,7 @@ The app limits each text field to 100 Unicode code points on one line. If either
 Futures notices include `feed` and `slot`. Only `ended` includes `reason`, which can be null.
 Only `successor` includes `previousEndsAt` in Web Push and the catch-up read.
 It gives the scheduled end of the previous market or null if that market had ended when the notice occurred.
-You can move your position until that time unless the market ends early.
+Trading stops one minute before that time, or when the market ends early. A move must finish before then.
 The link in a push notice points to `/markets/{conditionId}`. While a position can still move, a `successor` notice opens the Portfolio. An invalid notice opens the home page.
 The service worker displays the notice without accessing your wallet.
 
