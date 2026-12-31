@@ -74,3 +74,5 @@ is irreversible.
 Use first-trade fee in English and 初回取引手数料 in Japanese in the app and user guide.
 Keep Participation Score in both languages in the technical reference and CLI.
 There, use Score as the short form after the first use. Do not use Engine Score.
+Use Score deposit in English and Score のデポジット in Japanese for the Score that a
+Futures order needs in addition to its tariff.

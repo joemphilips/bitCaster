@@ -16,13 +16,13 @@ export class InsufficientParticipationScoreBackingError extends Error {
 export async function planDaemonParticipationScoreTopUp(input: {
   readonly score: ParticipationScoreLike
   readonly requiredScore: number
-  readonly numeric?: boolean
+  readonly deposit?: number
   readonly purchaseScore?: number
   readonly resumesDelivery: () => Promise<boolean>
   readonly readAvailableMsat: () => Promise<number>
 }): Promise<ParticipationScoreTopUpPlan> {
-  const proposed = planParticipationScoreTopUp(input.score, input.requiredScore, input.numeric)
-  const plan = input.numeric
+  const proposed = planParticipationScoreTopUp(input.score, input.requiredScore, input.deposit)
+  const plan = input.deposit
     ? bindParticipationScoreTopUp(proposed, input.purchaseScore ?? 0)
     : proposed
   if (plan.kind !== 'needs-top-up' || (await input.resumesDelivery())) return plan

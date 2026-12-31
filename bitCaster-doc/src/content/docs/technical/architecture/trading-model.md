@@ -225,8 +225,8 @@ engine can prove from the mint's answers that the output belongs to one order,
 it removes that order and any order accepted after it from the settlement, and
 it submits the remaining orders once more. If no order remains, or the
 remaining orders cannot settle, the whole settlement fails. It charges the owner of the removed
-order `reused-output-penalty-v1`: 100 Score once for that settlement. The
-balance can become negative. An order that fails only because it was in the
+order a penalty once for that settlement: 100 Score, or the Score deposit of a
+Futures order. The balance can become negative. An order that fails only because it was in the
 same settlement pays nothing. The engine never charges its own bot. The
 penalty changes Score only. It does not take funds: a removed order follows
 the normal refund path after its authorization expires.
@@ -248,8 +248,11 @@ receives the payment. If the bounded wait ends, the payment remains available
 for recovery. A pending delivery does not prove that the payment failed.
 
 Let `T` be the tariff, `B` the Score balance and `R` the required balance.
-For ordinary orders, `R = T`. For Futures, `R = T + 100`.
-The extra 100 Score covers a possible penalty. Only the tariff is charged.
+For ordinary orders, `R = T`. For Futures, `R = T + D`, where the Score deposit `D` is
+2.5 Score for each share, rounded up, and at least 100 Score.
+The Score deposit covers a possible penalty. Only the tariff is charged.
+Each Futures order needs its own Score deposit until its settlement ends. If the
+balance does not cover all of them, the client waits and sends the order again.
 Buy nothing if Score is disabled or `B >= R`. Otherwise, buy `R + 20 - B`
 Score for Futures or `max(T - B, 20 - B)` Score for ordinary orders.
 If the wallet cannot pay the purchase, the app asks for a top-up.

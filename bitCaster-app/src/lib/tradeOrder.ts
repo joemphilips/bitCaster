@@ -2,7 +2,6 @@ import {
   planParticipationScoreTopUp,
   type ParticipationScoreLike,
 } from "@bitcaster/client-sdk/participationScore";
-import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
 import { regularCtfRangeOrderFeeTotal } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import { BrowserCtfRangeOrderError } from "@/lib/browserCtfRangeOrderCoordinator";
@@ -36,10 +35,9 @@ export interface OrderNotice {
 function participationScoreOrderCostFor(
   score: ParticipationScoreLike | null,
   preview: BrowserCtfRangeOrderScorePreview,
-  numeric: boolean,
 ): ParticipationScoreOrderCost | null {
   if (score === null) return null;
-  const plan = planParticipationScoreTopUp(score, preview.requiredScore, numeric);
+  const plan = planParticipationScoreTopUp(score, preview.requiredScore, preview.deposit);
   switch (plan.kind) {
     case "disabled":
       return null;
@@ -143,9 +141,8 @@ export function tradeCostView(input: {
   const { ticket, feeFacts, scorePreview, score } = input;
   const consentCurrent =
     feeFacts !== null && score !== undefined && (!score?.enabled || scorePreview !== undefined);
-  const numeric = input.divisibility === NUMERIC_MARKET_DIVISIBILITY;
   const scoreCost = scorePreview
-    ? participationScoreOrderCostFor(score ?? null, scorePreview, numeric)
+    ? participationScoreOrderCostFor(score ?? null, scorePreview)
     : null;
   const buy = ticket?.request.side === "Buy" ? ticket.request : null;
   const purchase = (scoreCost?.purchaseScore ?? 0) * 1_000;

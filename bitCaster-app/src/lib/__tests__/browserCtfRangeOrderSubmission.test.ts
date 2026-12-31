@@ -979,7 +979,7 @@ describe("submitBrowserCtfRangeOrder", () => {
         beforeCreateCapability(input: {
           mintUrl: string;
           requiredScore: number;
-          numeric: boolean;
+          deposit: number;
         }): Promise<void>;
       };
       mocks.ensureParticipationScoreForNextMatch.mockImplementationOnce(async (args) => {
@@ -987,12 +987,12 @@ describe("submitBrowserCtfRangeOrder", () => {
         const plan = sdk.planParticipationScoreTopUp(
           { enabled: true, balance: 101 },
           args.requiredScore,
-          args.numeric,
+          args.deposit,
         );
         return sdk.bindParticipationScoreTopUp(plan, args.reviewedPurchaseScore);
       });
       await expect(
-        beforeCreateCapability({ mintUrl: input.mintUrl, requiredScore: 2, numeric: true }),
+        beforeCreateCapability({ mintUrl: input.mintUrl, requiredScore: 2, deposit: 100 }),
       ).rejects.toBeInstanceOf(ParticipationScoreConsentChangedError);
     },
   );
@@ -2282,7 +2282,7 @@ describe("previewBrowserCtfRangeOrderScore", () => {
       mintUrl: "https://mint.example",
     });
 
-    expect(preview).toEqual({ requiredScore: 2 });
+    expect(preview).toEqual({ requiredScore: 2, deposit: 0 });
     expect(mocks.previewWorkFacts).toHaveBeenCalledWith(
       expect.objectContaining({ version: 2, side: "Buy", amountSubunits: 1_000 }),
     );

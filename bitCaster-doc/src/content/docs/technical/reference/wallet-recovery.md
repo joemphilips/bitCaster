@@ -300,8 +300,8 @@ same output. The mint then refuses the settlement that holds the order. When
 bitCaster can show that an output of your order was already used by another
 operation of your wallet, it removes your order from that settlement. The
 other orders can still settle. **Trade progress** marks **Settle** as **Failed**.
-The reason stays until you dismiss the failure. A Participation Score penalty of
-100 Score is charged once for that settlement. Your funds are not lost.
+The reason stays until you dismiss the failure. A Participation Score penalty is
+charged once for that settlement: 100 Score, or the Score deposit of a Futures order. Your funds are not lost.
 **Refund pending** shows the locked amount and the earliest refund time if known.
 After the refund, the panel shows **Refunded, less fees**.
 The wallet recovers them automatically while the app is open. Your order can

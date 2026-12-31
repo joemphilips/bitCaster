@@ -40,6 +40,7 @@ import {
   CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
   bindParticipationScoreTopUp,
   calculateSettlementCapabilityTariff,
+  orderScoreDeposit,
   planParticipationScoreTopUp,
 } from "@bitcaster/client-sdk/participationScore";
 import { computeInputFeeSubunitsFromPpk } from "@bitcaster/client-sdk/proofSelection";
@@ -283,6 +284,8 @@ export async function estimateBrowserCtfRangeOrderFees(input: {
 export interface BrowserCtfRangeOrderScorePreview {
   /** Score that the order's capability admission charges under the current tariff rule. */
   readonly requiredScore: number;
+  /** Score that the balance must have on top. The order does not charge it. */
+  readonly deposit: number;
 }
 
 function previewOrderTariff(preparation: PersistedCtfRangeOrderPreparation): number {
@@ -306,7 +309,10 @@ export async function previewBrowserCtfRangeOrderScore(input: {
     ...input,
     clientOrderId: crypto.randomUUID(),
   });
-  return { requiredScore: previewOrderTariff(preparation) };
+  return {
+    requiredScore: previewOrderTariff(preparation),
+    deposit: orderScoreDeposit(preparation),
+  };
 }
 
 export async function submitBrowserCtfRangeOrder(
@@ -353,7 +359,7 @@ async function submitLocked(input: BrowserCtfRangeOrderSubmission): Promise<Subm
       throwScorePreflightError,
     );
     bindParticipationScoreTopUp(
-      planParticipationScoreTopUp(score, requiredScore, input.market.type === "numeric"),
+      planParticipationScoreTopUp(score, requiredScore, orderScoreDeposit(reviewed.preparation)),
       reviewedPurchaseScore,
     );
   }
@@ -1452,12 +1458,12 @@ function createBrowserCtfRangeCoordinator(
         });
       }
     },
-    beforeCreateCapability: async ({ mintUrl, requiredScore, numeric }) => {
+    beforeCreateCapability: async ({ mintUrl, requiredScore, deposit }) => {
       while (true) {
         const score = await ensureParticipationScoreForNextMatch({
           mintUrl,
           requiredScore,
-          numeric,
+          deposit,
           reviewedPurchaseScore,
         }).catch(throwScorePreflightError);
         switch (score.kind) {

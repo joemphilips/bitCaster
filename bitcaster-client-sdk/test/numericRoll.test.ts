@@ -102,13 +102,13 @@ test('sale and purchase sizes respect every bound', () => {
   assert.equal(rollSize(7, 9), 7)
 })
 
-function wallet(names = ['w209103251500-000001', 'w209203251500-000001']) {
+function wallet(names = ['w209103251500-000001', 'w209203251500-000001'], uppers = [200, 200]) {
   const markets = names.map((name, n) => {
     const i = n + 1
     const oracleEventId = 'usd1-' + name,
       oraclePubkey = 'ab'.repeat(32)
     const numeric = {
-      ...terms(200),
+      ...terms(uppers[n]),
       oracleEventId,
       oraclePubkey,
       precision: 2,
@@ -119,7 +119,7 @@ function wallet(names = ['w209103251500-000001', 'w209203251500-000001']) {
     }
     const conditionId = ctfNumericConditionId(
       { eventId: oracleEventId, oraclePublicKey: oraclePubkey },
-      { loBound: 0, hiBound: 200, precision: 2 },
+      { loBound: 0, hiBound: uppers[n], precision: 2 },
     )
     return { numeric, conditionId, numericStatus: { end: null, resultValue: null } }
   })
@@ -559,7 +559,23 @@ test('a missing sale fee is a funds stop', async () => {
   assert.equal((await runRoll(a, plan)).stopReason, 'funds')
 })
 
-test('a run starts only with Score for one penalty and ten orders', async () => {
+test('a later order without Score for its deposit stops before its preparation', async () => {
+  const { a, run, orders } = wallet()
+  let balance = 120
+  let placed = 0
+  a.score = async () => ({ enabled: true, balance })
+  const place = a.place
+  a.place = async (...args) => {
+    placed++
+    balance = 100
+    return place(...args)
+  }
+  const stopped = await run()
+  assert.deepEqual([stopped.stopReason, stopped.purchaseScore, orders.length], ['score', 40, 1])
+  assert.equal(placed, 1)
+})
+
+test('a run starts only with Score for one deposit and ten orders', async () => {
   const { a, run, preview, orders } = wallet()
   let balance = 119
   a.score = async () => ({ enabled: true, balance })
@@ -578,5 +594,44 @@ test('a run starts only with Score for one penalty and ten orders', async () => 
   assert.deepEqual([later.stopReason, later.purchaseScore, orders.length], ['score', 26, 2])
   a.place = place
   a.score = async () => ({ enabled: false, balance: 0 })
+  assert.equal((await run()).status, 'done')
+})
+
+test('the deposit before a sale covers the larger purchase after it', async () => {
+  const { a, run, preview, orders } = wallet(undefined, [200, 220])
+  let balance = 294
+  a.score = async () => ({ enabled: true, balance })
+  a.held = async () => 100
+  a.preview = async (r) => {
+    const p = pricedNumericPreview(r, 500000)
+    const readingIndex = r.side === 'Sell' ? 100 : 110
+    Object.assign(p.numeric, { readingIndex, carryRatePpm: 0, maxFaceAmountSubunits: 400 * face })
+    return p
+  }
+  const short = await preview()
+  assert.deepEqual([short.deposit, short.progress.purchaseScore], [275, 21])
+  assert.deepEqual([(await run()).stopReason, orders.length], ['score', 0])
+  balance = 295
+  assert.equal((await preview()).progress.purchaseScore, undefined)
+  await run()
+  assert.deepEqual([orders[0].slice(0, 2), orders[1][0]], [['Sell', 100], 'Buy'])
+})
+
+test('a later sale starts only with the tariff of its purchase', async () => {
+  const { a, run, orders } = wallet()
+  let balance = 120
+  a.score = async () => ({ enabled: true, balance })
+  const place = a.place
+  a.place = async (...args) => {
+    if (orders.length === 1) balance = 109
+    return place(...args)
+  }
+  const stopped = await run()
+  assert.deepEqual([stopped.stopReason, stopped.purchaseScore, orders.length], ['score', 31, 2])
+  balance = 120
+  a.place = async (...args) => {
+    balance = 110
+    return place(...args)
+  }
   assert.equal((await run()).status, 'done')
 })

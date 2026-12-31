@@ -162,7 +162,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
   it("stops before payment after a numeric balance drops below 102", async () => {
     const input = {
       mintUrl: "https://mint.example",
-      numeric: true,
+      deposit: 100,
       requiredScore: 2,
       reviewedPurchaseScore: 0,
     };
@@ -180,7 +180,7 @@ describe("ensureParticipationScoreForNextMatch", () => {
   it("pays the reviewed numeric order purchase once", async () => {
     const input = {
       mintUrl: "https://mint.example",
-      numeric: true,
+      deposit: 100,
       requiredScore: 2,
       reviewedPurchaseScore: 122,
     };

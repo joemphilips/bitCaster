@@ -745,7 +745,7 @@ export interface paths {
         };
         /**
          * Read the authenticated user's participation Score
-         * @description Returns the caller's non-withdrawable Participation Score balance and ledger totals. Score is a sat-denominated engine-use credit, separate from market collateral units. When the server binds a capability, it applies its current tariff rule to the verified capability work facts. A recorded charge keeps the rule that it was recorded under. The tariff is charged once for each successful capability binding. It is not a per-order, per-fill, or settlement-failure fee and is not returned by this endpoint. The reused-output penalty is a separate charge, not a tariff: 100 Score, charged once when an output of the caller's order was already used by another operation and the order is removed from its settlement.
+         * @description Returns the caller's non-withdrawable Participation Score balance and ledger totals. Score is a sat-denominated engine-use credit, separate from market collateral units. When the server binds a capability, it applies its current tariff rule to the verified capability work facts. A recorded charge keeps the rule that it was recorded under. The tariff is charged once for each successful capability binding. It is not a per-order, per-fill, or settlement-failure fee and is not returned by this endpoint. The reused-output penalty is a separate charge, not a tariff. It is charged once when an output of the caller's order was already used by another operation and the order is removed from its settlement: 100 Score for an ordinary order, and the Score deposit for a numeric order.
          */
         get: operations["getParticipationScore"];
         put?: never;
@@ -3118,7 +3118,7 @@ export interface components {
             enabled: boolean;
         };
         /**
-         * @description `purchase` credits purchased Score. `capability-binding` is the admission charge of an order. `invalid-capability-validation` is the charge for an invalid proof or DLEQ validation attempt. `reused-output-penalty` is the 100 Score penalty for an order whose output was already used by another operation, so that the order was removed from its settlement.
+         * @description `purchase` credits purchased Score. `capability-binding` is the admission charge of an order. `invalid-capability-validation` is the charge for an invalid proof or DLEQ validation attempt. `reused-output-penalty` is the penalty for an order whose output was already used by another operation, so that the order was removed from its settlement. It is 100 Score, or the Score deposit of a numeric order.
          * @enum {string}
          */
         ParticipationScoreHistoryKind: "purchase" | "capability-binding" | "invalid-capability-validation" | "reused-output-penalty";
@@ -5193,7 +5193,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description settlement-capability-score-required means the Participation Score balance is too low. An ordinary order needs its binding tariff. A numeric order needs its tariff, the tariffs of the other numeric orders of the caller that wait for a price, and 100 Score for a possible penalty. Nothing is written and nothing is charged. */
+            /** @description settlement-capability-score-required means the Participation Score balance is too low. An ordinary order needs its binding tariff. A numeric order needs its tariff and its Score deposit: 2.5 Score for each share, rounded up, and at least 100 Score. The Score deposit covers a possible reused-output penalty. Nothing is written and nothing is charged. */
             402: {
                 headers: {
                     [name: string]: unknown;
@@ -5220,7 +5220,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description order-capability-route-mismatch means the route differs from the bound intent. order-capability-not-current means no current capability or matching accepted replay exists, for example because the capability expired unbound or the removed stage route bound it. An exact accepted replay returns its prior result. order-book-conflict permits an unchanged request retry. order-processing-conflict and order-market-closed are distinct, definitive submission failures. settlement-capability-conflict means that the stageIdempotencyKey, the clientOrderId or a proof is already used by another operation or route; nothing is written. settlement-capability-market-unavailable means the market does not accept the capability now. A numeric market can refuse an order before it stores anything. numeric-near-bound means that the price is too near a bound of the market. numeric-position-limit means that the market cannot take the amount now; a smaller order can succeed. numeric-flow-limit means that the market took too much in this direction in the last three seconds; a smaller order can succeed, and the same request may be sent again. numeric-order-too-small means that the mint fees are above the margin of the market on this order; a larger order can succeed. A submission failure alone does not authorize a refund. */
+            /** @description order-capability-route-mismatch means the route differs from the bound intent. order-capability-not-current means no current capability or matching accepted replay exists, for example because the capability expired unbound or the removed stage route bound it. An exact accepted replay returns its prior result. order-book-conflict permits an unchanged request retry. order-processing-conflict and order-market-closed are distinct, definitive submission failures. settlement-capability-conflict means that the stageIdempotencyKey, the clientOrderId or a proof is already used by another operation or route; nothing is written. settlement-capability-market-unavailable means the market does not accept the capability now. A numeric market can refuse an order before it stores anything. numeric-near-bound means that the price is too near a bound of the market. numeric-position-limit means that the market cannot take the amount now; a smaller order can succeed. numeric-flow-limit means that the market took too much in this direction in the last three seconds, or that the Participation Score balance does not also cover the caller's other open numeric orders (the Score deposit of each order that is not settled, and the tariff of each order that waits for a price); a smaller order can succeed, and the same request may be sent again. numeric-order-too-small means that the mint fees are above the margin of the market on this order; a larger order can succeed. A submission failure alone does not authorize a refund. */
             409: {
                 headers: {
                     [name: string]: unknown;

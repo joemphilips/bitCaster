@@ -56,7 +56,7 @@ describe("tradeCostView", () => {
     const pending = view({ ...poor, scorePreview: undefined });
     expect(pending.consentCurrent).toBe(false);
     expect(view({ ...poor, balanceMsat: 0, scorePreview: undefined }).feasibility(null)).toBeNull();
-    const known = view({ ...poor, scorePreview: { requiredScore: 2 } });
+    const known = view({ ...poor, scorePreview: { requiredScore: 2, deposit: 100 } });
     expect(known.scoreCost).toEqual({ chargeScore: 2, purchaseScore: 102 });
     expect(known).toMatchObject({ consentCurrent: true, costMsat: 1_026_012 + 102_000 });
     expect(known.feasibility(null)).toMatchObject({ reason: "funds" });
@@ -66,7 +66,7 @@ describe("tradeCostView", () => {
     const sell = {
       ticket: { ...ticket, request: { ...ticket.request, side: "Sell" } },
       score: { enabled: true, balance: 20 },
-      scorePreview: { requiredScore: 2 },
+      scorePreview: { requiredScore: 2, deposit: 100 },
     };
     const short = view({ ...sell, balanceMsat: 102_001 });
     expect(short.costMsat).toBe(102_002);

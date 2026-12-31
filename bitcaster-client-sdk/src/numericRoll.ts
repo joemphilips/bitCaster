@@ -3,6 +3,7 @@ import {
   OrderQuoteRefreshWaitStopped,
 } from './orderQuoteRefreshRetry.ts'
 import {
+  orderScoreDeposit,
   PARTICIPATION_SCORE_TARGET_BALANCE,
   planParticipationScoreTopUp,
   type ParticipationScoreLike,
@@ -211,13 +212,21 @@ async function inspect(a: RollAdapter, row: Roll) {
 }
 
 type Snapshot = Awaited<ReturnType<typeof inspect>>
+/** The Score deposit of the larger order: this one, or the purchase that follows this sale. */
+function rollDeposit({ old, next, totals: t }: Snapshot, { ticket: { request } }: RollOrder) {
+  let shares = count(request.amountSubunits / face)
+  if (request.side === 'Sell')
+    shares = Math.max(shares, rollGoal(t.sold + shares, old, next) - t.bought)
+  return orderScoreDeposit({ divisibility: face, amountSubunits: shares * face })
+}
+
 /** The Score to buy before a run starts. It must cover about ten orders, so a move does not end after its sale. */
-async function scoreToBuy(a: RollAdapter) {
-  const plan = planParticipationScoreTopUp(
-    await a.score(),
-    PARTICIPATION_SCORE_TARGET_BALANCE,
-    true,
-  )
+async function scoreToBuy(
+  a: RollAdapter,
+  deposit: number,
+  tariffs = PARTICIPATION_SCORE_TARGET_BALANCE,
+) {
+  const plan = planParticipationScoreTopUp(await a.score(), tariffs, deposit)
   return plan.kind === 'needs-top-up' ? plan.topUpScore : 0
 }
 
@@ -389,7 +398,7 @@ export async function previewRoll(a: RollAdapter, marketId: string, shares?: num
     }
     if (p.status === 'recovering') {
       const { old: source, next: target } = s
-      return { row: prior, progress: p, order: null, previous: null, source, target }
+      return { row: prior, progress: p, order: null, deposit: 0, previous: null, source, target }
     }
     if (s.ended && prior.stopReason !== 'market' && p.status !== 'done') {
       prior = await a.stop(prior, 'market')
@@ -421,8 +430,10 @@ export async function previewRoll(a: RollAdapter, marketId: string, shares?: num
   })
   const previous = prior ? { rollId: prior.rollId, revision: prior.revision } : null
   const { old: source, next: target } = s
-  const purchaseScore = order ? await scoreToBuy(a) : 0
-  return { row, progress: progress(s, false, purchaseScore), order, previous, source, target }
+  const deposit = order ? rollDeposit(s, order) : 0
+  const purchaseScore = order ? await scoreToBuy(a, deposit) : 0
+  const shown = progress(s, false, purchaseScore)
+  return { row, progress: shown, order, deposit, previous, source, target }
 }
 
 export async function runRoll(
@@ -442,17 +453,22 @@ export async function runRoll(
     if (progress(s).status === 'done') return finish('done')
     onProgress?.(progress(s, true))
     let reason: RollStop | null = null
+    let order: RollOrder | null = null
     try {
       const deadline = performance.now() + 60_000
       const flow = new Map<string, number>()
       const retry = (e: unknown) => e instanceof RollError && e.reason === 'refused'
       const authorizationExpiresAtUnixSeconds = Math.ceil(Date.now() / 1000) + 60
       const quoteRefreshRetry = { authorizationExpiresAtUnixSeconds, rollDeadline: deadline }
-      const order = await runOrderQuoteRefreshRetry((signal) => choose(a, s, flow, signal), retry, {
+      order = await runOrderQuoteRefreshRetry((signal) => choose(a, s, flow, signal), retry, {
         quoteRefreshRetry,
       })
       if (!order) return finish('done')
-      if (row === started && (await scoreToBuy(a))) throw new RollError('score')
+      // A later sale also keeps the tariff of its purchase. The exact check of each order comes after its preparation.
+      const later =
+        order.ticket.request.side === 'Sell' ? PARTICIPATION_SCORE_TARGET_BALANCE / 2 : 1
+      if (await scoreToBuy(a, rollDeposit(s, order), row === started ? undefined : later))
+        throw new RollError('score')
       if ((await inspect(a, row)).ended) throw new RollError('market')
       reason = await a.place(row, order, deadline)
     } catch (e) {
@@ -469,7 +485,7 @@ export async function runRoll(
       return progress(
         { ...state, row: await a.stop(row, reason ?? 'failed') },
         false,
-        reason === 'score' ? await scoreToBuy(a) : 0,
+        reason === 'score' && order ? await scoreToBuy(a, rollDeposit(s, order)) : 0,
       )
     if (state.totals.recovering) return progress(state)
   }

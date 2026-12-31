@@ -543,7 +543,7 @@
     "numericShareValue": "1枚の受取額は最大 {{amount}} です",
     "payoutAtIndex": "インデックスが {{index}} のときの受取額",
     "numericRefusal": {
-      "largest": "今注文できるのは最大{{formattedCount}}枚です。",
+      "largest": "今注文できるのは最大{{formattedCount}}枚です（ベータ版の上限）。",
       "full": "今はこの方向の注文を受け付けていません。後でもう一度お試しください。",
       "busy": "注文が集中しています。数秒待ってからお試しください。",
       "nearBound": "インデックスがこの範囲の端に近いため、今は新しい注文を受け付けていません。後でもう一度お試しください。",

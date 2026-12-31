@@ -1,3 +1,5 @@
+import { NUMERIC_MARKET_DIVISIBILITY } from './marketUnits.ts'
+
 export interface ParticipationScoreLike {
   enabled: boolean
   balance: number
@@ -23,10 +25,21 @@ export const CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID: SettlementCapabilityT
  */
 export const SETTLEMENT_CAPABILITY_V2_TARIFF_DIVISOR = 10
 
-/** Enough for about 10 orders. Numeric orders keep this above the requirement. */
+/** Enough for about 10 orders. An order with a deposit keeps this above the requirement. */
 export const PARTICIPATION_SCORE_TARGET_BALANCE = 20
 
-const REUSED_OUTPUT_PENALTY_V1 = 100
+/**
+ * The Score that an order loses when its own wallet stops its settlement. The
+ * balance must cover it. An order of a numeric market: 0.25% of its face, and
+ * at least 100.
+ */
+export function orderScoreDeposit(order: {
+  readonly divisibility: number
+  readonly amountSubunits: number
+}): number {
+  if (order.divisibility !== NUMERIC_MARKET_DIVISIBILITY) return 0
+  return Math.max(100, Math.ceil(order.amountSubunits / 400_000))
+}
 
 export interface SettlementCapabilityScoreWorkFacts {
   inputCount: number
@@ -50,12 +63,12 @@ export type ParticipationScoreTopUpPlan =
 export function planParticipationScoreTopUp(
   score: ParticipationScoreLike,
   tariff: number,
-  numeric = false,
+  deposit = 0,
 ): ParticipationScoreTopUpPlan {
   if (!score.enabled) return { kind: 'disabled' }
 
   validateRequiredScore(tariff)
-  const requiredScore = numeric ? tariff + REUSED_OUTPUT_PENALTY_V1 : tariff
+  const requiredScore = tariff + deposit
   if (score.balance >= requiredScore) {
     return { kind: 'sufficient', requiredScore }
   }
@@ -65,7 +78,7 @@ export function planParticipationScoreTopUp(
     kind: 'needs-top-up',
     requiredScore,
     deficitScore,
-    topUpScore: numeric
+    topUpScore: deposit
       ? deficitScore + PARTICIPATION_SCORE_TARGET_BALANCE
       : Math.max(deficitScore, PARTICIPATION_SCORE_TARGET_BALANCE - score.balance),
   }

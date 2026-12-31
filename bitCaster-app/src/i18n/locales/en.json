@@ -548,8 +548,8 @@
     "numericShareValue": "1 share pays up to {{amount}}",
     "payoutAtIndex": "Payout at {{index}}",
     "numericRefusal": {
-      "largest_one": "At most {{formattedCount}} share can be ordered now.",
-      "largest_other": "At most {{formattedCount}} shares can be ordered now.",
+      "largest_one": "At most {{formattedCount}} share can be ordered now (beta limit).",
+      "largest_other": "At most {{formattedCount}} shares can be ordered now (beta limit).",
       "full": "No new orders on this side now. Try again later.",
       "busy": "Too many orders right now. Try again in a few seconds.",
       "nearBound": "No new orders now, because the index is close to the end of this range. Try again later.",

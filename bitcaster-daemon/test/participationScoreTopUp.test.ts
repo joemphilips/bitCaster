@@ -86,7 +86,7 @@ test('the reviewed amount caps the numeric purchase before the backing check', a
   const plan = await planDaemonParticipationScoreTopUp({
     score: { enabled: true, balance: 18 },
     requiredScore: 2,
-    numeric: true,
+    deposit: 100,
     purchaseScore: 102,
     ...fixture({ availableMsat: 102_000 }),
   })

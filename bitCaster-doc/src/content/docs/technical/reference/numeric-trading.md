@@ -121,7 +121,7 @@ A preview reserves nothing. The engine can still refuse the order or price it di
 ## Authorize and submit
 
 Review `result.request`, `result.feeFacts` and `result.purchaseScore` from `order fee-preview`.
-A Futures order requires the tariff plus 100 Participation Score to cover a possible penalty.
+A Futures order requires the tariff plus a [Score deposit](/technical/architecture/trading-model/#participation-score): 2.5 Score for each share, rounded up, and at least 100 Score.
 Outside a roll, if Score is enabled and your balance falls short, the daemon buys Score before submission.
 It targets the required balance plus 20 Score. Each point costs 1 sat.
 The approved `purchaseScore` limits the purchase. A missing value permits no purchase.
@@ -179,7 +179,7 @@ They charge no Score. Wallet preparation fees can still apply.
 | HTTP and code | Preview reason | Action |
 | --- | --- | --- |
 | 409 `numeric-position-limit` | `insufficient_liquidity` | Preview a smaller size within the current maximum. This can occur after a successful preview. |
-| 409 `numeric-flow-limit` | `insufficient_liquidity` | Too much traded in this direction in the last three seconds. Wait and retry unchanged or preview a smaller order. |
+| 409 `numeric-flow-limit` | `insufficient_liquidity` | Too much traded in this direction in the last three seconds, or your Score does not also cover your other open orders. Wait and retry unchanged or preview a smaller order. |
 | 409 `numeric-near-bound` | `market_unavailable` | Wait for the index to move away from the bound. Check for a knock-out. |
 | 403 `numeric-market-ended` | `market_unavailable` | Stop ordering. The range ended or at most 60 seconds remain. Check the current market. |
 | 503 `order-price-unavailable` | `temporarily_unavailable` | No usable price or too many orders. Wait and retry unchanged. |
@@ -273,8 +273,8 @@ bitcaster-cli order rolls
 
 Omit `--shares` to start with the available position. Review the target and confirm.
 `--yes` accepts ordinary fees and Score charges for each order without a prompt.
-A roll never buys Score. It starts only with a balance of 120 Score: 100 for a
-possible penalty and 20 for the tariffs.
+A roll never buys Score. It starts only with a balance of 20 Score for the tariffs
+plus the Score deposit of its largest order. For orders of up to 40 shares, that is 120 Score.
 The client buys the same token side with confirmed net proceeds. It can use several orders.
 The share goal is `ceil(sold × targetWidth / sourceWidth)`, where width is upper minus lower.
 Before selling, the client checks that the estimated proceeds plus remaining cash can buy at least one share.

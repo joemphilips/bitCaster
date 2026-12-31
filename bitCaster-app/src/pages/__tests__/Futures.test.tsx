@@ -68,7 +68,7 @@ vi.mock("@/lib/browserCtfRangeOrderSubmission", async (original) => ({
   loadCachedMintMetadata: async () => ({ numeric: {} }),
   previewBrowserNumericOrder: (...input: unknown[]) => mocks.quote(...input),
   previewBrowserCtfRangeOrderFees: (...input: unknown[]) => mocks.fees(...input),
-  previewBrowserCtfRangeOrderScore: async () => ({ requiredScore: 0 }),
+  previewBrowserCtfRangeOrderScore: async () => ({ requiredScore: 0, deposit: 100 }),
 }));
 vi.mock("@bitcaster/client-sdk/ctfNumericCondition", async (original) => ({
   ...(await original<object>()),

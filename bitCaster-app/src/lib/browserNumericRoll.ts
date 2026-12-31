@@ -215,13 +215,14 @@ export async function previewBrowserRoll(marketId: string) {
 export async function payRollFee({
   row,
   progress,
+  deposit,
   activation,
 }: Awaited<ReturnType<typeof previewBrowserRoll>>) {
   if (adapter(activation).mint !== row.mint) throw new sdk.RollError("interrupted");
   const paid = await ensureParticipationScoreForNextMatch({
     mintUrl: row.mint,
     requiredScore: PARTICIPATION_SCORE_TARGET_BALANCE,
-    numeric: true,
+    deposit,
     reviewedPurchaseScore: progress.purchaseScore,
   });
   if (paid.kind === "needs-regular-top-up") throw new sdk.RollError("funds");

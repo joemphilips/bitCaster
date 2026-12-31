@@ -765,7 +765,7 @@ it("sells nothing before the user paid the first-trade fee", async () => {
   expect(mock.pay).toHaveBeenCalledWith({
     mintUrl: mint,
     requiredScore: 20,
-    numeric: true,
+    deposit: 100,
     reviewedPurchaseScore: 120,
   });
   mock.pay.mockResolvedValueOnce({ kind: "needs-regular-top-up" });

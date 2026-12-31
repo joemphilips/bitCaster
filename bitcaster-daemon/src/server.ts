@@ -121,6 +121,7 @@ import {
   isWalletPaymentQuote,
 } from '@bitcaster-market/client-sdk/walletPaymentQuote'
 import {
+  orderScoreDeposit,
   planParticipationScoreTopUp,
   ParticipationScoreConsentChangedError,
   type ParticipationScoreTopUpPlan,
@@ -2266,7 +2267,11 @@ async function dispatchOrderFeePreview(
     const feeFacts = decodeCtfRangeOrderFeeFacts(fees)
     if (!marketUnit.numeric) return { ok: true, result: { request, feeFacts } }
     if (tariff === undefined) throw new Error('Missing numeric tariff')
-    const plan = planParticipationScoreTopUp(await client.getParticipationScore(), tariff, true)
+    const plan = planParticipationScoreTopUp(
+      await client.getParticipationScore(),
+      tariff,
+      orderScoreDeposit({ ...marketUnit, amountSubunits: request.amountSubunits }),
+    )
     const purchaseScore = plan.kind === 'needs-top-up' ? plan.topUpScore : 0
     return { ok: true, result: { request, feeFacts, purchaseScore } }
   } catch (error) {
@@ -2510,6 +2515,7 @@ async function dispatchProtectedOrderSubmit(
   let orderId: string | undefined
   let participationScore: DaemonParticipationScorePreflightResult | undefined
   let prepared: PreparedOrderAdmission
+  const deposit = orderScoreDeposit({ ...marketUnit, amountSubunits: request.amountSubunits })
   try {
     prepared = await deps.prepareSettlementCapability(
       { ...preparationInput(resolved.value, clientOrderId), ...(roll && { roll: roll.row }) },
@@ -2517,7 +2523,7 @@ async function dispatchProtectedOrderSubmit(
       async (requiredScore) => {
         const score = await client.getParticipationScore()
         if (roll) {
-          const plan = planParticipationScoreTopUp(score, requiredScore, marketUnit.numeric)
+          const plan = planParticipationScoreTopUp(score, requiredScore, deposit)
           if (plan.kind === 'needs-top-up') throw new RollError('score')
           participationScore = { kind: plan.kind, score }
           return
@@ -2525,7 +2531,7 @@ async function dispatchProtectedOrderSubmit(
         const plan = await planOrderParticipationScoreTopUp({
           score,
           requiredScore,
-          numeric: marketUnit.numeric,
+          deposit,
           purchaseScore: feeConsent.purchaseScore,
           profile,
           secrets,
@@ -2539,7 +2545,7 @@ async function dispatchProtectedOrderSubmit(
           score,
           plan,
           requiredScore,
-          numeric: marketUnit.numeric,
+          deposit,
           purchaseScore: feeConsent.purchaseScore,
         })
       },
@@ -4139,7 +4145,7 @@ function rejectUnsupportedPublicOrder(command: DaemonCommand): DaemonResponse | 
 function planOrderParticipationScoreTopUp(input: {
   score: ParticipationScoreResponse
   requiredScore: number
-  numeric: boolean
+  deposit: number
   purchaseScore?: number
   profile: NonNullable<Awaited<ReturnType<typeof readProfile>>>
   secrets: NonNullable<Awaited<ReturnType<typeof readSecrets>>>
@@ -4148,7 +4154,7 @@ function planOrderParticipationScoreTopUp(input: {
   return planDaemonParticipationScoreTopUp({
     score: input.score,
     requiredScore: input.requiredScore,
-    numeric: input.numeric,
+    deposit: input.deposit,
     purchaseScore: input.purchaseScore,
     resumesDelivery: () =>
       resumesParticipationScoreDeliveryCashu({
@@ -4170,7 +4176,7 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
   score: ParticipationScoreResponse
   plan: ParticipationScoreTopUpPlan
   requiredScore: number
-  numeric: boolean
+  deposit: number
   purchaseScore?: number
 }): Promise<DaemonParticipationScorePreflightResult> {
   const { score, plan, requiredScore } = input
@@ -4234,7 +4240,7 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
     let refreshedPlan = await planOrderParticipationScoreTopUp({
       score: refreshedScore,
       requiredScore,
-      numeric: input.numeric,
+      deposit: input.deposit,
       // One approval permits one purchase. An earlier delivery is not a purchase of this order.
       purchaseScore: delivery.deliveryId === deliveryId ? 0 : input.purchaseScore,
       profile: input.profile,
@@ -4252,7 +4258,7 @@ async function ensureDaemonParticipationScoreForNextMatch(input: {
       if (refreshedScore.purchasedTotal <= purchasedBeforeSecondDelivery) {
         throw new Error('Participation Score credit is not available for this capability')
       }
-      refreshedPlan = planParticipationScoreTopUp(refreshedScore, requiredScore, input.numeric)
+      refreshedPlan = planParticipationScoreTopUp(refreshedScore, requiredScore, input.deposit)
     }
     if (refreshedPlan.kind === 'needs-top-up') {
       throw new Error('Participation Score credit is not available for this capability')

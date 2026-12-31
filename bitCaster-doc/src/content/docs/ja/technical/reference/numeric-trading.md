@@ -119,7 +119,7 @@ bitcaster-cli order preview --market "${cid}-HI" --side Buy --price 510000 --amo
 ## 承認して注文する
 
 `order fee-preview` が返す `result.request`、`result.feeFacts`、`result.purchaseScore` を確認します。
-先物の注文には、料金に加えてペナルティに備えるための 100 Participation Score が必要です。
+先物の注文には、料金に加えて [Score のデポジット](/ja/technical/architecture/trading-model/#participation-score)が必要です。1 枚につき 2.5 Score（端数切り上げ）で、最低 100 Score です。
 ロール以外の注文で Score が有効な場合、残高が不足するとデーモンは注文の送信前に Score を購入します。
 購入後の目標残高は、必要な残高に 20 Score を加えた額です。1 ポイントは 1 sat です。
 承認した `purchaseScore` が購入の上限です。この値がない場合は購入できません。
@@ -177,7 +177,7 @@ Score はかかりませんが、ウォレットの準備手数料がかかる�
 | HTTP とコード | プレビューの理由 | 対処 |
 | --- | --- | --- |
 | 409 `numeric-position-limit` | `insufficient_liquidity` | 現在の上限内で枚数を減らして再度プレビューします。プレビュー成功後にも起こります。 |
-| 409 `numeric-flow-limit` | `insufficient_liquidity` | 直近 3 秒で同じ方向の取引が集中しました。待って同じ注文を再送するか、枚数を減らしてプレビューします。 |
+| 409 `numeric-flow-limit` | `insufficient_liquidity` | 直近 3 秒で同じ方向の取引が集中したか、Score 残高が未決済のほかの注文の分まで足りません。待って同じ注文を再送するか、枚数を減らしてプレビューします。 |
 | 409 `numeric-near-bound` | `market_unavailable` | インデックスが上下限から離れるまで待ち、ノックアウトの有無を確認します。 |
 | 403 `numeric-market-ended` | `market_unavailable` | 注文を止めます。範囲が終了したか、残り 60 秒以下です。現行マーケットを確認します。 |
 | 503 `order-price-unavailable` | `temporarily_unavailable` | 使用可能な価格がないか、注文が集中しています。待って同じ注文を再送します。 |
@@ -271,7 +271,7 @@ bitcaster-cli order rolls
 
 開始時に `--shares` を省くと、利用可能な全枚数が対象です。移動先を確認して承認します。
 `--yes` は注文ごとの通常の手数料と Score の負担を確認なしで承認します。
-ロールでは Score を自動購入しません。開始するには 120 Score の残高が必要です。内訳は、ペナルティに備えるための 100 Score と、料金のための 20 Score です。
+ロールでは Score を自動購入しません。開始するには、料金のための 20 Score と最も大きい注文の Score のデポジットを合わせた残高が必要です。40 枚までの注文では 120 Score です。
 売却代金のうち、決済が完了した手取り額で同じ側のトークンを買います。注文は複数回に分かれることがあります。
 購入目標は `ceil(sold × targetWidth / sourceWidth)` 枚です。幅は上限と下限の差です。
 売却前に、手取りの見積額と残額で少なくとも 1 枚買えることを確認します。
