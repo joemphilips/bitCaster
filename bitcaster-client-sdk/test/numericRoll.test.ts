@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import {
   appliedRollResult,
   rollGoal,
@@ -11,7 +11,7 @@ import {
   readRolls,
 } from '../src/numericRoll.ts'
 import { ctfNumericConditionId } from '../src/ctfNumericCondition.ts'
-import { EngineClientError } from '../src/engineClient.ts'
+import { BitcasterEngineClient, EngineClientError } from '../src/engineClient.ts'
 import { pricedNumericPreview, refusedNumericPreview } from './support/numericMarketFixture.ts'
 import { mulberry32 } from './support/changedSample.ts'
 
@@ -339,6 +339,65 @@ test('the target cannot change between preview and start', async () => {
   assert.equal(orders.length, 0)
 })
 
+/** The error of the real client when `fetch` fails. */
+function lostConnection(t: TestContext) {
+  t.mock.method(globalThis, 'fetch', () => Promise.reject(new TypeError('Failed to fetch')))
+  return new BitcasterEngineClient({ baseUrl: 'http://engine.test' }).getParticipationScore()
+}
+
+for (const [name, refuse] of [
+  ['no price', () => refusedNumericPreview('temporarily_unavailable', 'order-price-unavailable')],
+  ['a fault of the engine', () => Promise.reject(new EngineClientError(502, ''))],
+  ['a lost connection', lostConnection],
+] as const)
+  test(`${name} after the sale does not end a move`, { timeout: 5000 }, async (t) => {
+    const { a, preview, orders } = wallet()
+    const p = await preview()
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 2e12 })
+    t.mock.method(performance, 'now', () => Date.now())
+    const { preview: price, market, score, fees } = a
+    const faults = [0, 0, 0, 0]
+    // Two faults of each read directly after the first sale.
+    const fault = <T>(read: number, answer: T) => {
+      if (orders.length !== 1 || ++faults[read] > 2) return answer
+      setImmediate(() => t.mock.timers.tick(2000))
+      return refuse(t) as T
+    }
+    a.preview = async (r) => {
+      const answer = await price(r)
+      answer.numeric.readingNumber += faults[0]
+      return fault(0, answer)
+    }
+    if (name !== 'no price') {
+      a.market = async (id) => fault(1, await market(id))
+      a.score = async () => fault(2, await score())
+      a.fees = async () => fault(3, await fees())
+    }
+    const place = a.place
+    a.place = async (r, o, end) => {
+      // The wait for a price takes no time from the order.
+      assert.equal(end - Date.now(), 60_000)
+      return place(r, o)
+    }
+    assert.equal((await runRoll(a, p)).status, 'done')
+    assert.equal(Math.min(...(name === 'no price' ? [faults[0]] : faults)) > 2, true)
+  })
+
+test('a lost connection that does not come back stops the move', { timeout: 5000 }, async (t) => {
+  const { a, preview, orders } = wallet()
+  const p = await preview()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let reads = 0
+  a.preview = async () => {
+    reads++
+    setImmediate(() => t.mock.timers.tick(1000))
+    return lostConnection(t) as never
+  }
+  assert.equal((await runRoll(a, p)).stopReason, 'interrupted')
+  assert.deepEqual([reads, orders.length], [6, 0])
+  await new Promise(setImmediate)
+})
+
 test(
   'flow retry waits for a later reading and does not retry a price failure',
   { timeout: 5000 },
@@ -361,7 +420,7 @@ test(
         Object.assign(price.numeric, { readingIndex: 100, carryRatePpm: 0 })
         return price
       }
-      return refusedNumericPreview('temporarily_unavailable', 'order-price-unavailable')
+      return refusedNumericPreview('market_unavailable', 'numeric-near-bound')
     }
     assert.equal((await runRoll(a, p)).stopReason, 'price')
     assert.equal(attempts, 3)
@@ -420,9 +479,9 @@ test('a preview waits when the engine gets too many requests', async (t) => {
   assert.equal((await preview()).order, null)
   await new Promise(setImmediate)
   a.preview = async () => {
-    throw new EngineClientError(503, '')
+    throw new EngineClientError(400, 'bad request')
   }
-  await assert.rejects(preview(), /price/)
+  await assert.rejects(preview(), /bad request/)
 })
 
 test('no preview follows the end of an attempt that waits', { timeout: 5000 }, async (t) => {
@@ -455,6 +514,12 @@ test('a prepared order can retry only once per later reading', async () => {
     return price
   }
   assert.equal(await order.retryReady(), true)
+  assert.equal(await order.retryReady(), false)
+  a.preview = async () => {
+    const none = refusedNumericPreview('temporarily_unavailable', 'order-price-unavailable')
+    none.numeric.readingNumber = null
+    return none
+  }
   assert.equal(await order.retryReady(), false)
 })
 

@@ -770,12 +770,7 @@ export class BitcasterEngineClient {
     if (options.quoteRefreshRetry !== undefined)
       return runOrderQuoteRefreshRetry(
         submit,
-        options.quoteRefreshRetry.rollDeadline === undefined
-          ? isOrderAdmissionResendableError
-          : (error) =>
-              error instanceof EngineClientError &&
-              error.status === 409 &&
-              error.code === 'numeric-flow-limit',
+        isOrderAdmissionResendableError,
         { ...options, quoteRefreshRetry: options.quoteRefreshRetry },
         commentDeadlineMs,
       )
@@ -2937,6 +2932,24 @@ export class EngineReadHttpError extends EngineClientError {
     const error = new EngineReadHttpError(status, '')
     error.message = message
     return error
+  }
+}
+
+/** Repeats a read after a lost connection, a 5xx or a 429, at most five times. Never use it for a request that changes something. */
+export async function retryEngineRead<T>(get: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await get()
+    } catch (e) {
+      const answer = e instanceof EngineClientError ? e : null
+      const isShort = answer
+        ? answer.status === 429 || answer.status >= 500
+        : e instanceof EngineFetchError
+      if (!isShort || tries === 5) throw e
+      const seconds = Math.min(answer?.retryAfterSeconds ?? 1, 5)
+      await new Promise((done) => setTimeout(done, 1_000 * seconds))
+      signal?.throwIfAborted()
+    }
   }
 }
 

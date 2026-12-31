@@ -760,11 +760,10 @@ test('the status of a found order says whether the funds can return', () => {
 
 for (const [status, code, sends] of [
   [409, 'numeric-flow-limit', 2],
-  [503, 'order-price-unavailable', 1],
-  [409, 'order-book-conflict', 1],
+  [503, 'order-price-unavailable', 2],
   [503, 'numeric-flow-limit', 1],
 ] as const) {
-  test(`roll only retries flow in the remaining budget: ${status} ${code}`, async (t) => {
+  test(`a roll sends again only in the remaining budget: ${status} ${code}`, async (t) => {
     const result = await send(t, [problem(status, code)], { rollDeadline: START_MS + 3000 })
     assert.equal(result.sends, sends)
   })
@@ -802,3 +801,12 @@ for (const stop of ['deadline', 'market', 'signing']) {
     if (stop === 'market') assert.equal(result.error.cause.message, 'market')
   })
 }
+
+test('no first send follows a slow signature into the last 75 seconds of the authorization', async (t) => {
+  const result = await send(t, [accepted('matched')], {
+    lifetimeSeconds: 100,
+    sign: () => t.mock.timers.tick(26_000),
+  })
+  assert.deepEqual(result.startSeconds, [])
+  assert.equal(result.journal, 'order-request-rejected')
+})

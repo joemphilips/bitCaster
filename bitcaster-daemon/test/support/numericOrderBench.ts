@@ -241,6 +241,8 @@ class NumericEngine {
   price = 502_400
   /** A preview with a refusal, in place of the price. */
   refusedPreview: unknown = null
+  /** The next reads of the Score that lose the connection. */
+  lostScoreReads = 0
   /** The answers to the next order requests. The last one stays. */
   answers: OrderAnswer[] = ['accept']
   /** The settlement of the order. Absent: the whole order at `price`. */
@@ -510,6 +512,11 @@ async function openBench(
     }
     stopHere('before')
     if (isStopped) return NEVER
+    if (url.pathname.endsWith('/participation-score') && engine.lostScoreReads > 0) {
+      engine.lostScoreReads -= 1
+      setImmediate(() => t.mock.timers.tick(1_000))
+      throw new TypeError('fetch failed')
+    }
     // The daemon reads the score as the last step before the order request.
     if (url.pathname.endsWith('/participation-score'))
       t.mock.timers.setTime(Date.now() + bench.preparationMs)

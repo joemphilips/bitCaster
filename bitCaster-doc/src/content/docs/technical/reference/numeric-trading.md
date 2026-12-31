@@ -284,7 +284,7 @@ The LO value is 1,000,000 minus the HI value.
 The client checks each preview against the adjusted value. It allows at most 10,000 msat per share
 below that value on sale or above it on purchase. This check does not cap the total cost of the roll.
 Confirmation authorizes a fresh preview for each order. Each order gets its own limit with the standard 5,000 msat tolerance.
-Only flow refusals get automatic submission retries during a roll.
+The submission retries of a roll are the same as for other orders, but each one needs a newer reading.
 
 Read `sold`, `bought` and `goal` in shares and remaining `cash` in msat. A `done` roll can leave cash or fall short of the goal.
 Wait during `running` or `recovering`. For `stopped`, inspect `stopReason`.

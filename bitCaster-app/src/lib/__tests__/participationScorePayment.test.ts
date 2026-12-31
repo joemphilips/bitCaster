@@ -1,3 +1,4 @@
+import { EngineClientError, EngineFetchError } from "@bitcaster/client-sdk/engineClient";
 import {
   ParticipationScoreConsentChangedError,
   planParticipationScoreTopUp,
@@ -157,6 +158,25 @@ describe("ensureParticipationScoreForNextMatch", () => {
     ).resolves.toMatchObject({ kind: "sufficient" });
 
     expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
+  });
+
+  it("reads the Score again after a short fault, because an order has locked its inputs", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getParticipationScore
+        .mockRejectedValueOnce(new EngineClientError(502, ""))
+        .mockRejectedValueOnce(new EngineFetchError("Engine request failed"))
+        .mockResolvedValue({ ...baseScore, balance: 1 });
+      const result = ensureParticipationScoreForNextMatch({
+        mintUrl: "https://mint.example",
+        requiredScore: 1,
+      });
+      await vi.runAllTimersAsync();
+      await expect(result).resolves.toMatchObject({ kind: "sufficient" });
+      expect(mocks.executeBrowserParticipationScoreDelivery).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops before payment after a numeric balance drops below 102", async () => {

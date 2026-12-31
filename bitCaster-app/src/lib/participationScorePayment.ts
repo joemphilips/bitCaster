@@ -14,6 +14,7 @@ import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
 import { resolveCreatorPubkey } from "@/lib/identityOps";
 import { getParticipationScore, type ParticipationScoreResponse } from "@/lib/markets";
 import { requirePersistedSignerPair } from "@/lib/persistedWalletSecrets";
+import { retryEngineRead } from "@bitcaster/client-sdk/engineClient";
 import i18n from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import {
@@ -107,7 +108,8 @@ async function reconcileStoredPayment(
       creditedPointer = pointer;
     }
   }
-  const score = await getParticipationScore();
+  // An order can have locked its inputs before this read, so a short fault must not end it.
+  const score = await retryEngineRead(getParticipationScore);
   if (creditedPointer !== null) {
     if (score.purchasedTotal <= creditedPointer.purchaseEpoch) {
       throw new TradingFeePaymentError("feeUpdatePending");

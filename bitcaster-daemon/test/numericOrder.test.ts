@@ -207,6 +207,17 @@ for (const answer of [...FINAL_CODES, ...RESEND_CODES])
     })
   })
 
+test('a lost read of the Score after the inputs are locked does not end the order', async (t) => {
+  await withNumericOrderBench(t, { cash: [700_000] }, async (bench) => {
+    const { engine } = bench
+    const order = await consentTo(bench, draft())
+    engine.lostScoreReads = 5
+    const submitted = await bench.send({ method: 'order.submit', params: order })
+    assert.equal(submitted.ok, true, submitted.error)
+    assert.deepEqual([engine.lostScoreReads, engine.orders.length], [0, 1])
+  })
+})
+
 test('the same order goes again after a refusal that can end, and the daemon sends nothing in the last 75 seconds', async (t) => {
   await withNumericOrderBench(t, { cash: [1_400_000] }, async (bench) => {
     const { engine } = bench

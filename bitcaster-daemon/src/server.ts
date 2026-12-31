@@ -76,6 +76,7 @@ import {
   BitcasterEngineClient,
   classifyOrderSubmissionFailure,
   OrderQuoteRefreshWaitStopped,
+  retryEngineRead,
   type OrderBookSnapshot,
   type OrderLookupResponse,
   type OrderSettlementFailureResponse,
@@ -2521,7 +2522,8 @@ async function dispatchProtectedOrderSubmit(
       { ...preparationInput(resolved.value, clientOrderId), ...(roll && { roll: roll.row }) },
       client,
       async (requiredScore) => {
-        const score = await client.getParticipationScore()
+        // The inputs are locked now, so a short fault must not end the order here.
+        const score = await retryEngineRead(() => client.getParticipationScore())
         if (roll) {
           const plan = planParticipationScoreTopUp(score, requiredScore, deposit)
           if (plan.kind === 'needs-top-up') throw new RollError('score')

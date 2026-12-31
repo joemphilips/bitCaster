@@ -20,7 +20,7 @@ export interface OrderQuoteRefreshRetryOptions {
    * attempt starts in the last 75 seconds of the authorization.
    */
   divisibility?: number
-  /** A roll retries only flow refusals. The monotonic deadline includes preview retries. */
+  /** The monotonic end of the sends of one roll order. It includes the preparation and the previews before each retry. */
   rollDeadline?: number
   retryReady?: () => Promise<boolean>
   onWaiting?: (progress: OrderQuotesRefreshingProgress) => void
@@ -141,7 +141,7 @@ export async function runOrderQuoteRefreshRetry<T>(
                 stop(0)
               }
               controller.signal.throwIfAborted()
-              return submit(controller.signal, check && attempt > 1 ? () => stop(0) : undefined)
+              return submit(controller.signal, () => stop(0))
             })
             .then(resolve, reject)
             .finally(() => controller.signal.removeEventListener('abort', aborted))

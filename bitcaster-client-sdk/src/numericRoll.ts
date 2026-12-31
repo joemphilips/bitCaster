@@ -8,7 +8,7 @@ import {
   planParticipationScoreTopUp,
   type ParticipationScoreLike,
 } from './participationScore.ts'
-import { EngineClientError } from './engineClient.ts'
+import { EngineClientError, retryEngineRead } from './engineClient.ts'
 import { ctfNumericConditionId, type NumericOutcome } from './ctfNumericCondition.ts'
 import type { CtfRangeOrderFeeFacts } from './ctfRangeOrderFeeComposition.ts'
 import type { PreviewFokOrderRequest, PreviewNumericOrderResponse } from './fokOrderPreview.ts'
@@ -180,8 +180,8 @@ function verifyMarket(id: string, market: Market) {
 const series = ({ slot }: Terms) => slot.replace(/^w\d{12}$/, 'w')
 
 async function inspect(a: RollAdapter, row: Roll) {
-  const source = await a.market(row.sourceConditionId)
-  const target = await a.market(row.targetConditionId)
+  const source = await read(() => a.market(row.sourceConditionId))
+  const target = await read(() => a.market(row.targetConditionId))
   verifyMarket(row.sourceConditionId, source)
   verifyMarket(row.targetConditionId, target)
   const old = source.numeric,
@@ -226,7 +226,7 @@ async function scoreToBuy(
   deposit: number,
   tariffs = PARTICIPATION_SCORE_TARGET_BALANCE,
 ) {
-  const plan = planParticipationScoreTopUp(await a.score(), tariffs, deposit)
+  const plan = planParticipationScoreTopUp(await read(() => a.score()), tariffs, deposit)
   return plan.kind === 'needs-top-up' ? plan.topUpScore : 0
 }
 
@@ -250,23 +250,15 @@ function progress(
 }
 export type RollProgress = ReturnType<typeof progress>
 
-/** The search for a size can send more previews than the engine accepts at once. */
-async function previewWithWait(
-  a: RollAdapter,
-  request: PreviewFokOrderRequest,
-  signal?: AbortSignal,
-) {
-  for (let tries = 0; ; tries++) {
-    try {
-      return await a.preview(request)
-    } catch (e) {
-      if (!(e instanceof EngineClientError) || e.status !== 429) throw new RollError('price')
-      if (tries === 5) throw new RollError('refused')
-      await new Promise((done) => setTimeout(done, 1_000 * Math.min(e.retryAfterSeconds ?? 1, 5)))
-      signal?.throwIfAborted()
-    }
-  }
-}
+/** The engine accepts no order now, but a later reading can change this. */
+const isWait = (refusal: string | null) =>
+  refusal === 'numeric-flow-limit' || refusal === 'order-price-unavailable'
+
+/** A short fault must not end a move after its sale. The search for a size can also send too many previews at once. */
+const read = <T>(get: () => Promise<T>, signal?: AbortSignal) =>
+  retryEngineRead(get, signal).catch((e) => {
+    throw e instanceof EngineClientError && e.status === 429 ? new RollError('refused') : e
+  })
 
 async function quote(
   a: RollAdapter,
@@ -289,7 +281,7 @@ async function quote(
     const price = discoveryLimitPrice(side, face),
       faceAmountSubunits = q * face
     const request = { marketId, side, tokenSide: 'Outcome', faceAmountSubunits, price } as const
-    const preview = await previewWithWait(a, request, signal)
+    const preview = await read(() => a.preview(request), signal)
     const { refusal, maxFaceAmountSubunits: max, readingNumber: reading } = preview.numeric
     if (refusal === 'numeric-market-ended') throw new RollError('market')
     if (!refusal && reading !== null && reading <= (flow.get(marketId) ?? -1))
@@ -299,7 +291,7 @@ async function quote(
       high = shares = rollSize(q, q, max)
       continue
     }
-    if (refusal === 'numeric-flow-limit') {
+    if (isWait(refusal)) {
       if (reading !== null) flow.set(marketId, reading)
       throw new RollError('refused')
     }
@@ -314,7 +306,7 @@ async function quote(
       if (q === 1) throw new RollError('price')
       continue
     }
-    const plan = await a.fees(ticket, estimate, cash)
+    const plan = await read(() => a.fees(ticket, estimate, cash), signal)
     if (!plan) {
       if (sell) throw new RollError('funds')
       continue
@@ -326,10 +318,10 @@ async function quote(
       count(Number(fees.consolidationFeeSubunits))
     let last = reading!
     const retryReady = async () => {
-      const fresh = await previewWithWait(a, request)
+      const fresh = await read(() => a.preview(request))
       if ((await inspect(a, row)).ended) throw new RollError('market')
       const n = fresh.numeric.readingNumber
-      if (fresh.numeric.refusal === 'numeric-flow-limit' || (n !== null && n <= last)) return false
+      if (isWait(fresh.numeric.refusal) || (n !== null && n <= last)) return false
       if (!fresh.fullFillAvailable || n === null || !rollPriceAllowed(terms, row.side, side, fresh))
         throw new RollError('price')
       last = n
@@ -455,11 +447,10 @@ export async function runRoll(
     let reason: RollStop | null = null
     let order: RollOrder | null = null
     try {
-      const deadline = performance.now() + 60_000
       const flow = new Map<string, number>()
       const retry = (e: unknown) => e instanceof RollError && e.reason === 'refused'
       const authorizationExpiresAtUnixSeconds = Math.ceil(Date.now() / 1000) + 60
-      const quoteRefreshRetry = { authorizationExpiresAtUnixSeconds, rollDeadline: deadline }
+      const quoteRefreshRetry = { authorizationExpiresAtUnixSeconds }
       order = await runOrderQuoteRefreshRetry((signal) => choose(a, s, flow, signal), retry, {
         quoteRefreshRetry,
       })
@@ -470,7 +461,8 @@ export async function runRoll(
       if (await scoreToBuy(a, rollDeposit(s, order), row === started ? undefined : later))
         throw new RollError('score')
       if ((await inspect(a, row)).ended) throw new RollError('market')
-      reason = await a.place(row, order, deadline)
+      // The search for the size can use most of its minute. The order gets its own.
+      reason = await a.place(row, order, performance.now() + 60_000)
     } catch (e) {
       reason = e instanceof OrderQuoteRefreshWaitStopped ? 'refused' : 'interrupted'
       if (e instanceof RollError) reason = e.reason
