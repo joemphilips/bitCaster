@@ -44,7 +44,7 @@ export default defineConfig({
           label: 'GitHub',
           href: 'https://github.com/joemphilips/bitCaster',
         },
-        { icon: 'discord', label: 'Discord', href: 'https://discord.gg/4Nfnnzkd5' },
+        { icon: 'discord', label: 'Discord', href: 'https://discord.gg/sUWbTtqfXd' },
       ],
       customCss: ['./src/styles/fonts.css', './src/styles/custom.css'],
       components: {

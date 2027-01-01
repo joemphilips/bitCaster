@@ -23,7 +23,7 @@ import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 
 /** Both account menus link here. */
 export const DOCS_URL = "https://bitcasterdoc.com/";
-export const DISCORD_URL = "https://discord.gg/4Nfnnzkd5";
+export const DISCORD_URL = "https://discord.gg/sUWbTtqfXd";
 
 interface UserMenuProps {
   user: {

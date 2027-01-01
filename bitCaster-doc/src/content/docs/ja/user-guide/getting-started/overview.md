@@ -69,4 +69,4 @@ bitCaster は信頼しなければならない相手を大きく減らします�
 
 [bitcaster.market](https://bitcaster.market/markets) を開いてアカウントを作成し、秘密鍵と復元フレーズをバックアップしてから、少額の取引を試してみてください。コマンドラインや AI エージェントを使いたい場合は、[AI エージェントに取引を任せる](/ja/user-guide/getting-started/ai-trading/)を参照してください。
 
-質問や要望は [Discord](https://discord.gg/4Nfnnzkd5) へどうぞ。運営が秘密鍵や復元フレーズを尋ねることはありません。
+質問や要望は [Discord](https://discord.gg/sUWbTtqfXd) へどうぞ。運営が秘密鍵や復元フレーズを尋ねることはありません。
