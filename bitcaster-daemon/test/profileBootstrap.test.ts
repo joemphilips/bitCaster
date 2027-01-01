@@ -294,6 +294,38 @@ test('fresh bootstrap atomically creates the exact frozen owner-only profile', a
   }
 })
 
+test('a state connection waits for an independent exclusive lock when it opens', async () => {
+  const directory = await freshProfileDirectory('state-open-lock')
+  await bootstrap(directory)
+  const writer = spawn(
+    process.execPath,
+    [
+      '--max-old-space-size=1536',
+      join(import.meta.dirname, 'fixtures', 'profileWalWriter.mjs'),
+      join(directory, DAEMON_PROFILE_DATABASE),
+      'schema-lock',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  )
+  const exited = new Promise<number | null>((resolve, reject) => {
+    writer.once('error', reject)
+    writer.once('exit', resolve)
+  })
+  await new Promise<void>((resolve, reject) => {
+    writer.stdout.once('data', () => resolve())
+    writer.once('error', reject)
+    writer.once('exit', () => reject(new Error('schema lock writer exited before readiness')))
+  })
+  const database = new DatabaseSync(join(directory, DAEMON_PROFILE_DATABASE))
+  try {
+    configureDaemonStateSqlite(database)
+    database.exec('BEGIN IMMEDIATE; COMMIT')
+  } finally {
+    database.close()
+  }
+  assert.equal(await exited, 0, 'schema lock writer failed')
+})
+
 test('RPC token snapshot waits for an independent exclusive schema lock to roll back', async () => {
   const directory = await freshProfileDirectory('rpc-schema-lock')
   await bootstrap(directory)
