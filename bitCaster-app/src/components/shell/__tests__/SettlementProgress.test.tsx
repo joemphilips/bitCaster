@@ -1546,6 +1546,20 @@ describe("trade pill", () => {
     expect(pill()).toBeNull();
   });
 
+  it("does not repeat a completion that the user saw in the card", async () => {
+    await database.ctfRangePreparations.put(fixture());
+    mocks.read.mockResolvedValue(statusRead(group("Confirmed")));
+    render(<SettlementProgress canReadStatus />);
+    await waitFor(() => expect(currentStep()).toHaveTextContent("Receive"));
+    await act(async () => {
+      await database.ctfRangePreparations.put({ ...fixture(), lifecycleState: "terminal" });
+    });
+    await screen.findByText("Complete");
+    scroll(true);
+    scroll(false);
+    expect(pill()).toBeNull();
+  });
+
   it("says that the trade completed, and then goes", async () => {
     await database.ctfRangePreparations.put(fixture());
     mocks.read.mockResolvedValue(statusRead(group("Confirmed")));

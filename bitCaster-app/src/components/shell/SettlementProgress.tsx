@@ -409,16 +409,19 @@ function ProgressPages({
     ({ display }) => display.kind === "progress" && display.condition !== "signIn",
   );
   const failure = visibleFailures(failures, scopeId, []).at(-1);
+  const ended = completed.at(-1) ?? failure;
   const newest: { entry: TradeRecord; display: TradeDisplay } | null =
     moving.at(-1) ??
-    (completed.length > 0
-      ? { entry: completed.at(-1)!, display: { kind: "complete" } }
-      : failure !== undefined && failure.recordedAtMs > seenAtMs
-        ? {
-            entry: failure,
-            display: { kind: "failed", step: failedStepOf(failure), reason: failure.reason },
-          }
-        : null);
+    // The user saw the end of a trade while the card was in view.
+    (ended === undefined || ended.recordedAtMs <= seenAtMs
+      ? null
+      : {
+          entry: ended,
+          display:
+            "reason" in ended
+              ? { kind: "failed", step: failedStepOf(ended), reason: ended.reason }
+              : { kind: "complete" },
+        });
   return (
     <>
       <section

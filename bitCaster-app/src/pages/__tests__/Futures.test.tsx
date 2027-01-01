@@ -284,7 +284,7 @@ it("opens the market of the leverage that the user presses in the list", async (
   open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
   show("/futures");
   const card = await screen.findByTestId("futures-asset-usd");
-  fireEvent.click(within(card).getByRole("link", { name: "1x" }));
+  fireEvent.click(within(card).getByRole("link", { name: "US dollar 1x" }));
   const wide = await screen.findByTestId("futures-range-w202703261500");
   expect(wide).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${NEXT_ID}`);

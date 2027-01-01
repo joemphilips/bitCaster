@@ -110,6 +110,7 @@ export function AssetCard({
           <Link
             key={id}
             to={futuresPath(asset, id)}
+            aria-label={`${t(`futures.assets.${asset}`)} ${rangeLeverage(facts)}x`}
             className="relative z-10 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
           >
             {rangeLeverage(facts)}x

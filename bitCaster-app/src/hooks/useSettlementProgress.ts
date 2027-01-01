@@ -47,6 +47,10 @@ export interface SettlementProgressEntry {
   orderId: string | null;
 }
 
+export interface CompletedTrade extends SettlementProgressEntry {
+  readonly recordedAtMs: number;
+}
+
 /** The wallet and signer that own the visible journal page. */
 export interface SettlementProgressScope {
   readonly scopeId: string;
@@ -75,7 +79,7 @@ export function useSettlementProgress(
   scope: SettlementProgressScope,
 ) {
   const [observations, setObservations] = useState<Record<string, SettlementObservation>>({});
-  const [completed, setCompleted] = useState<readonly SettlementProgressEntry[]>([]);
+  const [completed, setCompleted] = useState<readonly CompletedTrade[]>([]);
   const [loading, setLoading] = useState(false);
   const refreshRef = useRef(() => {});
   const refresh = useCallback(() => refreshRef.current(), []);
@@ -272,7 +276,7 @@ async function showCompletion(
   entry: SettlementProgressEntry,
   scopeId: string,
   lifetime: AbortSignal,
-  setCompleted: Dispatch<SetStateAction<readonly SettlementProgressEntry[]>>,
+  setCompleted: Dispatch<SetStateAction<readonly CompletedTrade[]>>,
 ): Promise<void> {
   let lifecycleState: CtfRangeOrderPreparationLifecycle | null;
   try {
@@ -283,9 +287,10 @@ async function showCompletion(
   }
   if (lifetime.aborted || lifecycleState === null || !isTerminalCtfRangePreparation(lifecycleState))
     return;
-  const others = (current: readonly SettlementProgressEntry[]) =>
+  const others = (current: readonly CompletedTrade[]) =>
     current.filter((item) => item.operationId !== entry.operationId);
-  setCompleted((current) => [...others(current), entry]);
+  const trade = { ...entry, recordedAtMs: Date.now() };
+  setCompleted((current) => [...others(current), trade]);
   const timer = setTimeout(() => setCompleted(others), SETTLEMENT_COMPLETION_NOTICE_MS);
   lifetime.addEventListener("abort", () => clearTimeout(timer), { once: true });
 }
