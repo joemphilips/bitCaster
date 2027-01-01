@@ -59,10 +59,10 @@
     "logout": "Log out",
     "creator": "Manage markets",
     "myPage": "My page",
+    "newMarket": "New market",
     "noWallet": "No wallet yet",
     "notifications": "Notifications",
     "search": "Search",
-    "user": "User",
     "language": "Language"
   },
   "wallet": {

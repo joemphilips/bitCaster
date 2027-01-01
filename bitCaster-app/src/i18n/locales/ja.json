@@ -59,10 +59,10 @@
     "logout": "ログアウト",
     "creator": "マーケット管理",
     "myPage": "マイページ",
+    "newMarket": "新規マーケット",
     "noWallet": "ウォレット未作成",
     "notifications": "通知",
     "search": "検索",
-    "user": "ユーザー",
     "language": "言語"
   },
   "wallet": {

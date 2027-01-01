@@ -8,7 +8,7 @@ interface EnvironmentLinkProps {
   onClick?: () => void;
 }
 
-/** Both menus use this plain external link. It carries no current route or wallet state. */
+/** The desktop menu and the settings list use this plain external link. It carries no current route or wallet state. */
 export function EnvironmentLink({
   className,
   iconClassName = "w-4 h-4",

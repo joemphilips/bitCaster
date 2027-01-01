@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WalletRecoveryStatus } from "@bitcaster/client-sdk/walletRecoveryStatus";
@@ -59,12 +59,6 @@ function headerBalance(): string {
   return screen.getByTestId("user-menu-name").nextElementSibling?.textContent ?? "";
 }
 
-function mobileMenuBalance(): string {
-  fireEvent.click(screen.getByRole("button", { name: "User" }));
-  const name = screen.getByTestId("mobile-user-menu-name");
-  return name.parentElement!.querySelector("div.font-mono")!.textContent ?? "";
-}
-
 function renderShell() {
   return render(
     <MemoryRouter initialEntries={["/markets"]}>
@@ -91,14 +85,12 @@ describe("ShellRoutes header balance", () => {
     renderShell();
 
     expect(headerBalance()).toBe("—");
-    expect(mobileMenuBalance()).toBe("—");
   });
 
   it("shows the balance after the recovery completed", () => {
     renderShell();
 
     expect(headerBalance()).toMatch(/^12\.345\s*sats$/);
-    expect(mobileMenuBalance()).toMatch(/^12\.345\s*sats$/);
   });
 
   it("keeps the visitor balance when logged out", () => {
@@ -107,14 +99,12 @@ describe("ShellRoutes header balance", () => {
     recovery.balance = 0;
     renderShell();
     expect(headerBalance()).toMatch(/^0\s*sats$/);
-    expect(mobileMenuBalance()).toMatch(/^0\s*sats$/);
   });
 
   it("shows a zero balance for an empty wallet", () => {
     recovery.balance = 0;
     renderShell();
     expect(headerBalance()).toMatch(/^0\s*sats$/);
-    expect(mobileMenuBalance()).toMatch(/^0\s*sats$/);
   });
 
   it("shows no wallet after login without a wallet", () => {
@@ -129,6 +119,5 @@ describe("ShellRoutes header balance", () => {
     renderShell();
 
     expect(headerBalance()).toBe("No wallet yet");
-    expect(mobileMenuBalance()).toBe("No wallet yet");
   });
 });
