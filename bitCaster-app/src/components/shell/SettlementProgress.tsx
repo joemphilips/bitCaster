@@ -426,7 +426,7 @@ function ProgressPages({
     <>
       <section
         ref={setCard}
-        className="mb-4 animate-enter-rise scroll-mt-20 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+        className="mb-4 animate-enter-fade scroll-mt-20 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
         aria-labelledby={titleId}
       >
         <div className="flex h-9 items-center justify-between">
