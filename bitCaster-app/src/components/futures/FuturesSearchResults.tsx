@@ -17,21 +17,21 @@ const plain = (text: string) => text.normalize("NFKC").toLowerCase();
 /**
  * The assets that a search names: by the name of the asset, of its unit or of its group
  * in each language of the app, by a leverage such as "10x", or by the name of the view.
- * Each word of the search must name the asset.
+ * Each word of the search must name the asset. A search that names a leverage opens its market.
  */
 export function searchFuturesAssets(
   query: string,
   markets: readonly NumericMarketDetail[],
   translate: (language: string, key: string) => string,
-): { asset: FuturesAsset; open: NumericMarketDetail[] }[] {
+): { asset: FuturesAsset; open: NumericMarketDetail[]; opens?: string }[] {
   const words = plain(query).split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
-  return FUTURES_ASSETS.map((asset) => ({ asset, open: marketsOfAsset(markets, asset) })).filter(
+  return FUTURES_ASSETS.map((asset) => ({ asset, open: marketsOfAsset(markets, asset) })).flatMap(
     ({ asset, open }) => {
-      if (open.length === 0) return false;
+      if (open.length === 0) return [];
+      const leverages = open.map(({ facts }) => `${rangeLeverage(facts)}x`);
       const names = [
         asset,
-        ...open.map(({ facts }) => `${rangeLeverage(facts)}x`),
         ...LANGUAGES.flatMap(({ code }) =>
           [
             `futures.assets.${asset}`,
@@ -41,7 +41,12 @@ export function searchFuturesAssets(
           ].map((key) => translate(code, key)),
         ),
       ].map(plain);
-      return words.every((word) => names.some((name) => name.includes(word)));
+      const namedWith = (own: readonly string[]) =>
+        words.every((word) => [...names, ...own].some((name) => name.includes(word)));
+      if (!namedWith(leverages)) return [];
+      // The first market that the whole search names. Without one, the row opens the first market.
+      const at = leverages.findIndex((leverage) => namedWith([leverage]));
+      return [{ asset, open, opens: at > 0 ? open[at]!.id : undefined }];
     },
   );
 }
@@ -88,8 +93,8 @@ export function FuturesSearchResults({
           {t("nav.futures")}
         </h2>
         <div className="divide-y divide-slate-200 dark:divide-white/10">
-          {found.map(({ asset, open }) => (
-            <AssetRow key={asset} asset={asset} markets={open} />
+          {found.map(({ asset, open, opens }) => (
+            <AssetRow key={asset} asset={asset} markets={open} opens={opens} />
           ))}
         </div>
       </section>

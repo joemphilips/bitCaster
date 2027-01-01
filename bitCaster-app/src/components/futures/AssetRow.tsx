@@ -49,10 +49,13 @@ function Sparkline({ points, stroke }: { points: readonly IndexPoint[]; stroke: 
 export function AssetRow({
   asset,
   markets,
+  opens,
 }: {
   asset: FuturesAsset;
   /** The current market of each range of the asset, at least one. */
   markets: readonly NumericMarketDetail[];
+  /** The market that the name opens, when it is not the first one. */
+  opens?: string;
 }) {
   const { t } = useTranslation();
   const market = markets[0]!;
@@ -73,7 +76,7 @@ export function AssetRow({
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
           <Link
-            to={futuresPath(asset)}
+            to={futuresPath(asset, opens)}
             className="truncate font-semibold text-slate-900 after:absolute after:inset-0 dark:text-white"
           >
             {name}

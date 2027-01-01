@@ -72,6 +72,23 @@ describe("searchFuturesAssets", () => {
     );
     expect(usd!.open.map(({ id }) => id)).toEqual(["usd1-n10", "usd1-w202703261500"]);
   });
+
+  it("names the market of a leverage that the search names, when it is not the first one", () => {
+    const opens = (query: string) =>
+      searchFuturesAssets(query, markets, (language, key) => i18n.getFixedT(language)(key)).map(
+        ({ asset, opens }) => [asset, opens],
+      );
+    expect(opens("usd 1x")).toEqual([["usd", "usd1-w202703261500"]]);
+    expect(opens("１ｘ")).toEqual([["usd", "usd1-w202703261500"]]);
+    // The first market, and a search that names no leverage or more than one, keep the address of the asset.
+    expect(opens("usd 10x")).toEqual([["usd", undefined]]);
+    expect(opens("usd")).toEqual([["usd", undefined]]);
+    expect(opens("10x 1x")).toEqual([["usd", undefined]]);
+    expect(opens("futures")).toEqual([
+      ["usd", undefined],
+      ["eth", undefined],
+    ]);
+  });
 });
 
 describe("useFuturesSearch", () => {

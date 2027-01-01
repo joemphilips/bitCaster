@@ -408,6 +408,13 @@ it("shows the assets that a search names, with a heading for the Predictions bel
   );
   expect(screen.getByRole("heading", { name: "Predictions" })).toBeInTheDocument();
 
+  // A search that names another leverage opens its market with the name of the asset.
+  rerender(results("dollar 1x"));
+  expect(screen.getByRole("link", { name: "US dollar" })).toHaveAttribute(
+    "href",
+    `/futures/usd?market=${NEXT_ID}`,
+  );
+
   // A search without a Prediction in its results shows no heading for them.
   rerender(results("dollar 10x", false));
   expect(screen.getByTestId("futures-search-results")).toBeInTheDocument();
