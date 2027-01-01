@@ -1373,8 +1373,9 @@ export function TradingPanel({
     onAmountChange?.(next === "" ? 0 : Number(next));
   };
   const sharesShown = tradeAmount > 0 ? tradeAmount.toLocaleString() : "";
+  // An empty field shows its "0" and has no separator.
   const sharesWidth = `calc(${Math.max(1, String(tradeAmount).length)}ch + ${
-    (sharesShown.length - String(tradeAmount).length) * 0.3
+    Math.max(0, sharesShown.length - String(tradeAmount).length) * 0.3
   }em)`;
   // One status read keeps the status row and the Sell availability consistent.
   const recoveryStatus = useWalletRecoveryStatus();

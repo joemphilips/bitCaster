@@ -1123,6 +1123,8 @@ describe("TradingPanel as the order sheet of a phone: a purchase counted in shar
     expect(input).toHaveAttribute("inputmode", "none");
     expect(input).toHaveValue("");
     expect(input).toHaveAttribute("placeholder", "0");
+    // The empty field is as wide as its "0".
+    expect(input.style.width).toBe("calc(1ch + 0em)");
     expect(input.parentElement).toHaveTextContent(/^shares$/);
     expect(screen.queryByTestId("trade-spend-input")).not.toBeInTheDocument();
     expect(screen.queryByTestId("trade-position")).not.toBeInTheDocument();
