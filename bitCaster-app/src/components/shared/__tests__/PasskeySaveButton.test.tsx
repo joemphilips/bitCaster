@@ -807,6 +807,45 @@ describe("Passkeys card", () => {
     expect(within(await card()).getAllByRole("listitem")).toHaveLength(1);
   });
 
+  it("keeps the list and the other pages during an unfinished setup", async () => {
+    await setDevice({ nsec: NSEC, mnemonic: SEED });
+    storeRecord({ passkeys: [entry("01")], pending: pendingOf(true) });
+    const page = (category: "security" | "passkeys" | "appearance" | null) => (
+      <Settings
+        activeCategory={category}
+        settings={settingsState()}
+        seedPhrase={SEED}
+        localNsecSecret={NSEC}
+        // A link of the logout dialog asks for both written backups.
+        keyBackupRequest="request"
+        seedBackupRequest="request"
+      />
+    );
+
+    // The setup stands in place of the written-backup and passkey controls.
+    const view = render(page("security"));
+    expect(await screen.findByText(MESSAGES.unverified[0])).toBeVisible();
+    expect(screen.getByRole("heading", { level: 1, name: "Security" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "View Seed Phrase" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "View nsec" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    view.rerender(page("passkeys"));
+    expect(await button("Cancel setup")).toBeVisible();
+    expect(screen.queryByRole("listitem")).toBeNull();
+
+    // A phone reaches every other place of the account from the list.
+    view.rerender(page(null));
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    for (const name of ["Security", "Notifications", "Manage markets", "Log out"])
+      expect(await button(name)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Help" })).toBeVisible();
+    expect(screen.queryByText(MESSAGES.unverified[0])).toBeNull();
+    view.rerender(page("appearance"));
+    expect(await button("Dark")).toBeVisible();
+    expect(screen.queryByText(MESSAGES.unverified[0])).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("shows the card in Japanese", async () => {
     await i18n.changeLanguage("ja");
     await setDevice({ nsec: NSEC, mnemonic: SEED });

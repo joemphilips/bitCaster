@@ -135,15 +135,19 @@ export function Settings({
   const signerConnected = nostr.connectionStatus === "connected";
   const connectionPending = nostr.connectionStatus === "connecting";
 
+  // A request can name both secrets. The key comes first, and its confirmation opens the
+  // recovery words, so each secret has its own confirmation.
   useEffect(() => {
     if (keyBackupRequest && nostr.canRevealLocalNsec && nostr.signerBackupState !== "confirmed") {
       setBackup("nostr-key");
-    }
-  }, [keyBackupRequest, nostr.canRevealLocalNsec, nostr.signerBackupState]);
-
-  useEffect(() => {
-    if (seedBackupRequest && seedPhrase) setBackup("seed");
-  }, [seedBackupRequest, seedPhrase]);
+    } else if (seedBackupRequest && seedPhrase) setBackup("seed");
+  }, [
+    keyBackupRequest,
+    nostr.canRevealLocalNsec,
+    nostr.signerBackupState,
+    seedBackupRequest,
+    seedPhrase,
+  ]);
 
   const hasWallet = Boolean(seedPhrase?.trim());
   const backupSecret =
@@ -178,14 +182,14 @@ export function Settings({
     </div>
   );
 
-  if (passkeyCard?.pending && passkeyAction.running !== "create") {
-    return (
-      <div className="mx-auto max-w-md p-6">
-        {onCancelExtension && connecting}
-        <PasskeySetup pending={passkeyCard.pending} action={passkeyAction} />
-      </div>
-    );
-  }
+  // An unfinished passkey setup replaces the written-backup and passkey controls.
+  // The list and the other pages stay, because a phone has no other way to them.
+  const pendingSetup = passkeyCard?.pending && passkeyAction.running !== "create" && (
+    <>
+      {onCancelExtension && connecting}
+      <PasskeySetup pending={passkeyCard.pending} action={passkeyAction} />
+    </>
+  );
 
   // The app has one login dialog. A page that needs the account offers it.
   const loginPrompt = !signerConnected && !connectionPending && (
@@ -412,7 +416,7 @@ export function Settings({
         {signerConnected && <NotificationSettings />}
       </>
     ),
-    security: (
+    security: pendingSetup || (
       <>
         {!hasWallet && loginPrompt}
         {connecting}
@@ -511,7 +515,9 @@ export function Settings({
         )}
       </>
     ),
-    passkeys: passkeyCard !== null && <PasskeySettings action={passkeyAction} card={passkeyCard} />,
+    passkeys:
+      pendingSetup ||
+      (passkeyCard !== null && <PasskeySettings action={passkeyAction} card={passkeyCard} />),
     cashu: (
       <>
         {!hasWallet && onCreateWallet && (
@@ -652,7 +658,7 @@ export function Settings({
           <div className="mt-6 space-y-6">{bodies[page]}</div>
         </div>
       )}
-      {backup && backupSecret && (
+      {!pendingSetup && backup && backupSecret && (
         <SecretBackupDialog
           settings
           secret={backupSecret}

@@ -19,8 +19,11 @@ export function PageTopBar({ fallback, children }: { fallback: string; children?
       <button
         type="button"
         aria-label={t("common.back")}
-        // A page that was opened from a link has no earlier page of this app.
-        onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate(fallback))}
+        // A page that was opened from a link has no earlier page of this app. The
+        // fallback takes its place, so the next way back does not return to this page.
+        onClick={() =>
+          window.history.state?.idx > 0 ? navigate(-1) : navigate(fallback, { replace: true })
+        }
         className={`${TOP_BAR_BUTTON} bg-slate-200/70 dark:bg-white/10 md:hidden`}
       >
         <ChevronLeft className="h-5 w-5" aria-hidden="true" />

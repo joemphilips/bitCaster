@@ -56,7 +56,12 @@ vi.mock("@/pages/MintDetailPage", () => ({ MintDetailPage: () => null }));
 vi.mock("@/pages/SettingsPage", () => ({
   SettingsPage: () => {
     const location = useLocation();
-    return <div data-testid="settings-route">{location.pathname + location.search}</div>;
+    return (
+      <>
+        <div data-testid="settings-route">{location.pathname + location.search}</div>
+        <output data-testid="settings-request">{JSON.stringify(location.state)}</output>
+      </>
+    );
   },
 }));
 // Mock only relay and extension I/O. The identity operations stay real.
@@ -374,7 +379,7 @@ describe("ShellRoutes account item", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expectIdentity(identity);
 
-    // Back up opens the Nostr settings section and keeps the key.
+    // Back up opens the security page, which has the written backup, and keeps the key.
     clickAccountItem("Log out");
     fireEvent.click(
       within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
@@ -382,7 +387,12 @@ describe("ShellRoutes account item", () => {
       }),
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByTestId("settings-route")).toHaveTextContent(/^\/settings\?category=nostr$/);
+    expect(screen.getByTestId("settings-route")).toHaveTextContent(
+      /^\/settings\?category=security$/,
+    );
+    expect(screen.getByTestId("settings-request")).toHaveTextContent(
+      '{"openKeyBackup":true,"openSeedBackup":false}',
+    );
     expectIdentity(identity);
 
     clickAccountItem("Log out");
@@ -468,19 +478,34 @@ describe("ShellRoutes account state", () => {
     expectIdentity(extensionSigner);
   });
 
-  it("opens the Nostr card when the URL already names it", async () => {
-    await setAccount(unbackedLocalKey());
-    useSettingsStore.setState({ activeCategory: null });
-    renderShell("/settings?category=nostr");
+  it.each([
+    ["Back up key", "confirmed", '{"openKeyBackup":true,"openSeedBackup":false}'],
+    ["Back up key and seed phrase", "needs_backup", '{"openKeyBackup":true,"openSeedBackup":true}'],
+  ] as const)(
+    "asks the security page for the written backups of %s, also from another settings page",
+    async (action, walletBackupState, request) => {
+      await setAccount(unbackedLocalKey());
+      useWalletStore.setState({ walletBackupState });
+      const stop = await registerIndex();
+      try {
+        renderShell("/settings?category=nostr");
 
-    clickAccountItem("Log out");
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
-        name: "Back up key",
-      }),
-    );
-    expect(useSettingsStore.getState().activeCategory).toBe("nostr");
-  });
+        clickAccountItem("Log out");
+        fireEvent.click(
+          within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
+            name: action,
+          }),
+        );
+
+        expect(screen.getByTestId("settings-route")).toHaveTextContent(
+          /^\/settings\?category=security$/,
+        );
+        expect(screen.getByTestId("settings-request")).toHaveTextContent(request);
+      } finally {
+        stop();
+      }
+    },
+  );
 
   it("returns focus to the menu control after the dialog closes", async () => {
     await setAccount(unbackedLocalKey());
