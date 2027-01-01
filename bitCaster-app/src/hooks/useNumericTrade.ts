@@ -365,7 +365,12 @@ export function useNumericTrade({
     if (retryRequest?.conditionId !== conditionId || submitting) return;
     takeTradeRetryRequest(retryRequest);
     setNotice(null);
-    setOutcome(retryRequest.orderRouteId.endsWith("-HI") ? "HI" : "LO");
+    // A Retry names the route of its order. A Sell of My page names the held token.
+    const hi =
+      "heldOutcomeSetId" in retryRequest
+        ? retryRequest.heldOutcomeSetId === "HI"
+        : retryRequest.orderRouteId.endsWith("-HI");
+    setOutcome(hi ? "HI" : "LO");
     setSide(retryRequest.side);
     setShares(retryRequest.amountSubunits / NUMERIC_MARKET_DIVISIBILITY);
     setTabRequest({ side: retryRequest.side });

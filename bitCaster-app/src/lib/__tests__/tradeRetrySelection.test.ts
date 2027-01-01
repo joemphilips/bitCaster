@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tradeSelectionForRetry } from "../tradeRetrySelection";
+import { tradeSelectionForHolding, tradeSelectionForRetry } from "../tradeRetrySelection";
 
 const yesNo = {
   id: "condition-yn",
@@ -51,6 +51,20 @@ describe("trade selection of a retried order", () => {
       ).toBeNull();
     },
   );
+});
+
+describe("trade selection that sells a held token", () => {
+  it.each([
+    [yesNo, "Yes", { side: "yes" }],
+    [yesNo, "No", { side: "no" }],
+    [categorical, "Beta", { side: "yes", outcomeId: "beta-id" }],
+    // The token of "not Beta" names the two other outcomes.
+    [categorical, "Alpha|Gamma", { side: "no", outcomeId: "beta-id" }],
+    [categorical, "Delta", null],
+    [yesNo, "Alpha", null],
+  ] as const)("finds in the market %o the selection of the token %s", (market, held, selection) => {
+    expect(tradeSelectionForHolding(market, held)).toEqual(selection);
+  });
 });
 
 it.each(["hi", "lo"])("restores only the numeric %s outcome", (side) => {

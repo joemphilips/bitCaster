@@ -58,7 +58,11 @@ import { buildTradeTicket } from "@/lib/tradeTicket";
 import { hasExecutableLiquidity } from "@/components/market-detail/orderBookViewModel";
 import { buildProtectedTradeTicket, type TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import { displaySharesToFaceSubunits, faceSubunitsToDisplayShares } from "@/lib/tradeCostPreview";
-import { tradeSelectionForCard, tradeSelectionForRetry } from "@/lib/tradeRetrySelection";
+import {
+  tradeSelectionForCard,
+  tradeSelectionForHolding,
+  tradeSelectionForRetry,
+} from "@/lib/tradeRetrySelection";
 import type { MarketCardSelection } from "@/types/market";
 import { assertNever } from "@/lib/enumDiscipline";
 import { isMarketClosed } from "@/lib/marketResolution";
@@ -1894,7 +1898,8 @@ export function MarketDetailPage() {
   );
 
   // A Retry from a failure notice opens this form with the same order. The
-  // preview reads the book again, and the user confirms as usual.
+  // preview reads the book again, and the user confirms as usual. A Sell of
+  // My page opens the form with the sale of that position, without an amount.
   const retryRequest = useTradeRetryRequest((state) => state.request);
   const [tradeTabRequest, setTradeTabRequest] = useState<{ readonly side: TradeSide } | null>(null);
   // A request applies once. A remount after a route change or a reload must
@@ -1908,7 +1913,10 @@ export function MarketDetailPage() {
     if (market.type === "numeric") return;
     if (retryRequest.conditionId !== market.id) return;
     takeTradeRetryRequest(retryRequest);
-    const selection = tradeSelectionForRetry(market, retryRequest);
+    const selection =
+      "heldOutcomeSetId" in retryRequest
+        ? tradeSelectionForHolding(market, retryRequest.heldOutcomeSetId)
+        : tradeSelectionForRetry(market, retryRequest);
     if (selection === null) return;
     tradeInputGenerationRef.current += 1;
     setTradeSubmitStatus(null);

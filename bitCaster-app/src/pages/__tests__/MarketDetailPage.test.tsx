@@ -3794,6 +3794,39 @@ describe("MarketDetailPage live market status", () => {
     },
   );
 
+  it("opens the sale of the held token that My page names, and waits for the amount", async () => {
+    mocks.walletState.setupComplete = true;
+    mocks.walletState.activeMintUrl = "https://mint.example";
+    mocks.settingsState.nostrSignerMode = "nsec";
+    vi.mocked(fetchMarketDetail).mockResolvedValue(fundedSatYesNoMarket({ state: "open" }));
+    vi.mocked(fetchOrderBook).mockResolvedValue(book(400));
+    // The request is older than the page: My page wrote it and then changed the address.
+    requestTradeRetry({
+      conditionId: "condition-yesno",
+      heldOutcomeSetId: "No",
+      side: "Sell",
+      amountSubunits: 0,
+    });
+    render(<MarketDetailPage />);
+    await screen.findByRole("heading", { name: "Will it happen?" });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("trade-tab-sell")).toHaveAttribute("aria-selected", "true"),
+    );
+    expect(useTradeRetryRequest.getState().request).toBeNull();
+    expect(screen.getByTestId("trade-amount-input")).toHaveValue(null);
+    fireEvent.change(screen.getByTestId("trade-amount-input"), { target: { value: "3" } });
+    // The NO token of a Yes/No market sells on the route of YES.
+    await waitFor(() =>
+      expect(mocks.previewFokOrder.mock.calls.at(-1)?.[0]).toMatchObject({
+        marketId: "condition-yesno-Yes",
+        side: "Sell",
+        tokenSide: "Complement",
+        faceAmountSubunits: 3_000,
+      }),
+    );
+  });
+
   it("leaves the Liquidity tab for the trade form of a retried order", async () => {
     mocks.walletState.setupComplete = true;
     mocks.walletState.activeMintUrl = "https://mint.example";

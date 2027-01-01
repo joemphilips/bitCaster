@@ -1341,6 +1341,20 @@ it("shows the result of a market that ended before the visit", async () => {
   expect(screen.getByText("Resolved: 2,210.00 sats")).toBeInTheDocument();
 });
 
+it("opens the sale of a position that My page names, after the way to the Futures page", async () => {
+  requestTradeRetry({ conditionId: ID, heldOutcomeSetId: "LO", side: "Sell", amountSubunits: 0 });
+  show(`/markets/${ID}`);
+  await waitFor(() =>
+    expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${ID}`),
+  );
+  // A phone shows the sheet with the Sell tab and the held side. The user states the part.
+  expect(await screen.findByTestId("trade-sell-slider")).toHaveValue("0");
+  expect(sheetIsOpen()).toBe(true);
+  expect(screen.getByTestId("trade-tab-sell")).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByTestId("trade-outcome-lo")).toHaveAttribute("aria-pressed", "true");
+  expect(useTradeRetryRequest.getState().request).toBeNull();
+});
+
 it("leads the general page of a numeric market to its own page", async () => {
   show(`/markets/${ID}`);
   await waitFor(() =>

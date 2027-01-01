@@ -12,6 +12,7 @@ import { useRefusedFundings } from "@/hooks/useRefusedFundings";
 import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useRollsStore } from "@/stores/rolls";
+import { requestTradeRetry } from "@/stores/tradeRetryRequest";
 import { subscribeBrowserRolls } from "@/lib/browserNumericRoll";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useBalance, useWalletStore } from "@/stores/wallet";
@@ -287,9 +288,18 @@ export function PortfolioPage() {
   const handleSellPosition = useCallback(
     (positionId: string) => {
       const position = state.positions.find((p) => p.id === positionId);
-      if (position) {
-        navigate(`/markets/${toPortfolioMarketDetailId(position.marketId, position.outcomeId)}`);
-      }
+      if (!position) return;
+      const conditionId = toPortfolioMarketDetailId(position.marketId, position.outcomeId);
+      // The page of the market opens its Sell form with this token. The request
+      // waits in memory, so it also reaches the page of a Futures market.
+      if (position.outcomeId)
+        requestTradeRetry({
+          conditionId,
+          heldOutcomeSetId: position.outcomeId,
+          side: "Sell",
+          amountSubunits: 0,
+        });
+      navigate(`/markets/${conditionId}`);
     },
     [navigate, state.positions],
   );
