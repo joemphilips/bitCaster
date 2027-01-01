@@ -6133,6 +6133,34 @@ describe("MarketDetailPage live market status", () => {
       vi.mocked(fetchOrderBook).mockResolvedValue(book(400));
     });
 
+    it("says in the sheet that a market without funding has nothing to trade against", async () => {
+      vi.mocked(fetchMarketDetail).mockResolvedValue(yesNoMarket({ state: "open" }));
+      vi.mocked(fetchOrderBook).mockResolvedValue(emptyBook);
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+
+      // The action of the page opens the sheet with its side.
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+
+      expectSheet("open");
+      for (const side of ["buy", "sell"]) {
+        fireEvent.click(screen.getByTestId(`trade-tab-${side}`));
+        expect(await screen.findByTestId("empty-trade-liquidity")).toHaveTextContent(
+          "Refresh the market",
+        );
+        expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("number-pad")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("trade-confirm")).not.toBeInTheDocument();
+      }
+      const before = vi.mocked(fetchMarketDetail).mock.calls.length;
+      fireEvent.click(screen.getByTestId("empty-book-refresh"));
+      await waitFor(() =>
+        expect(vi.mocked(fetchMarketDetail).mock.calls.length).toBeGreaterThan(before),
+      );
+      fireEvent.click(screen.getByTestId("trade-tab-liquidity"));
+      expect(screen.getByTestId("trade-tab-liquidity")).toHaveAttribute("aria-selected", "true");
+    });
+
     it("opens the order sheet on the pressed side and orders the shares of the keypad", async () => {
       mockAcceptedOrder();
       render(<MarketDetailPage />);

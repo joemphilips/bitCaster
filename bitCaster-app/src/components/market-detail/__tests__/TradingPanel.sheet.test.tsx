@@ -1227,6 +1227,55 @@ describe("TradingPanel as the order sheet of a phone: a purchase counted in shar
     expect(onCancelQuoteRefresh).toHaveBeenCalledOnce();
   });
 
+  it("says that the market has nothing to trade against, when YES opens its sheet", () => {
+    const refresh = vi.fn();
+    const { update } = renderForm({
+      market: yesNoMarket,
+      isFullyEmptyBook: true,
+      // The action of the page opens the sheet with its side.
+      start: { selection: { side: "yes" } },
+      onTradeMarketRefresh: refresh,
+    });
+
+    expect(screen.getByTestId("empty-trade-liquidity")).toHaveTextContent(
+      "no executable liquidity",
+    );
+    expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("number-pad")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trade-confirm")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("empty-book-refresh"));
+    expect(refresh).toHaveBeenCalledOnce();
+
+    // The funding of the market arrives: the sheet shows the form of the chosen side.
+    update({ isFullyEmptyBook: false });
+    expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
+    expect(sharesInput()).toBeInTheDocument();
+    expect(screen.getByTestId("number-pad")).toBeInTheDocument();
+  });
+
+  it("keeps a started order in the sheet when the book becomes empty", () => {
+    const { update } = renderForm({
+      market: yesNoMarket,
+      start: { selection: { side: "yes" }, amount: 5 },
+    });
+    const amount = sharesInput();
+    update({ isFullyEmptyBook: true });
+    expect(sharesInput()).toBe(amount);
+    expect(amount).toHaveValue("5");
+    expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
+  });
+
+  it("keeps the result of an order in the sheet when the book becomes empty", () => {
+    renderForm({
+      market: yesNoMarket,
+      isFullyEmptyBook: true,
+      start: { selection: { side: "yes" } },
+      tradeSubmitStatus: { kind: "info", message: "Order sent." },
+    });
+    expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Order sent.");
+    expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
+  });
+
   it("shows no keypad before a side is selected", () => {
     renderForm({ market: yesNoMarket, start: { selection: null } });
 

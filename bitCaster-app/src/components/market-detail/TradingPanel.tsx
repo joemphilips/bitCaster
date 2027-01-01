@@ -1360,6 +1360,12 @@ export function TradingPanel({
   // A Futures sale states a part of the position and its sats in a wide window too.
   const sellSheet = isSell && (sheet || market.type === "numeric");
   const shareSheet = sheet && !isSell && market.type !== "numeric";
+  // A market without liquidity says so in place of its outcomes and its form. A wide window
+  // says it until a side is chosen. The action of a phone opens the sheet with a side, so
+  // the sheet says it until an order starts.
+  const emptyBookShown =
+    isFullyEmptyBook &&
+    (!tradeSelection || (sheet && tradeAmount === 0 && !isTradeSubmitting && !tradeSubmitStatus));
   const typeShares = (text: string) => {
     const next = wholeNumberDigits(text, 9);
     if (next === null) return;
@@ -1752,7 +1758,7 @@ export function TradingPanel({
             </p>
           </div>
         )
-      ) : isFullyEmptyBook && !tradeSelection ? (
+      ) : emptyBookShown ? (
         <div data-testid="empty-trade-liquidity" className="space-y-3 py-4">
           <p className="text-sm text-slate-500 dark:text-slate-400">
             {t("trade.emptyBookSnapshot")}
@@ -1810,7 +1816,7 @@ export function TradingPanel({
       )}
 
       {/* Trade Form (shown when outcome selected) */}
-      {!tradingDisabled && activeTab !== "Liquidity" && tradeSelection && (
+      {!tradingDisabled && activeTab !== "Liquidity" && tradeSelection && !emptyBookShown && (
         <div
           className={sheet ? "mt-4" : "mt-5 border-t border-slate-200 pt-5 dark:border-slate-700"}
         >
