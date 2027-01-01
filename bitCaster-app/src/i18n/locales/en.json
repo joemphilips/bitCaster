@@ -642,6 +642,7 @@
     "activity": "Activity",
     "positionsValue": "Positions Value",
     "totalValue": "Total Value",
+    "balance": "Balance",
     "predictions": "Predictions",
     "noPositions": "No {{tab}} positions",
     "noActivePositions": "No active positions",

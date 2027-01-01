@@ -14,7 +14,9 @@ import { useLoginDialogStore } from "@/stores/loginDialog";
 import { useRollsStore } from "@/stores/rolls";
 import { subscribeBrowserRolls } from "@/lib/browserNumericRoll";
 import { useActivityLogStore } from "@/stores/activity-log";
-import { useWalletStore } from "@/stores/wallet";
+import { useBalance, useWalletStore } from "@/stores/wallet";
+import { useWalletHeaderBalance } from "@/hooks/useWalletHeaderBalance";
+import { DEFAULT_MARKET_BASE_ASSET } from "@bitcaster/client-sdk/marketUnits";
 import { assertNever } from "@/lib/enumDiscipline";
 import { claimPortfolioPosition } from "@/lib/browserPortfolioClaim";
 import { clearWonNotice } from "@/lib/heldPositionCloseNotifications";
@@ -146,6 +148,8 @@ export function PortfolioPage() {
       setRemovalConfirmation(null);
       setActionDialog(null);
       setClaimCelebrations([]);
+      // A withdrawal view can hold a token of the former wallet.
+      setOverlayMode(null);
     };
     // A store subscription sees each transition, including batched A → B → A.
     const unsubscribe = useWalletStore.subscribe((current, previous) => {
@@ -596,6 +600,11 @@ export function PortfolioPage() {
   const nostrProfileFetchStatus = useSettingsStore((s) => s.nostrProfileFetchStatus);
   const showConnectNostrCta = nostrConnectionStatus === "disconnected";
 
+  // The same number as in the header of a desktop. A phone has no header balance.
+  const spendableMsat = useWalletHeaderBalance(
+    useBalance(undefined, { baseAsset: DEFAULT_MARKET_BASE_ASSET }),
+  );
+
   const openMove = (marketId: string) => setMove({ scopeId: activeScopeId, marketId });
 
   return (
@@ -615,6 +624,7 @@ export function PortfolioPage() {
         plChartData={state.plChartData}
         plChartLoading={state.plChartLoading}
         stats={state.stats}
+        spendableMsat={spendableMsat}
         positions={state.positions}
         funderShares={funderShares}
         refusedFundings={refusedFundings}

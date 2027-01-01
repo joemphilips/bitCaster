@@ -254,6 +254,7 @@ export function Portfolio(props: PortfolioProps) {
 
       <StatsRow
         stats={props.stats}
+        spendableMsat={props.spendableMsat}
         positionsRestoring={positionsRestoring}
         zeroUnknown={zeroUnknown}
       />

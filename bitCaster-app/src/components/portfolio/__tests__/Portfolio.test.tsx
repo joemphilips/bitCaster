@@ -504,6 +504,27 @@ describe("Portfolio", () => {
       expect(screen.getByText("Predictions")).toBeInTheDocument();
     });
 
+    it("shows the sats to spend apart from the total value, below deposit and withdraw", () => {
+      renderPortfolio({
+        spendableMsat: 10_000_000,
+        stats: { ...mockStats, totalValueMsat: 15_000_000, positionsValueMsat: 5_000_000 },
+      });
+      const card = (label: string) => screen.getByText(label).parentElement!;
+      expect(card("Balance")).toHaveTextContent(/^10,000\s*satsBalance$/);
+      expect(card("Total Value")).toHaveTextContent(/^15,000\s*satsTotal Value$/);
+      expect(card("Positions Value")).toHaveTextContent(/^5,000\s*satsPositions Value$/);
+      expect(card("Balance").parentElement?.children).toHaveLength(4);
+      expect(
+        screen.getByRole("button", { name: "Withdraw" }).compareDocumentPosition(card("Balance")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("shows a balance that the wallet recovery has not settled as unknown", () => {
+      renderPortfolio({ spendableMsat: null });
+      expect(screen.getByText("Balance").parentElement).toHaveTextContent(/^—Balance$/);
+    });
+
     it("renders deposit and withdraw buttons", () => {
       renderPortfolio();
       expect(screen.getByRole("button", { name: /deposit/i })).toBeInTheDocument();

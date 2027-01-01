@@ -635,6 +635,7 @@
     "activity": "アクティビティ",
     "positionsValue": "ポジション価値",
     "totalValue": "合計価値",
+    "balance": "残高",
     "predictions": "予測数",
     "noPositions": "{{tab}}ポジションはありません",
     "noActivePositions": "アクティブなポジションはありません",

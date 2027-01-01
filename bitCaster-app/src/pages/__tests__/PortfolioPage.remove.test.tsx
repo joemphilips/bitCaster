@@ -58,7 +58,9 @@ vi.mock("react-router", () => {
 });
 
 vi.mock("@/components/deposit-withdraw/DepositWithdrawOverlay", () => ({
-  DepositWithdrawOverlay: () => null,
+  DepositWithdrawOverlay: ({ mode }: { mode: string }) => (
+    <div data-testid="payment-overlay">{mode}</div>
+  ),
 }));
 
 vi.mock("@/stores/settings", () => {
@@ -77,6 +79,7 @@ vi.mock("@/stores/activity-log", () => ({
 }));
 
 vi.mock("@/stores/wallet", () => ({
+  useBalance: () => 0,
   useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     getState: () => cashuMocks.walletState,
     subscribe: (
@@ -854,6 +857,25 @@ describe("PortfolioPage position action dialogs", () => {
     view.rerender(<PortfolioPage />);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+
+  it.each(["Deposit", "Withdraw"])(
+    "closes an open %s view on a wallet change, also when the wallet changes back",
+    async (action) => {
+      const view = render(<PortfolioPage />);
+      await userEvent.click(screen.getByRole("button", { name: action }));
+      expect(screen.getByTestId("payment-overlay")).toHaveTextContent(action.toLowerCase());
+
+      // Both changes arrive before the next render, as from another tab.
+      act(() => {
+        cashuMocks.walletState.mnemonic = "other fake wallet seed";
+        cashuMocks.walletState.mnemonic = "fresh fake wallet seed";
+      });
+      view.rerender(<PortfolioPage />);
+
+      // A withdrawal view can hold a token of the former wallet.
+      expect(screen.queryByTestId("payment-overlay")).not.toBeInTheDocument();
+    },
+  );
 
   it.each(["claim", "remove"] as const)(
     "keeps the durable %s recovery status after the message is dismissed and rerendered",

@@ -64,6 +64,7 @@ vi.mock("@/stores/activity-log", () => ({
     selector({ addActivity: vi.fn() }),
 }));
 vi.mock("@/stores/wallet", () => ({
+  useBalance: () => 0,
   useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     subscribe: () => () => {},
     getState: () => ({ mnemonic: null }),

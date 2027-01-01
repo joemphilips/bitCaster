@@ -297,6 +297,12 @@ export interface PortfolioProps {
   /** Portfolio statistics */
   stats: PortfolioStats;
 
+  /**
+   * The sats of all mints that the wallet can spend now, in msat. Null: the wallet
+   * recovery has not settled it.
+   */
+  spendableMsat?: number | null;
+
   /** User's positions in markets */
   positions: Position[];
 
