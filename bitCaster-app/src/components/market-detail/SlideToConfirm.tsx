@@ -39,6 +39,10 @@ export function SlideToConfirm({
   useEffect(() => {
     if (disabled) end(false);
   }, [disabled]);
+  // The handle and the lighter part behind it follow the finger at once, and go back smoothly.
+  const back = drag.current
+    ? ""
+    : "transition-transform duration-150 ease-out motion-reduce:transition-none";
   return (
     <button
       type="button"
@@ -83,8 +87,8 @@ export function SlideToConfirm({
     >
       <span
         aria-hidden="true"
-        className="absolute inset-y-0 left-0 bg-white/20"
-        style={{ width: offset === 0 ? 0 : offset + THUMB + GAP }}
+        className={`absolute inset-y-0 right-full w-full bg-white/20 ${back}`}
+        style={{ transform: `translateX(${offset === 0 ? 0 : offset + THUMB + GAP}px)` }}
       />
       <span className="relative flex items-center justify-center gap-2 pl-12 pr-3 text-sm">
         {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
@@ -92,11 +96,8 @@ export function SlideToConfirm({
       </span>
       <span
         aria-hidden="true"
-        className="absolute left-1 top-1 flex h-12 w-12 items-center justify-center rounded-xl bg-white text-slate-900 shadow motion-reduce:transition-none"
-        style={{
-          transform: `translateX(${offset}px)`,
-          transition: drag.current ? "none" : "transform 150ms ease-out",
-        }}
+        className={`absolute left-1 top-1 flex h-12 w-12 items-center justify-center rounded-xl bg-white text-slate-900 shadow ${back}`}
+        style={{ transform: `translateX(${offset}px)` }}
       >
         <ChevronsRight className="h-5 w-5" />
       </span>

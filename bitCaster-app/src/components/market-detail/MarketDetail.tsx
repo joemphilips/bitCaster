@@ -30,6 +30,13 @@ import {
 } from "@/lib/numericMarket";
 import { formatPricePercentage, parseMarketDivisibility } from "@bitcaster/client-sdk/marketUnits";
 
+/** The number that the display above the chart states while the market is open. */
+function currentValue(market: MarketDetailProps["market"]): number | null {
+  if (marketDetailResolutionState(market) === "resolved") return null;
+  if (market.type === "numeric") return market.result === null ? market.index : null;
+  return market.type === "yesno" ? market.currentOdds.yes : null;
+}
+
 function computeCurrentDisplay(
   market: MarketDetailProps["market"],
   t: (key: string, options?: Record<string, unknown>) => string,
@@ -135,7 +142,7 @@ function MarketActions({
   return (
     <div
       data-testid="market-actions"
-      className="fixed inset-x-0 bottom-0 z-30 bg-gradient-to-t from-slate-50 via-slate-50 to-transparent px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-6 dark:from-slate-950 dark:via-slate-950 lg:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 animate-enter-rise bg-gradient-to-t from-slate-50 via-slate-50 to-transparent px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-6 dark:from-slate-950 dark:via-slate-950 lg:hidden"
     >
       {sides?.some(({ side }) => held(side) !== null) && (
         <div className="mx-auto mb-2 flex max-w-md flex-wrap items-center gap-2 text-xs">
@@ -149,7 +156,7 @@ function MarketActions({
                   type="button"
                   data-testid={`market-position-${side}`}
                   onClick={() => onSell({ side })}
-                  className="flex h-8 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 font-semibold text-slate-900 dark:border-slate-600 dark:bg-slate-900 dark:text-white"
+                  className="press flex h-8 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 font-semibold text-slate-900 dark:border-slate-600 dark:bg-slate-900 dark:text-white"
                 >
                   <span className={index === 0 ? "text-emerald-500" : "text-red-500"}>{name}</span>
                   <span className="font-mono">{value}</span>
@@ -166,7 +173,7 @@ function MarketActions({
             type="button"
             data-testid="market-action-trade"
             onClick={() => onPick(null)}
-            className="h-12 flex-1 rounded-2xl bg-blue-600 text-base font-bold text-white active:bg-blue-700"
+            className="press h-12 flex-1 rounded-2xl bg-blue-600 text-base font-bold text-white active:bg-blue-700"
           >
             {t("trade.title")}
           </button>
@@ -177,7 +184,7 @@ function MarketActions({
               type="button"
               data-testid={`market-action-${side}`}
               onClick={() => onPick({ side })}
-              className={`flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl text-base font-bold text-white ${
+              className={`press flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl text-base font-bold text-white ${
                 index === 0
                   ? "bg-emerald-500 active:bg-emerald-600"
                   : "bg-red-500 active:bg-red-600"
@@ -320,7 +327,9 @@ export function MarketDetail({
     book: t("orderBook.title"),
   };
   // A wide window shows each part. A phone shows the part of the selected tab.
-  const part = (name: PageTab) => (activePageTab === name ? "" : "max-lg:hidden");
+  // On a phone only the open tab shows its part, and the part fades in when it opens.
+  const part = (name: PageTab) =>
+    activePageTab === name ? "max-lg:animate-enter-fade" : "max-lg:hidden";
   // A market that ended has no order form. Its page shows the end and the next market.
   const sheetShown = sheetOpen && !desktop && !isTradingDisabled;
   const direction = (side: "Buy" | "Sell") => {
@@ -457,6 +466,7 @@ export function MarketDetail({
               outcomePriceHistories={outcomePriceHistories}
               outcomes={market.type === "categorical" ? outcomes : undefined}
               currentDisplay={currentDisplay}
+              currentValue={currentValue(market)}
               emptyDisplay={
                 market.type !== "numeric" &&
                 market.latestConfirmedTradesValid === true &&
@@ -494,7 +504,7 @@ export function MarketDetail({
             <div
               role="tablist"
               aria-label={t("market.tabs.label")}
-              className="mt-2 flex border-b border-slate-200 px-2 dark:border-white/10 lg:hidden"
+              className="relative mt-2 flex border-b border-slate-200 px-2 dark:border-white/10 lg:hidden"
             >
               {pageTabs.map((name) => (
                 <button
@@ -504,15 +514,24 @@ export function MarketDetail({
                   aria-selected={activePageTab === name}
                   data-testid={`market-tab-${name}`}
                   onClick={() => setPageTab(name)}
-                  className={`-mb-px flex-1 border-b-2 px-1 py-3 text-sm font-semibold transition-colors ${
+                  className={`-mb-px flex-1 border-b-2 border-transparent px-1 py-3 text-sm font-semibold transition-colors ${
                     activePageTab === name
-                      ? "border-slate-900 text-slate-900 dark:border-white dark:text-white"
-                      : "border-transparent text-slate-500 dark:text-slate-400"
+                      ? "text-slate-900 dark:text-white"
+                      : "text-slate-500 dark:text-slate-400"
                   }`}
                 >
                   {pageTabNames[name]}
                 </button>
               ))}
+              {/* The line below the open tab. It slides to the tab that the user opens. */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -bottom-px left-2 h-0.5 bg-slate-900 transition-transform duration-200 ease-out motion-reduce:transition-none dark:bg-white"
+                style={{
+                  width: `calc((100% - 1rem) / ${pageTabs.length})`,
+                  transform: `translateX(${Math.max(0, pageTabs.indexOf(activePageTab)) * 100}%)`,
+                }}
+              />
             </div>
           )}
 
@@ -619,7 +638,7 @@ export function MarketDetail({
           <div
             aria-hidden="true"
             data-testid="trade-sheet-backdrop"
-            className="fixed inset-0 z-[44] bg-black/60"
+            className="fixed inset-0 z-[44] animate-enter-fade bg-black/60"
             onClick={closeSheet}
           />
         )}

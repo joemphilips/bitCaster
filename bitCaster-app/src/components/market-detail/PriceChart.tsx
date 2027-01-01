@@ -4,6 +4,7 @@ import { confirmedPriceAtOrBefore, TIMEFRAME_WINDOW_MS } from "@/lib/priceHistor
 import type { Outcome } from "@/types/market";
 import { normalizeOutcomeColor, OutcomeLabel } from "@/components/shared/OutcomeLabel";
 import type { PriceHistory, ChartTimeframe, Comment } from "@/types/market-detail";
+import { useChangeFlash } from "@/hooks/useChangeFlash";
 import { PriceChartAnnotations } from "./PriceChartAnnotations";
 import { PriceChartCanvas, type PriceChartRender } from "./PriceChartCanvas";
 import {
@@ -22,6 +23,8 @@ interface PriceChartProps {
   outcomePriceHistories?: Record<string, PriceHistory>;
   outcomes?: Outcome[];
   currentDisplay?: string;
+  /** The number that `currentDisplay` shows. The display flashes when the number changes. */
+  currentValue?: number | null;
   emptyDisplay?: string;
   comments?: Comment[];
   divisibility?: number;
@@ -62,6 +65,7 @@ export function PriceChart({
   outcomePriceHistories,
   outcomes,
   currentDisplay,
+  currentValue,
   emptyDisplay,
   comments = EMPTY_COMMENTS,
   formatValue = formatPercent,
@@ -237,11 +241,16 @@ export function PriceChart({
   useEffect(() => {
     setCursorTime(null);
   }, [chartTimeframe, hasChartData]);
+  const valueFlash = useChangeFlash<HTMLDivElement>(currentValue);
+  const timeframeIndex = TIMEFRAMES.indexOf(chartTimeframe);
   return (
     <div>
       <div className="px-4 lg:px-0">
         {currentDisplay ? (
-          <div className="text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <div
+            ref={valueFlash}
+            className="text-4xl font-bold tracking-tight text-slate-900 dark:text-white"
+          >
             {currentDisplay}
           </div>
         ) : (
@@ -377,21 +386,34 @@ export function PriceChart({
         </div>
       )}
 
-      <div className="flex gap-1 px-4 lg:px-0">
-        {TIMEFRAMES.map((tf) => (
-          <button
-            key={tf}
-            onClick={() => onTimeframeChange?.(tf)}
-            aria-pressed={chartTimeframe === tf}
-            className={`flex-1 rounded-full py-1.5 text-xs font-semibold transition-colors motion-reduce:transition-none ${
-              chartTimeframe === tf
-                ? "bg-slate-200 text-slate-900 dark:bg-white/15 dark:text-white"
-                : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
-            }`}
-          >
-            {t(TIMEFRAME_LABELS[tf])}
-          </button>
-        ))}
+      <div className="px-4 lg:px-0">
+        <div className="relative flex gap-1">
+          {/* The mark of the shown range. It slides to the range that the user picks. */}
+          {timeframeIndex >= 0 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 rounded-full bg-slate-200 transition-transform duration-200 ease-out motion-reduce:transition-none dark:bg-white/15"
+              style={{
+                width: `calc((100% - ${TIMEFRAMES.length - 1} * 0.25rem) / ${TIMEFRAMES.length})`,
+                transform: `translateX(calc(${timeframeIndex} * (100% + 0.25rem)))`,
+              }}
+            />
+          )}
+          {TIMEFRAMES.map((tf) => (
+            <button
+              key={tf}
+              onClick={() => onTimeframeChange?.(tf)}
+              aria-pressed={chartTimeframe === tf}
+              className={`relative flex-1 rounded-full py-1.5 text-xs font-semibold transition-colors motion-reduce:transition-none ${
+                chartTimeframe === tf
+                  ? "text-slate-900 dark:text-white"
+                  : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
+              }`}
+            >
+              {t(TIMEFRAME_LABELS[tf])}
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );

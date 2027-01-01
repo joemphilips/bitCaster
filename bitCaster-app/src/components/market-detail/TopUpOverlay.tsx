@@ -517,7 +517,7 @@ export function TopUpOverlay({
           >
             <div
               data-testid="top-up-dialog-panel"
-              className="relative mx-4 max-h-[calc(100vh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800"
+              className="relative mx-4 max-h-[calc(100vh-2rem)] w-full max-w-sm animate-enter-scale overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800"
             >
               <div className="flex items-center justify-between mb-4">
                 <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900 dark:text-white">

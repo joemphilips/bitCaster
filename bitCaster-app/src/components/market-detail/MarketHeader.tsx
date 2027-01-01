@@ -6,6 +6,7 @@ import type { MarketDetail } from "@/types/market-detail";
 import { PageTopBar, TOP_BAR_BUTTON } from "@/components/shell/PageTopBar";
 import { MARKET_RESOLUTION_LABEL_KEYS, marketDetailResolutionState } from "@/lib/marketResolution";
 import { useBookmarkStore } from "@/stores/bookmarks";
+import { play } from "@/lib/motion";
 
 interface MarketHeaderProps {
   market: MarketDetail;
@@ -84,7 +85,10 @@ export function MarketHeader({ market, onShare, icon, extra }: MarketHeaderProps
       <PageTopBar fallback={market.type === "numeric" ? "/futures" : "/markets"}>
         <button
           type="button"
-          onClick={() => void toggleBookmark(market.id)}
+          onClick={(event) => {
+            play(event.currentTarget.firstElementChild, "beat");
+            void toggleBookmark(market.id);
+          }}
           className={`${TOP_BAR_BUTTON} ${isBookmarked ? "!text-rose-500" : ""}`}
           title={isBookmarked ? t("market.removeBookmark") : t("market.bookmark")}
           aria-label={isBookmarked ? t("market.removeBookmark") : t("market.bookmark")}

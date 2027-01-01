@@ -54,6 +54,7 @@ import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import { formatIndexValue, futuresSide, positionLeverage } from "@/lib/numericMarket";
 import { resolveOutcomeSets } from "@/lib/outcomeSets";
+import { play } from "@/lib/motion";
 import { NumberPad } from "./NumberPad";
 import { PartSlider } from "./PartSlider";
 import { SlideToConfirm } from "./SlideToConfirm";
@@ -147,6 +148,13 @@ type TradingTab = TradeTab;
 // Buy quick-presets are user-facing display shares. Boundary code maps each
 // display share to a market-divisibility-sized conditional-token face lot
 // before submit.
+/** The whole number that a typed text states: digits only, no leading zero, nine digits at most. */
+const wholeNumberText = (text: string) =>
+  text
+    .replace(/[^0-9]/g, "")
+    .replace(/^0+/, "")
+    .slice(0, 9);
+
 const QUICK_SHARE_PRESETS = [100, 500, 1000, 5000];
 /** One share of a numeric market is 1,000 sats. */
 const NUMERIC_SHARE_PRESETS = [1, 10, 100];
@@ -1258,11 +1266,12 @@ export function TradingPanel({
   };
   // The shares of the last commit: a change that this form did not ask for is the owner's.
   const seenAmount = useRef(0);
+  // The large amount answers each key of the pad: it pops, and it shakes when the key changes nothing.
+  const amountMark = useRef<HTMLLabelElement>(null);
+  const answerKey = (before: string, text: string) =>
+    play(amountMark.current, wholeNumberText(text) === before ? "shake" : "pop");
   const typeSpend = (text: string) => {
-    const next = text
-      .replace(/[^0-9]/g, "")
-      .replace(/^0+/, "")
-      .slice(0, 9);
+    const next = wholeNumberText(text);
     adopt(false);
     setSpendText(next);
     ask(sharesFor(Number(next)));
@@ -1335,10 +1344,7 @@ export function TradingPanel({
   const sellSheet = sheet && isSell;
   const shareSheet = sheet && !isSell && market.type !== "numeric";
   const typeShares = (text: string) => {
-    const next = text
-      .replace(/[^0-9]/g, "")
-      .replace(/^0+/, "")
-      .slice(0, 9);
+    const next = wholeNumberText(text);
     setTradeAmountText(next);
     onAmountChange?.(next === "" ? 0 : Number(next));
   };
@@ -1571,16 +1577,30 @@ export function TradingPanel({
     );
   }
 
+  const tabNames = ["Buy", "Sell", ...(market.type === "numeric" ? [] : ["Liquidity"])];
   const tabs = !tradingDisabled && (
     <div
       role="tablist"
       aria-label={t("trade.title")}
       className={
         numericSheet
-          ? "flex shrink-0 rounded-full bg-slate-200/70 p-1 dark:bg-white/10"
-          : `mb-4 grid ${market.type === "numeric" ? "grid-cols-2" : "grid-cols-3"}`
+          ? "relative grid shrink-0 grid-cols-2 rounded-full bg-slate-200/70 p-1 dark:bg-white/10"
+          : `relative mb-4 grid ${market.type === "numeric" ? "grid-cols-2" : "grid-cols-3"}`
       }
     >
+      {/* The mark of the open tab. It slides to the tab that the user opens. */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute transition-transform duration-200 ease-out motion-reduce:transition-none ${
+          numericSheet
+            ? "inset-y-1 left-1 w-[calc((100%-0.5rem)/2)] rounded-full bg-white shadow-sm dark:bg-slate-600"
+            : "bottom-0 left-0 h-0.5 bg-slate-900 dark:bg-white"
+        }`}
+        style={{
+          width: numericSheet ? undefined : `${100 / tabNames.length}%`,
+          transform: `translateX(${Math.max(0, tabNames.indexOf(activeTab)) * 100}%)`,
+        }}
+      />
       {(["Buy", "Sell"] as const).map((side) => (
         <button
           key={side}
@@ -1591,15 +1611,15 @@ export function TradingPanel({
           onClick={() => selectTradeTab(side)}
           className={
             numericSheet
-              ? `rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors ${
+              ? `relative rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors ${
                   activeTab === side
-                    ? "bg-white text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white"
+                    ? "text-slate-900 dark:text-white"
                     : "text-slate-500 dark:text-slate-400"
                 }`
-              : `py-2.5 text-sm font-semibold transition-colors border-b-2 ${
+              : `border-b-2 border-transparent py-2.5 text-sm font-semibold transition-colors ${
                   activeTab === side
-                    ? "text-slate-900 dark:text-white border-slate-900 dark:border-white"
-                    : "text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300"
+                    ? "text-slate-900 dark:text-white"
+                    : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
                 }`
           }
         >
@@ -1613,10 +1633,10 @@ export function TradingPanel({
           aria-selected={activeTab === "Liquidity"}
           data-testid="trade-tab-liquidity"
           onClick={selectLiquidityTab}
-          className={`py-2.5 text-sm font-semibold transition-colors border-b-2 ${
+          className={`border-b-2 border-transparent py-2.5 text-sm font-semibold transition-colors ${
             activeTab === "Liquidity"
-              ? "text-slate-900 dark:text-white border-slate-900 dark:border-white"
-              : "text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300"
+              ? "text-slate-900 dark:text-white"
+              : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
           }`}
         >
           {t("market.liquidity")}
@@ -1772,7 +1792,7 @@ export function TradingPanel({
               <p className="text-center text-sm text-slate-500 dark:text-slate-400">
                 {t("trade.spend")}
               </p>
-              <label className="mt-1 flex items-baseline justify-center gap-2">
+              <label ref={amountMark} className="mt-1 flex items-baseline justify-center gap-2">
                 <input
                   data-testid="trade-spend-input"
                   aria-label={t("trade.spend")}
@@ -1869,7 +1889,14 @@ export function TradingPanel({
                 </div>
               )}
               <div className="mt-2">
-                <NumberPad value={spendText} onChange={typeSpend} disabled={tradingDisabled} />
+                <NumberPad
+                  value={spendText}
+                  onChange={(text) => {
+                    answerKey(spendText, text);
+                    typeSpend(text);
+                  }}
+                  disabled={tradingDisabled}
+                />
               </div>
             </div>
           ) : shareSheet ? (
@@ -1877,7 +1904,7 @@ export function TradingPanel({
               <p className="text-center text-sm text-slate-500 dark:text-slate-400">
                 {t("trade.shares")}
               </p>
-              <label className="mt-1 flex items-baseline justify-center gap-2">
+              <label ref={amountMark} className="mt-1 flex items-baseline justify-center gap-2">
                 <input
                   data-testid="trade-amount-input"
                   aria-label={t("trade.shares")}
@@ -1900,7 +1927,10 @@ export function TradingPanel({
               <div className="mt-2">
                 <NumberPad
                   value={tradeAmount > 0 ? String(tradeAmount) : ""}
-                  onChange={typeShares}
+                  onChange={(text) => {
+                    answerKey(tradeAmount > 0 ? String(tradeAmount) : "", text);
+                    typeShares(text);
+                  }}
                   disabled={tradingDisabled}
                 />
               </div>

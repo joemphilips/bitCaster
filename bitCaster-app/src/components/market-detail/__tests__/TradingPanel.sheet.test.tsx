@@ -315,6 +315,35 @@ describe("TradingPanel as the order sheet of a phone: a Futures purchase", () =>
     expect(page.amount).toBe(shares);
   });
 
+  it("answers each key at the amount: a pop, and a shake for a key that changes nothing", () => {
+    const animate = vi.fn();
+    const original = Element.prototype.animate;
+    Element.prototype.animate = animate as unknown as Element["animate"];
+    onTestFinished(() => {
+      Element.prototype.animate = original;
+    });
+    renderForm();
+    const moved = () =>
+      animate.mock.calls.map(([frames]) => (frames as Keyframe[]).length).map((n) => n === 3);
+
+    // A zero at the start and a removal of nothing change nothing.
+    press("0", "back");
+    expect(moved()).toEqual([false, false]);
+    expect(animate.mock.contexts.every((node) => node === spendInput().closest("label"))).toBe(
+      true,
+    );
+
+    press("1", "2", "3", "4", "5", "6", "7", "8", "9");
+    expect(moved().slice(2)).toEqual(Array(9).fill(true));
+
+    // The tenth digit is not taken.
+    press("1");
+    expect(moved().at(-1)).toBe(false);
+    press("back");
+    expect(moved().at(-1)).toBe(true);
+    expect(spendInput()).toHaveValue("12,345,678");
+  });
+
   it("takes typed and pasted text as whole sats", () => {
     const { page } = renderForm();
 

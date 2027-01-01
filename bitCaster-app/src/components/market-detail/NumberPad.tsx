@@ -24,7 +24,7 @@ export function NumberPad({
           data-testid={`number-pad-${key}`}
           aria-label={key === "back" ? t("common.remove") : undefined}
           onClick={() => onChange(key === "back" ? value.slice(0, -1) : value + key)}
-          className="flex h-[3.25rem] touch-manipulation [@media(max-height:780px)]:h-11 select-none items-center justify-center rounded-xl text-2xl font-medium text-slate-900 active:bg-slate-200 disabled:opacity-40 dark:text-white dark:active:bg-slate-800"
+          className="press flex h-[3.25rem] touch-manipulation [@media(max-height:780px)]:h-11 select-none items-center justify-center rounded-xl text-2xl font-medium text-slate-900 active:bg-slate-200 disabled:opacity-40 dark:text-white dark:active:bg-slate-800"
         >
           {key === "back" ? <Delete className="h-6 w-6" aria-hidden="true" /> : key}
         </button>
