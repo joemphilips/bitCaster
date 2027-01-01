@@ -45,17 +45,23 @@ export function loadProfilePage(pubkey: string, relays: string[], signal: AbortS
   return readNostrProfilePage(pubkey, relays, relayQuery(signal), Math.floor(Date.now() / 1000));
 }
 
-/** The setting turns the indexer off. A disabled indexer makes no request. */
+/**
+ * The setting turns the indexer off. A disabled indexer makes no request. A development build
+ * reaches no public service, as with its relays, so it asks no indexer either.
+ */
 export function loadProfileIndexerStats(
   pubkey: string,
   enabled: boolean,
   signal: AbortSignal,
 ): Promise<NostrProfileIndexerStats | null> {
-  return enabled ? readPrimalProfileStats(pubkey, { signal }) : Promise.resolve(null);
+  return enabled && import.meta.env.PROD
+    ? readPrimalProfileStats(pubkey, { signal })
+    : Promise.resolve(null);
 }
 
 /** The notes for a profile whose notes the selected relays do not have. */
 export async function loadIndexedNotes(pubkey: string, signal: AbortSignal) {
+  if (!import.meta.env.PROD) return [];
   const notes = await readPrimalRecentNotes(pubkey, { signal });
   if (!notes) throw new Error("The profile indexer gave no answer.");
   return notes;

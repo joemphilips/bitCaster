@@ -166,6 +166,8 @@ beforeEach(async () => {
     signerConnectionStatus: "disconnected",
     signerPublicKey: null,
   });
+  // Only a production build asks the public indexer.
+  vi.stubEnv("PROD", true);
   readPrimalProfileStats.mockResolvedValue(stats);
   readPrimalRecentNotes.mockResolvedValue([]);
   verifyNip05Address.mockResolvedValue(false);
@@ -179,6 +181,7 @@ beforeEach(async () => {
 afterEach(() => {
   getNdk().signer = undefined;
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
 });
 
@@ -309,6 +312,17 @@ describe("UserPage", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText(/indexer|Primal/i)).not.toBeInTheDocument();
     expect(await screen.findAllByTestId("profile-note")).toHaveLength(3);
+  });
+
+  it("does not contact the indexer in a development build", async () => {
+    vi.stubEnv("PROD", false);
+    serve(relays[0]!, [profileEvent({ name: "alice" }), followList]);
+    renderPage(`/user/${pubkey}`);
+
+    expect(await screen.findByText("2 following")).toBeInTheDocument();
+    expect(readPrimalProfileStats).not.toHaveBeenCalled();
+    expect(readPrimalRecentNotes).not.toHaveBeenCalled();
+    expect(screen.queryByText(/followers?/)).not.toBeInTheDocument();
   });
 
   it("does not contact the indexer when the setting is off", async () => {
