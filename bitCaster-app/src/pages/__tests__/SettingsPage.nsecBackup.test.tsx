@@ -481,6 +481,23 @@ describe("SettingsPage local Nostr-key backup", () => {
     }
   });
 
+  it("returns the focus to the Log out row of the list when the logout dialog closes", async () => {
+    await setUnbackedLocalKey();
+    render(
+      <MemoryRouter initialEntries={["/settings"]}>
+        <SettingsPage />
+      </MemoryRouter>,
+    );
+    const row = await screen.findByRole("button", { name: "Log out" });
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog", { name: "Log out" });
+    await within(dialog).findByRole("button", { name: "Back up key" });
+    expect(row).not.toHaveFocus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(row).toHaveFocus();
+  });
+
   it("keeps a local key without a backup until the user accepts the risks", async () => {
     const mnemonic = bip39.generate().join(" ");
     const secret = await setUnbackedLocalKey(mnemonic);
