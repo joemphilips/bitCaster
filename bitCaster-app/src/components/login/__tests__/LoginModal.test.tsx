@@ -355,8 +355,10 @@ describe("LoginModal Nostr step", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledOnce();
     cleanup();
+    // An unfinished passkey setup is on the security page. The account page has the login.
+    const page = expectedAction === "Cancel setup" ? "security" : "nostr";
     render(
-      <MemoryRouter initialEntries={["/settings?category=nostr"]}>
+      <MemoryRouter initialEntries={[`/settings?category=${page}`]}>
         <SettingsPage />
       </MemoryRouter>,
     );
