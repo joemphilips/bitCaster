@@ -1,0 +1,77 @@
+import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import { LANGUAGES } from "@/i18n";
+import {
+  FUTURES_ASSETS,
+  marketsOfAsset,
+  rangeLeverage,
+  type FuturesAsset,
+} from "@/lib/numericMarket";
+import { useFuturesStore } from "@/stores/futures";
+import type { NumericMarketDetail } from "@/types/market-detail";
+import { ASSET_CATEGORY } from "./assetCategories";
+import { AssetRow } from "./AssetRow";
+
+const plain = (text: string) => text.normalize("NFKC").toLowerCase();
+
+/**
+ * The assets that a search names: by the name of the asset, of its unit or of its group
+ * in each language of the app, by a leverage such as "10x", or by the name of the view.
+ * Each word of the search must name the asset.
+ */
+export function searchFuturesAssets(
+  query: string,
+  markets: readonly NumericMarketDetail[],
+  translate: (language: string, key: string) => string,
+): { asset: FuturesAsset; open: NumericMarketDetail[] }[] {
+  const words = plain(query).split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  return FUTURES_ASSETS.map((asset) => ({ asset, open: marketsOfAsset(markets, asset) })).filter(
+    ({ asset, open }) => {
+      if (open.length === 0) return false;
+      const names = [
+        asset,
+        ...open.map(({ facts }) => `${rangeLeverage(facts)}x`),
+        ...LANGUAGES.flatMap(({ code }) =>
+          [
+            `futures.assets.${asset}`,
+            `futures.units.${asset}`,
+            `futures.categories.${ASSET_CATEGORY[asset]}`,
+            "nav.futures",
+          ].map((key) => translate(code, key)),
+        ),
+      ].map(plain);
+      return words.every((word) => names.some((name) => name.includes(word)));
+    },
+  );
+}
+
+/** The Futures that a search names, above the Predictions of the same search. */
+export function FuturesSearchResults({ query }: { query: string }) {
+  const { t, i18n } = useTranslation();
+  const markets = useFuturesStore((s) => s.markets);
+  const found = useMemo(
+    () =>
+      markets
+        ? searchFuturesAssets(query, markets, (language, key) => i18n.getFixedT(language)(key))
+        : [],
+    [i18n, markets, query],
+  );
+  if (found.length === 0) return null;
+  const heading = "mb-1 text-sm font-semibold text-slate-500 dark:text-slate-400";
+  return (
+    <>
+      <section data-testid="futures-search-results" aria-labelledby="futures-search-heading">
+        <h2 id="futures-search-heading" className={heading}>
+          {t("nav.futures")}
+        </h2>
+        <div className="divide-y divide-slate-200 dark:divide-white/10">
+          {found.map(({ asset, open }) => (
+            <AssetRow key={asset} asset={asset} markets={open} />
+          ))}
+        </div>
+      </section>
+      <h2 className={`${heading} mb-3 mt-8`}>{t("nav.predictions")}</h2>
+    </>
+  );
+}

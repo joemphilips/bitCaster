@@ -13,6 +13,12 @@ vi.mock("@/lib/markets", () => ({
   filterMarkets: vi.fn((markets) => markets),
 }));
 
+vi.mock("@/components/futures/FuturesSearchResults", () => ({
+  FuturesSearchResults: ({ query }: { query: string }) => (
+    <p data-testid="futures-of-search">{query}</p>
+  ),
+}));
+
 const mockedGetMarkets = vi.mocked(getMarkets);
 
 type MarketsResult = Awaited<ReturnType<typeof getMarkets>>;
@@ -170,6 +176,33 @@ describe("MarketsPage", () => {
     expect(screen.queryByText("No markets yet")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /create market/i })).not.toBeInTheDocument();
     expect(screen.getByTestId("market-discovery-clear-all")).toBeInTheDocument();
+  });
+
+  it("shows the Futures of a search above its Predictions, and none without a search", async () => {
+    mockedGetMarkets.mockResolvedValue({
+      markets: [makeMarket("found", "Found market")],
+      nextCursor: null,
+      lastSuccessfulRefreshAt: "2026-07-02T00:00:00Z",
+    });
+    const { unmount } = render(
+      <MemoryRouter initialEntries={["/markets?search=%2010x%20"]}>
+        <MarketsPage />
+      </MemoryRouter>,
+    );
+
+    const futures = screen.getByTestId("futures-of-search");
+    expect(futures).toHaveTextContent(/^10x$/);
+    const prediction = await screen.findByText("Found market");
+    expect(futures.compareDocumentPosition(prediction)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    unmount();
+
+    render(
+      <MemoryRouter initialEntries={["/markets"]}>
+        <MarketsPage />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Found market")).toBeInTheDocument();
+    expect(screen.queryByTestId("futures-of-search")).not.toBeInTheDocument();
   });
 
   it("keeps the engine-unavailable response in the error state", async () => {

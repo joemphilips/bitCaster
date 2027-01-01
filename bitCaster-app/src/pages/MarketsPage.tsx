@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef, type RefObject } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
+import { FuturesSearchResults } from "@/components/futures/FuturesSearchResults";
 import { MarketDiscovery } from "@/components/markets";
 import { getMarkets, filterMarkets, type GetMarketsResult } from "@/lib/markets";
 import { DEFAULT_MARKET_SORT, type MarketSort } from "@/hooks/useMarketSort";
@@ -227,6 +228,7 @@ export function MarketsPage({
       hasMore={nextCursor !== null}
       onLoadMore={handleLoadMore}
       onViewSecondaryMarket={handleViewSecondaryMarket}
+      lead={searchQuery ? <FuturesSearchResults query={searchQuery} /> : undefined}
       status={discoveryStatus}
       statusMessage={
         discoveryStatus === "loading"

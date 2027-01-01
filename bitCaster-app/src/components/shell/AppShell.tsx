@@ -21,6 +21,7 @@ import { MainNav } from "./MainNav";
 import { MobileNavItem } from "./MobileNavItem";
 import { DISCORD_URL, DOCS_URL, UserMenu } from "./UserMenu";
 import { NotificationBell } from "./NotificationBell";
+import { SearchOverlay } from "./SearchOverlay";
 import { BitCasterLogo } from "./BitCasterLogo";
 import { EnvironmentLink } from "./EnvironmentLink";
 import { InlineAmount } from "@/components/shared/InlineAmount";
@@ -228,31 +229,16 @@ export function AppShell({
         </div>
       </nav>
 
-      {/* Mobile Search Overlay */}
+      {/* The search of a phone. The list of the markets below it shows the results. */}
       {mobileSearchOpen && (
-        <div className="fixed inset-0 z-[60] bg-white dark:bg-slate-900 md:hidden">
-          <div className="p-4">
-            <div className="flex items-center gap-2 mb-4">
-              <button
-                onClick={() => setMobileSearchOpen(false)}
-                className="text-slate-500 dark:text-slate-400"
-              >
-                {t("common.cancel")}
-              </button>
-            </div>
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-slate-400" />
-              <input
-                type="text"
-                placeholder={t("nav.searchMarkets")}
-                autoFocus
-                value={searchDraft}
-                onChange={(e) => handleSearchChange(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-base text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-          </div>
-        </div>
+        <SearchOverlay
+          query={searchDraft}
+          onQueryChange={handleSearchChange}
+          onClose={() => setMobileSearchOpen(false)}
+          listShown={navigationItems.some((item) => item.isActive)}
+          onShowList={() => onNavigate?.("/markets")}
+          hidden={immersive}
+        />
       )}
 
       {/* Mobile User Menu Overlay */}

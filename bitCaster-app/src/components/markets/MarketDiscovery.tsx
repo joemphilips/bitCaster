@@ -25,6 +25,8 @@ interface MarketDiscoveryExtraProps {
   statusMessage?: string;
   statusAction?: ReactNode;
   onClearAll?: () => void;
+  /** Shown above the markets, for example the results of another view for the same search. */
+  lead?: ReactNode;
 }
 
 function marketFundingObservation(market: Market): MarketFundingObservation {
@@ -123,6 +125,7 @@ export function MarketDiscovery({
   statusMessage,
   statusAction,
   onClearAll,
+  lead,
 }: MarketDiscoveryProps & MarketDiscoveryExtraProps) {
   const { t } = useTranslation();
   const walletReady = useWalletStore((s) => Boolean(s.mnemonic));
@@ -384,6 +387,7 @@ export function MarketDiscovery({
       />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {lead}
         {status === "loading" ||
         status === "refreshing" ||
         status === "error" ||

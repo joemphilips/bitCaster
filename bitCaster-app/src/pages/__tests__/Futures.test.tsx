@@ -14,6 +14,7 @@ import {
   OTHER_NUMERIC_CONDITION_ID as NEXT_ID,
 } from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
 import { buildNumericTradeTicket } from "@bitcaster/client-sdk/tradeTicket";
+import { FuturesSearchResults } from "@/components/futures/FuturesSearchResults";
 import { FuturesPage } from "../FuturesPage";
 import { FuturesAssetPage } from "../FuturesAssetPage";
 import { MarketDetailPage } from "../MarketDetailPage";
@@ -384,6 +385,29 @@ it("offers the groups of the assets only when more than one has an open market",
   expect(screen.queryByTestId("futures-asset-usd")).not.toBeInTheDocument();
   fireEvent.click(groups.getByRole("button", { name: "All" }));
   expect(screen.getAllByTestId(/^futures-asset-/)).toHaveLength(2);
+});
+
+it("shows the assets that a search names, with a heading for the Predictions below", async () => {
+  open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
+  await act(() => useFuturesStore.getState().load());
+  const results = (query: string) => (
+    <MemoryRouter>
+      <FuturesSearchResults query={query} />
+    </MemoryRouter>
+  );
+  const { rerender } = render(results("dollar 10x"));
+  const found = within(screen.getByTestId("futures-search-results"));
+  expect(found.getByRole("heading", { name: "Futures" })).toBeInTheDocument();
+  expect(found.getByRole("link", { name: "US dollar" })).toHaveAttribute("href", "/futures/usd");
+  expect(found.getByRole("link", { name: "US dollar 1x" })).toHaveAttribute(
+    "href",
+    `/futures/usd?market=${NEXT_ID}`,
+  );
+  expect(screen.getByRole("heading", { name: "Predictions" })).toBeInTheDocument();
+
+  rerender(results("election"));
+  expect(screen.queryByTestId("futures-search-results")).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Predictions" })).not.toBeInTheDocument();
 });
 
 it("opens the market of the leverage that the user presses in the list", async () => {
