@@ -175,6 +175,13 @@ it("does not open the other view after another navigation during the slide", asy
   expect(view("predictions")!.getBoundingClientRect().left).toBe(0);
 });
 
+it("shows the results of a search in place of the Futures view", async () => {
+  await open("/futures?search=gold");
+  expect(view("predictions")).not.toBeNull();
+  expect(view("futures")).toBeNull();
+  expect(host.querySelector("nav")).toBeNull();
+});
+
 it("leaves the movement to a row that scrolls and to a slider", async () => {
   await open("/markets");
   const points = [

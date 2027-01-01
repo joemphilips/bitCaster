@@ -1,5 +1,5 @@
-import { render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router";
 import { nip19 } from "nostr-tools";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ShellRoutes } from "../App";
@@ -131,5 +131,29 @@ describe("ShellRoutes phone bar", () => {
     expect(
       within(barAt(`/user/${OWN_KEY}`)).getByRole("button", { name: "My page" }),
     ).not.toHaveAttribute("aria-current");
+  });
+
+  it.each([
+    ["/markets?search=usd", "/markets"],
+    // Without a typed search, Cancel leaves the page as it is.
+    ["/futures", "/futures"],
+  ])("ends the search of %s with Cancel of the search box", async (path, after) => {
+    function Address() {
+      const { pathname, search } = useLocation();
+      return <output data-testid="address">{pathname + search}</output>;
+    }
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <ShellRoutes canReadOrderStatus={false} nostrIdentityRestored />
+        <Address />
+      </MemoryRouter>,
+    );
+    fireEvent.click(
+      within(screen.getByTestId("mobile-nav")).getByRole("button", { name: "Search" }),
+    );
+    fireEvent.click(within(screen.getByRole("search")).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.getByTestId("address").textContent).toBe(after));
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
   });
 });

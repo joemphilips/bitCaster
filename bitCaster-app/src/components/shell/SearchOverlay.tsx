@@ -64,7 +64,11 @@ export function SearchOverlay({
       </div>
       <button
         type="button"
-        onClick={onClose}
+        // The list must not keep a search that has no box.
+        onClick={() => {
+          if (query) onQueryChange("");
+          onClose();
+        }}
         className="shrink-0 text-sm font-medium text-slate-600 dark:text-slate-300"
       >
         {t("common.cancel")}

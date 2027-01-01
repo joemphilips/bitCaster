@@ -28,9 +28,19 @@ describe("SearchOverlay", () => {
   });
 
   it("closes with Cancel", () => {
-    const { onClose } = overlay();
+    const { onClose, onQueryChange } = overlay();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // Without a search, the page below stays as it is.
+    expect(onQueryChange).not.toHaveBeenCalled();
+  });
+
+  it("ends the search with Cancel, so the list below shows all markets again", () => {
+    const { onClose, onQueryChange } = overlay({ query: "usd" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onQueryChange).toHaveBeenCalledExactlyOnceWith("");
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -45,11 +55,13 @@ describe("SearchOverlay", () => {
   });
 
   it("closes when the user leaves the list for a page without results", () => {
-    const { onClose, onShowList, rerender, view } = overlay();
+    const { onClose, onShowList, onQueryChange, rerender, view } = overlay({ query: "usd" });
 
-    rerender(view({ listShown: false }));
+    rerender(view({ query: "usd", listShown: false }));
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onShowList).not.toHaveBeenCalled();
+    // A change of the search would open the list again.
+    expect(onQueryChange).not.toHaveBeenCalled();
   });
 
   it("waits behind the page of one market, with the typed text", () => {

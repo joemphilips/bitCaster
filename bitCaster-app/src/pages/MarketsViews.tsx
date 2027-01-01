@@ -18,11 +18,12 @@ const SLIDE_MS = 200;
 export function MarketsViews() {
   const navigate = useNavigate();
   const { pathname, key } = useLocation();
-  const active = pathname.startsWith(MARKETS_VIEW_PATHS.futures) ? "futures" : "predictions";
-  const other = active === "futures" ? "predictions" : "futures";
-  const hasFutures = useFuturesStore((s) => !!s.markets?.length);
   // The results of a search hold both kinds, so the choice of one view is not shown.
   const searching = !!useSearchParams()[0].get("search")?.trim();
+  const active =
+    !searching && pathname.startsWith(MARKETS_VIEW_PATHS.futures) ? "futures" : "predictions";
+  const other = active === "futures" ? "predictions" : "futures";
+  const hasFutures = useFuturesStore((s) => !!s.markets?.length);
   const canSwipe = !searching && (hasFutures || active === "futures");
   const list = useRef<GetMarketsResult>(null);
   const track = useRef<HTMLDivElement>(null);
