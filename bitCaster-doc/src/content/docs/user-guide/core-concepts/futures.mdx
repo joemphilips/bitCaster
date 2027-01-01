@@ -35,7 +35,7 @@ In each of them, a Long share and a Short share cost about 500 sats at the start
 
 10x and 5x markets end on a Friday. 1x markets end on the last Friday of March, June, September or December. The time is always 15:00 UTC.
 
-If the index reaches the top or the bottom of the range before that, the market ends at once. This is an **early end**.
+If the oracle measures an index at or beyond the top or the bottom of the range before that, the market ends at once. This is an **early end**.
 
 <FuturesChart show="early-end" />
 
@@ -55,6 +55,6 @@ After the end of a market, cash out and buy again in the new one.
 
 ## Whom you trade with
 
-You always trade with bitCaster's market maker, so there is no order book. The amount on the screen is a preview. The real price comes from the index about a second or more after your order arrives. If the index has moved too far by then, the order is not filled. Your sats or shares come back within a few minutes, but a small fee can still apply. The number of shares in one order is limited.
+You always trade with bitCaster's market maker, so there is no order book. The amount on the screen is a preview. The real price comes from the index about a second or more after your order arrives. If the index has moved too far by then, the order is not filled. Your sats or shares normally come back within a few minutes, but a small fee can still apply. The number of shares in one order is limited.
 
 bitCaster also runs the oracle that measures the index. That is a conflict of interest. For this reason the rules for the final value are public and fixed before a market opens. You still have to trust that the oracle follows them and publishes a result. Without a result, nobody can cash out. You can check the method in [Numeric markets](/technical/architecture/numeric-markets/).

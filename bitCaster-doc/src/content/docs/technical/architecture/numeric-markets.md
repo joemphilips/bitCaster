@@ -64,7 +64,7 @@ Use the actual index for the new center, even when the index jumped past the bou
 
 `currentConditionId` points to the open market with liquidity that has the latest deadline in the series.
 It can point to the same market or be null. It can change again.
-A successor has a separate condition. The holder must act to extend a position.
+A successor has a separate condition. The holder must act, or authorize it, to extend a position.
 
 ## Index method
 
