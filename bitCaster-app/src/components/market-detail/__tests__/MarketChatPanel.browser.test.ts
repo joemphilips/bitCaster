@@ -291,6 +291,73 @@ it("keeps the reading position when a new message pushes the oldest message out 
   expect(atBottom(log)).toBe(false);
 });
 
+const pageTab = (name: string) =>
+  host!.querySelector<HTMLElement>(`[data-testid="market-tab-${name}"]`)!;
+/** False for a part that the page hides: it has no box. */
+const inPage = (element: HTMLElement) => element.getClientRects().length > 0;
+const renderedRows = (log: HTMLElement) => log.querySelectorAll("[data-user-content]").length;
+
+it("keeps the reading position and New messages of a phone's chat while another tab shows", async () => {
+  setRoom(120);
+  const { log } = await renderMarketPage(390, 844);
+  // The chat waits in the page under the Overview tab.
+  expect(inPage(log)).toBe(false);
+
+  pageTab("chat").click();
+  await expect.poll(() => inPage(log) && atBottom(log)).toBe(true);
+  await expect.poll(() => insideLog(log, rowOf(log, 119))).toBe(true);
+  expect(renderedRows(log)).toBeLessThan(60);
+
+  await scrollLog(log, log.scrollTop - 1_500);
+  await expect
+    .poll(() => jumpControl()?.getAttribute("aria-label"))
+    .toBe("Go to the newest message");
+  const { label, top } = firstVisibleRow(log);
+  const place = top - log.getBoundingClientRect().top;
+
+  pageTab("overview").click();
+  await expect.poll(() => inPage(log)).toBe(false);
+  await frame();
+  // A message arrives while the chat is hidden. The hidden list renders no other rows.
+  setRoom(121);
+  await frame();
+  await frame();
+  expect(renderedRows(log)).toBeLessThan(60);
+
+  pageTab("chat").click();
+  await expect.poll(() => inPage(log)).toBe(true);
+  await expect.poll(() => jumpControl()?.textContent).toBe("New messages");
+  await frame();
+  await frame();
+  // The same message stands at the same place of the list.
+  expect(rowTop(log, label)! - log.getBoundingClientRect().top).toBeCloseTo(place, 0);
+  expect(atBottom(log)).toBe(false);
+  expect(renderedRows(log)).toBeLessThan(60);
+
+  jumpControl()!.click();
+  await expect.poll(() => insideLog(log, rowOf(log, 120))).toBe(true);
+  expect(atBottom(log)).toBe(true);
+  await expect.poll(() => jumpControl()).toBeUndefined();
+});
+
+it("shows the newest message when a phone's chat comes back to a reader at the newest", async () => {
+  setRoom(80);
+  const { log } = await renderMarketPage(390, 844);
+  pageTab("chat").click();
+  await expect.poll(() => inPage(log) && atBottom(log)).toBe(true);
+
+  pageTab("overview").click();
+  await expect.poll(() => inPage(log)).toBe(false);
+  setRoom(83);
+  await frame();
+
+  pageTab("chat").click();
+  await expect.poll(() => insideLog(log, rowOf(log, 82))).toBe(true);
+  expect(atBottom(log)).toBe(true);
+  expect(jumpControl()).toBeUndefined();
+  expect(renderedRows(log)).toBeLessThan(60);
+});
+
 // The product surfaces: white with slate 900 text, or slate 800 with slate 100 text. A blue
 // pill would look like the Bought badge of a super chat, and the control is an action.
 it.each([

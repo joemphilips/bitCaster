@@ -562,8 +562,10 @@ export function MarketDetail({
           )}
 
           <div className="mt-5 space-y-8 px-4 lg:px-0">
-            {/* The chat measures its own height, so a phone mounts it only while it shows. */}
-            {!desktop && chatPanel && activePageTab === "chat" && chatPanel}
+            {/* A phone keeps the chat while another part shows: its text, its top-up and a
+                message on its way stay. The hidden attribute also keeps it out of the
+                spacing of the parts. */}
+            {!desktop && chatPanel && <div hidden={activePageTab !== "chat"}>{chatPanel}</div>}
 
             {market.type !== "numeric" && (
               <div className={part("comments")}>

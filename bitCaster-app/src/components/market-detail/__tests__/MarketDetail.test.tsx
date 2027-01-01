@@ -859,7 +859,8 @@ describe("MarketDetail on a phone: the parts of the page", () => {
       .getByTestId("comment-section-mock")
       .parentElement!.matches(".max-lg\\:hidden"),
     book: !screen.getByTestId("order-book-section").matches(".max-lg\\:hidden"),
-    chat: screen.queryByTestId("chat-panel-mock") !== null,
+    // The chat stays in the page under another tab, with the hidden attribute.
+    chat: screen.queryByTestId("chat-panel-mock")?.closest("[hidden]") === null,
   });
 
   it("starts on the overview and names one tab for each part", () => {
@@ -912,6 +913,28 @@ describe("MarketDetail on a phone: the parts of the page", () => {
       chat.compareDocumentPosition(screen.getByTestId("comment-section-mock")) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it("keeps the text of the chat while another part shows", () => {
+    const Chat = () => <input aria-label="Message" data-testid="chat-draft" />;
+    render(page({ chatPanel: <Chat /> }));
+    // The chat waits in the page before its tab opens.
+    const draft = screen.getByTestId("chat-draft");
+    expect(draft).not.toBeVisible();
+
+    fireEvent.click(screen.getByTestId("market-tab-chat"));
+    expect(draft).toBeVisible();
+    fireEvent.change(draft, { target: { value: "I think it will rain" } });
+
+    fireEvent.click(screen.getByTestId("market-tab-overview"));
+    expect(draft).not.toBeVisible();
+    // The other parts keep their place: a hidden chat takes no space between them.
+    expect(draft.parentElement).toHaveAttribute("hidden");
+
+    fireEvent.click(screen.getByTestId("market-tab-chat"));
+    expect(screen.getByTestId("chat-draft")).toBe(draft);
+    expect(draft).toBeVisible();
+    expect(draft).toHaveValue("I think it will rain");
   });
 
   it("has no chat tab without a chat", () => {
