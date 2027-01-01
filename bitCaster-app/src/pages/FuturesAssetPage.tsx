@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
+import { AssetMark } from "@/components/futures/AssetMark";
 import { FuturesListState } from "@/components/futures/FuturesListState";
 import { PageTopBar } from "@/components/shell/PageTopBar";
 import { RangePicker } from "@/components/futures/RangePicker";
@@ -25,12 +26,6 @@ import {
 import { useFuturesStore } from "@/stores/futures";
 import { DEFAULT_MINT_URL } from "@/stores/wallet";
 import type { ChartTimeframe, NumericMarketDetail } from "@/types/market-detail";
-
-const MARKS: Record<FuturesAsset, { mark: string; tone: string }> = {
-  usd: { mark: "$", tone: "bg-emerald-600" },
-  eth: { mark: "Ξ", tone: "bg-indigo-600" },
-  gold: { mark: "Au", tone: "bg-amber-600" },
-};
 
 /** The order form of one range, carried to another range of the asset. */
 type CarriedOrder = { to: string; side: "hi" | "lo"; sats: number };
@@ -106,14 +101,7 @@ function FuturesMarket({
         chartTimeframe={timeframe}
         onTimeframeChange={onTimeframeChange}
         onShare={onShare}
-        headerIcon={
-          <span
-            aria-hidden="true"
-            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-lg font-bold text-white ${MARKS[asset].tone}`}
-          >
-            {MARKS[asset].mark}
-          </span>
-        }
+        headerIcon={<AssetMark asset={asset} className="h-11 w-11 text-lg" />}
         headerExtra={
           open.length > 0 && (
             <RangePicker markets={open} selectedId={market.id} disabled={sending} onSelect={show} />
