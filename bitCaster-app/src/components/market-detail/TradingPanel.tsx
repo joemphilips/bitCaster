@@ -39,7 +39,6 @@ import {
   marketUnitLabel,
   type MarketBaseAsset,
   normalizeMarketBaseAsset,
-  NUMERIC_MARKET_DIVISIBILITY,
   parseMarketDivisibility,
 } from "@bitcaster/client-sdk/marketUnits";
 import {
@@ -48,7 +47,7 @@ import {
 } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import { FUTURES_SIDE_TERM, OUTCOME_TERM } from "@/lib/outcomeTerms";
 import { TRADE_COMMENT_MAX_LENGTH } from "@bitcaster/client-sdk/tradeComment";
-import { NUMERIC_PRICE_TOLERANCE_SUBUNITS } from "@bitcaster/client-sdk/tradeTicket";
+import { numericPriceLimit } from "@bitcaster/client-sdk/tradeTicket";
 import { DepositStep } from "@/components/market-creation/DepositStep";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
@@ -1217,23 +1216,17 @@ export function TradingPanel({
   const [spendText, setSpendText] = useState(initialSpend > 0 ? String(initialSpend) : "");
   const spendSats = Number(spendText);
   // The order may pay the price limit of each share, so the stated sats cover the limit.
-  const shareLimitPrice =
-    sidePrice === null
-      ? null
-      : Math.min(sidePrice + NUMERIC_PRICE_TOLERANCE_SUBUNITS, NUMERIC_MARKET_DIVISIBILITY - 1);
+  const shareLimitPrice = sidePrice === null ? null : numericPriceLimit("Buy", sidePrice);
   // The review of an order of one share: its fees, and all that it pays at that price.
-  // It holds for one market, one side and one first-order fee.
+  // It holds for one market and one side, until the order is sent or cleared. The page knows
+  // the Score purchase only while the order has shares, so the review must not depend on it.
   const [reviewOfOne, setReviewOfOne] = useState<{
     key: string;
     price: number;
     fees: number;
     cash: number;
   } | null>(null);
-  const oneKey = JSON.stringify([
-    market.id,
-    tradeSelection?.side,
-    participationScore?.purchaseScore ?? 0,
-  ]);
+  const oneKey = JSON.stringify([market.id, tradeSelection?.side]);
   const one = reviewOfOne?.key === oneKey ? reviewOfOne : null;
   // The sats that buy one share: its price limit and the fees of the order. A review at
   // this price that asked for more counts too, so the form asks for no second one.

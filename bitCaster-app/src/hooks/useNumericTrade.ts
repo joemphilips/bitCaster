@@ -3,7 +3,10 @@ import { useTranslation } from "react-i18next";
 import type { NumericOutcome } from "@bitcaster/client-sdk/ctfNumericCondition";
 import { NUMERIC_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
 import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
-import { NUMERIC_PRICE_TOLERANCE_SUBUNITS } from "@bitcaster/client-sdk/tradeTicket";
+import {
+  NUMERIC_PRICE_TOLERANCE_SUBUNITS,
+  numericPriceLimit,
+} from "@bitcaster/client-sdk/tradeTicket";
 import { rememberMarketTitle } from "@/hooks/useMarketTitles";
 import { useMarketTradeRecovery, type SubmittedTradeOrder } from "@/hooks/useMarketTradeRecovery";
 import type { useNumericMarket } from "@/hooks/useNumericMarket";
@@ -67,7 +70,7 @@ function refusalText(facts: QuoteFacts, t: Translate, buyPriceMsat?: number | nu
       if (count > 0 && buyPriceMsat)
         return t("trade.numericRefusal.largestSpend", {
           amount: Math.ceil(
-            (count * (buyPriceMsat + NUMERIC_PRICE_TOLERANCE_SUBUNITS)) / 1_000,
+            (count * numericPriceLimit("Buy", buyPriceMsat)) / 1_000,
           ).toLocaleString(),
         });
       if (count > 0)

@@ -141,11 +141,14 @@ function Form({
   page,
   start = {},
   review,
+  scoreFor,
   ...props
 }: Partial<PanelProps> & {
   page: Page;
   /** The review of the engine for the shares of the form. */
   review?: (shares: number) => FokOrderPreviewState | null;
+  /** The Score cost of the order. The page knows it only for an order with shares. */
+  scoreFor?: (shares: number) => PanelProps["participationScore"];
   start?: { amount?: number; selection?: TradeSelection | null; side?: "Buy" | "Sell" };
 }) {
   const [amount, setAmount] = useState(start.amount ?? 0);
@@ -170,6 +173,7 @@ function Form({
       onTradeSelect={setSelection}
       onTradeSideChange={setSide}
       {...props}
+      {...(scoreFor && { participationScore: scoreFor(amount) })}
     />
   );
 }
@@ -684,6 +688,35 @@ describe("TradingPanel as the order sheet of a phone: a Futures purchase", () =>
 
     expect(page.amount).toBe(1);
     expect(confirm()).toHaveTextContent("Buy 531 sats of Long");
+    expect(confirm()).toBeEnabled();
+  });
+
+  it("asks for one review when a Score purchase puts one share above the stated sats", () => {
+    // One share may pay 513 sats, without fees. The order also buys Score for 10 sats.
+    // The page knows this purchase only while the order has shares.
+    const { page } = renderForm({
+      ...reviewAt(513_000),
+      tradeFeeFacts: {
+        ...fees,
+        settlementInputFeeSubunits: "0",
+        sourcePreparationFeeSubunits: "0",
+        consolidationFeeSubunits: "0",
+      },
+      scoreFor: (shares) => (shares > 0 ? { chargeScore: 10, purchaseScore: 10 } : null),
+    });
+
+    press("5", "1", "5");
+
+    // 515 sats are below the 523 sats of one share. One review says so, and no other follows.
+    expect(page.amounts).toEqual([1, 0]);
+    expect(screen.getByTestId("trade-spend-minimum")).toHaveTextContent(
+      "The smallest order is 523 sats.",
+    );
+
+    press("back", "back", "2", "3");
+
+    expect(page.amount).toBe(1);
+    expect(confirm()).toHaveTextContent("Buy 523 sats of Long");
     expect(confirm()).toBeEnabled();
   });
 
