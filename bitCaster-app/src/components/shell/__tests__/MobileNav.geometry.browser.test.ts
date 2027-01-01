@@ -53,11 +53,18 @@ it.each(["en", "ja"])("floats over the end of the page on a phone (%s)", async (
   await userEvent.click(page.getByRole("button", { name: i18n.t("nav.notifications") }));
   const title = page.getByRole("heading", { name: i18n.t("nav.notifications") });
   await expect.element(title).toBeVisible();
-  const panel = title.element().parentElement!.parentElement!.getBoundingClientRect();
+  const panel = page.getByTestId("notification-panel").element().getBoundingClientRect();
   expect(panel.left).toBe(0);
   expect(panel.width).toBe(360);
   expect(panel.bottom).toBe(740);
   expect(document.activeElement).toBe(
     page.getByRole("button", { name: i18n.t("notification.close") }).element(),
   );
+  // The title is large, and the gear and the close button are easy to hit.
+  expect(parseFloat(getComputedStyle(title.element()).fontSize)).toBe(30);
+  for (const name of [i18n.t("notification.settings"), i18n.t("notification.close")]) {
+    const box = page.getByRole("button", { name, exact: true }).element().getBoundingClientRect();
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(40);
+    expect(box.right).toBeLessThanOrEqual(360);
+  }
 });

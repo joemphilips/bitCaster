@@ -284,6 +284,100 @@ describe("NotificationBell panel", () => {
   );
 });
 
+describe("NotificationBell panel head and groups", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const at = (id: string, occurredAt: number): Notification => ({
+    ...positionClosed("position_won", id),
+    occurredAt,
+  });
+  const groupsShown = () =>
+    screen
+      .getAllByRole("region")
+      .map((group) => [
+        within(group).getByRole("heading", { level: 3 }).textContent,
+        within(group).getAllByRole("listitem").length,
+      ]);
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["desktop", "mobile"] as const)(
+    "opens the notification settings from the gear of the %s panel",
+    (variant) => {
+      const onNavigate = vi.fn();
+      render(<NotificationBell variant={variant} onNavigate={onNavigate} />);
+      fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+      expect(screen.getByRole("heading", { level: 2, name: "Notifications" })).toHaveClass(
+        variant === "mobile" ? "text-3xl" : "text-lg",
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Notification settings" }));
+
+      expect(onNavigate).toHaveBeenCalledExactlyOnceWith("/settings?category=notifications");
+      // The panel closed.
+      expect(screen.queryByRole("heading", { name: "Notifications" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("groups the entries by today, this week and earlier, by the local day", () => {
+    // 10:00 local time. Yesterday 23:59 is not today, also when it is less than 24 hours ago.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2027, 0, 10, 10, 0, 0));
+    const midnight = new Date(2027, 0, 10).getTime();
+    useNotificationsStore.setState({
+      items: [
+        at("now", Date.now()),
+        at("midnight", midnight),
+        at("yesterday", midnight - 60_000),
+        at("six-days", midnight - 6 * DAY),
+        at("seven-days", midnight - 6 * DAY - 1),
+        at("old", midnight - 40 * DAY),
+      ],
+    });
+    openBell();
+
+    expect(groupsShown()).toEqual([
+      ["Today", 2],
+      ["This week", 2],
+      ["Earlier", 2],
+    ]);
+  });
+
+  it("shows only the groups that have an entry, and clears all from the first one", () => {
+    useNotificationsStore.setState({ items: [at("old", Date.now() - 40 * DAY)] });
+    openBell();
+
+    expect(groupsShown()).toEqual([["Earlier", 1]]);
+    fireEvent.click(
+      within(screen.getByRole("region", { name: "Earlier" })).getByRole("button", {
+        name: "Clear all",
+      }),
+    );
+
+    expect(useNotificationsStore.getState().items).toEqual([]);
+    expect(screen.getByText(en.notification.empty)).toBeVisible();
+    expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear all" })).not.toBeInTheDocument();
+  });
+
+  it("names the groups and the gear in Japanese", async () => {
+    await i18n.changeLanguage("ja");
+    const midnight = new Date(new Date().setHours(0, 0, 0, 0)).getTime();
+    useNotificationsStore.setState({
+      items: [
+        at("now", Date.now()),
+        at("week", midnight - 2 * DAY),
+        at("old", midnight - 40 * DAY),
+      ],
+    });
+    openBell();
+
+    expect(groupsShown().map(([name]) => name)).toEqual(["今日", "今週", "それ以前"]);
+    expect(screen.getByRole("button", { name: "通知設定" })).toBeVisible();
+  });
+});
+
 describe("NotificationBell language", () => {
   it("names the panel controls and the entry age in Japanese", async () => {
     await i18n.changeLanguage("ja");
