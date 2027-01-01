@@ -6,8 +6,8 @@ sidebar:
   label: 'Market chat'
 ---
 
-Each registered market has one chat room. The market page shows the chat
-directly below **Trade**. The chat shows two kinds of entries in one timeline.
+Each registered market has one chat room. In a wide window, the market page shows the chat
+directly below **Trade**. In a narrow window, the chat is the **Chat** tab of the page. The chat shows two kinds of entries in one timeline.
 A regular message is plain text that a user sends to the room. A super chat is
 a trade comment of an order with a confirmed fill. They follow different
 rules: a super chat is permanent, and a regular message is best effort.
