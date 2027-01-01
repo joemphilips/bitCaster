@@ -10,6 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { AlertCircle, CircleCheck, RefreshCw, RotateCcw, X } from "lucide-react";
@@ -49,6 +50,7 @@ import {
   type SettlementProgressEntry,
   type SettlementProgressScope,
 } from "@/hooks/useSettlementProgress";
+import { TradePill, useCardView } from "./TradePill";
 import { TradeSteps, RefundLine, type TradeDisplay } from "./TradeSteps";
 
 /** A page of failures keeps the list short on a small screen. */
@@ -398,87 +400,117 @@ function ProgressPages({
   const failureList = useTradeFailures(scopeId, heading, onNavigate);
   const { completed, loading, refresh } = progress;
   useAnnouncements(live, scopeId, failures, completed);
+  const [card, setCard] = useState<HTMLElement | null>(null);
+  const { inView, seenAtMs } = useCardView(card);
   const paging = current && (after !== undefined || current.nextCursor !== null);
   if (!failureList && !current?.unavailable && !inProgress.length && !completed.length && !paging)
     return null;
+  const moving = inProgress.filter(
+    ({ display }) => display.kind === "progress" && display.condition !== "signIn",
+  );
+  const failure = visibleFailures(failures, scopeId, []).at(-1);
+  const newest: { entry: TradeRecord; display: TradeDisplay } | null =
+    moving.at(-1) ??
+    (completed.length > 0
+      ? { entry: completed.at(-1)!, display: { kind: "complete" } }
+      : failure !== undefined && failure.recordedAtMs > seenAtMs
+        ? {
+            entry: failure,
+            display: { kind: "failed", step: failedStepOf(failure), reason: failure.reason },
+          }
+        : null);
   return (
-    <section
-      className="mb-4 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
-      aria-labelledby={titleId}
-    >
-      <div className="flex h-9 items-center justify-between">
-        <h2
-          ref={heading}
-          id={titleId}
-          tabIndex={-1}
-          className="font-medium text-slate-700 dark:text-slate-200"
-        >
-          {t("settlementProgress.title")}
-        </h2>
-        {canReadStatus && inProgress.some(({ display }) => display.kind === "progress") && (
-          <button
-            type="button"
-            className={ICON_BUTTON}
-            aria-label={t("settlementProgress.refresh")}
-            disabled={loading}
-            onClick={refresh}
+    <>
+      <section
+        ref={setCard}
+        className="mb-4 scroll-mt-20 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+        aria-labelledby={titleId}
+      >
+        <div className="flex h-9 items-center justify-between">
+          <h2
+            ref={heading}
+            id={titleId}
+            tabIndex={-1}
+            className="font-medium text-slate-700 dark:text-slate-200"
           >
-            <span className={ICON_MARK}>
-              <RefreshCw
-                size={16}
-                aria-hidden
-                className={loading ? "motion-safe:animate-spin" : undefined}
-              />
-            </span>
-          </button>
-        )}
-      </div>
-      {failureList}
-      {current?.unavailable && (
-        <p className={`${DIVIDER} py-2`}>{t("settlementProgress.journalUnavailable")}</p>
-      )}
-      {inProgress.length > 0 && (
-        <ul>
-          {inProgress.map(({ entry, display }) => (
-            <TradeEntry
-              key={entry.operationId}
-              entry={entry}
-              display={display}
-              refund={
-                display.kind === "refusal" && (
-                  <RefundLine funds="pending" lock={current?.locks[entry.operationId] ?? null} />
-                )
-              }
-            />
-          ))}
-        </ul>
-      )}
-      {paging && (
-        <div className={`${DIVIDER} flex gap-3 text-sm`}>
-          {after && (
-            <button type="button" className={TEXT_CONTROL} onClick={() => setAfter(undefined)}>
-              {t("settlementProgress.first")}
-            </button>
-          )}
-          {current.nextCursor && (
+            {t("settlementProgress.title")}
+          </h2>
+          {canReadStatus && inProgress.some(({ display }) => display.kind === "progress") && (
             <button
               type="button"
-              className={TEXT_CONTROL}
-              onClick={() => setAfter(current.nextCursor!)}
+              className={ICON_BUTTON}
+              aria-label={t("settlementProgress.refresh")}
+              disabled={loading}
+              onClick={refresh}
             >
-              {t("common.next")}
+              <span className={ICON_MARK}>
+                <RefreshCw
+                  size={16}
+                  aria-hidden
+                  className={loading ? "motion-safe:animate-spin" : undefined}
+                />
+              </span>
             </button>
           )}
         </div>
+        {failureList}
+        {current?.unavailable && (
+          <p className={`${DIVIDER} py-2`}>{t("settlementProgress.journalUnavailable")}</p>
+        )}
+        {inProgress.length > 0 && (
+          <ul>
+            {inProgress.map(({ entry, display }) => (
+              <TradeEntry
+                key={entry.operationId}
+                entry={entry}
+                display={display}
+                refund={
+                  display.kind === "refusal" && (
+                    <RefundLine funds="pending" lock={current?.locks[entry.operationId] ?? null} />
+                  )
+                }
+              />
+            ))}
+          </ul>
+        )}
+        {paging && (
+          <div className={`${DIVIDER} flex gap-3 text-sm`}>
+            {after && (
+              <button type="button" className={TEXT_CONTROL} onClick={() => setAfter(undefined)}>
+                {t("settlementProgress.first")}
+              </button>
+            )}
+            {current.nextCursor && (
+              <button
+                type="button"
+                className={TEXT_CONTROL}
+                onClick={() => setAfter(current.nextCursor!)}
+              >
+                {t("common.next")}
+              </button>
+            )}
+          </div>
+        )}
+        {completed.length > 0 && (
+          <ul>
+            {completed.map((entry) => (
+              <TradeEntry key={entry.operationId} entry={entry} display={{ kind: "complete" }} />
+            ))}
+          </ul>
+        )}
+      </section>
+      {!inView && newest !== null && (
+        <TradePill
+          side={tradeSide(t, newest.entry)}
+          display={newest.display}
+          more={Math.max(0, moving.length - 1)}
+          onOpen={() => {
+            card?.scrollIntoView({ behavior: "smooth" });
+            heading.current?.focus({ preventScroll: true });
+          }}
+        />
       )}
-      {completed.length > 0 && (
-        <ul>
-          {completed.map((entry) => (
-            <TradeEntry key={entry.operationId} entry={entry} display={{ kind: "complete" }} />
-          ))}
-        </ul>
-      )}
-    </section>
+    </>
   );
 }
 
@@ -495,6 +527,21 @@ async function refusedOperations(
   }
 }
 
+type TradeRecord = OrderFailureNotice | SettlementProgressEntry;
+
+/** What the trade buys or sells. */
+function tradeSide(t: TFunction, entry: TradeRecord): string | null {
+  if (!entry.side) return null;
+  const name = splitMarketId(entry.marketId)?.outcomeName ?? entry.marketId;
+  const complement = entry.tokenSide === "Complement";
+  const outcome =
+    binaryTradeOutcome(name, complement) ??
+    (complement
+      ? t("settlementProgress.notOutcome", { outcome: name })
+      : (futuresSide(name) ?? name));
+  return t(`settlementProgress.sideOutcome.${entry.side}`, { outcome });
+}
+
 function TradeEntry({
   entry,
   display,
@@ -503,7 +550,7 @@ function TradeEntry({
   dismiss,
   refund,
 }: {
-  entry: OrderFailureNotice | SettlementProgressEntry;
+  entry: TradeRecord;
   display: TradeDisplay;
   hidden?: boolean;
   retry?: ReactNode;
@@ -514,13 +561,7 @@ function TradeEntry({
   const titles = useMarketTitles();
   const title = ("marketTitle" in entry ? entry.marketTitle : null) ?? titles.get(entry.marketId);
   const name = splitMarketId(entry.marketId)?.outcomeName ?? entry.marketId;
-  const complement = entry.tokenSide === "Complement";
-  const outcome =
-    binaryTradeOutcome(name, complement) ??
-    (complement
-      ? t("settlementProgress.notOutcome", { outcome: name })
-      : (futuresSide(name) ?? name));
-  const side = entry.side ? t(`settlementProgress.sideOutcome.${entry.side}`, { outcome }) : null;
+  const side = tradeSide(t, entry);
   return (
     <li
       aria-hidden={hidden || undefined}

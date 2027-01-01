@@ -1489,6 +1489,106 @@ describe("failed trade list", () => {
   });
 });
 
+describe("trade pill", () => {
+  let scroll!: (inView: boolean) => void;
+  const pill = () => screen.queryByTestId("trade-pill");
+  beforeEach(() => {
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          scroll = (isIntersecting) =>
+            act(() =>
+              callback(
+                [{ isIntersecting } as IntersectionObserverEntry],
+                {} as IntersectionObserver,
+              ),
+            );
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows the newest trade only while the card is out of view, and a press shows the card", async () => {
+    const record = fixture();
+    await database.ctfRangePreparations.bulkPut([
+      record,
+      {
+        ...record,
+        rangeOperationId: "range-2",
+        clientOrderId: "client-2",
+        side: "Sell",
+        capability: null,
+        lifecycleState: "prepared",
+        createdAtMs: 3,
+        updatedAtMs: 4,
+      },
+    ]);
+    render(<SettlementProgress canReadStatus />);
+    const card = await screen.findByRole("region", { name: en.settlementProgress.title });
+    await waitFor(() =>
+      expect(within(card).getAllByRole("list", { name: "Progress" })).toHaveLength(2),
+    );
+    scroll(true);
+    expect(pill()).toBeNull();
+    scroll(false);
+    expect(pill()).toHaveTextContent("Sell AlphaPrepare+1");
+    expect(card).not.toContainElement(pill());
+    const scrollIntoView = vi.fn();
+    card.scrollIntoView = scrollIntoView;
+    fireEvent.click(pill()!);
+    expect(scrollIntoView).toHaveBeenCalledOnce();
+    expect(within(card).getByRole("heading")).toHaveFocus();
+    scroll(true);
+    expect(pill()).toBeNull();
+  });
+
+  it("says that the trade completed, and then goes", async () => {
+    await database.ctfRangePreparations.put(fixture());
+    mocks.read.mockResolvedValue(statusRead(group("Confirmed")));
+    render(<SettlementProgress canReadStatus />);
+    await waitFor(() => expect(currentStep()).toHaveTextContent("Receive"));
+    scroll(false);
+    expect(pill()).toHaveTextContent("Buy AlphaReceive");
+    await act(async () => {
+      await database.ctfRangePreparations.put({ ...fixture(), lifecycleState: "terminal" });
+    });
+    await waitFor(() => expect(pill()).toHaveTextContent("Buy AlphaComplete"));
+    await waitFor(() => expect(pill()).toBeNull(), {
+      timeout: SETTLEMENT_COMPLETION_NOTICE_MS + 2_000,
+    });
+  }, 10_000);
+
+  it("shows a failure until the user saw it on the card", async () => {
+    seedFailures(1);
+    render(<SettlementProgress canReadStatus />);
+    await failurePane();
+    // The user saw this failure before the card went out of view.
+    scroll(true);
+    scroll(false);
+    expect(pill()).toBeNull();
+    act(() =>
+      useOrderFailureNotices.getState().record({
+        scopeId: fixture().scopeId,
+        operationId: "failed-2",
+        orderId: "order-2",
+        marketId: fixture().orderRouteId,
+        side: "Buy",
+        tokenSide: "Outcome",
+        reason: "Unspecified",
+        marketTitle: null,
+      }),
+    );
+    await waitFor(() => expect(pill()).toHaveTextContent("Buy AlphaFailed"));
+    scroll(true);
+    scroll(false);
+    expect(pill()).toBeNull();
+  });
+});
+
 /** Final failures of this wallet, so no journal read takes part. */
 function seedFailures(
   count: number,
