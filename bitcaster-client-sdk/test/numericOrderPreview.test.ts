@@ -10,6 +10,7 @@ import { validateOrderIntent } from '../src/orderValidation.ts'
 import {
   buildNumericTradeTicket,
   NUMERIC_PRICE_TOLERANCE_SUBUNITS,
+  numericPriceLimit,
   TradeTicketError,
 } from '../src/tradeTicket.ts'
 import { mulberry32 } from './support/changedSample.ts'
@@ -290,6 +291,11 @@ test('the limit of a ticket stays inside the prices of one share', () => {
   assert.equal(limitOf(sell, NUMERIC_PRICE_TOLERANCE_SUBUNITS).price, 1)
   assert.equal(limitOf(sell, 1).price, 1)
   assert.equal(limitOf(sell, 1).minQuotePaymentSubunits, 5)
+  // The same rule without a ticket, for a form that states a sum before the preview.
+  assert.equal(numericPriceLimit('Buy', 508_000), 513_000)
+  assert.equal(numericPriceLimit('Buy', D - 1), D - 1)
+  assert.equal(numericPriceLimit('Sell', 508_000), 503_000)
+  assert.equal(numericPriceLimit('Sell', 1), 1)
 })
 
 test('for each price, size and side the ticket has the limit for each share and the bound for all', () => {
@@ -310,6 +316,7 @@ test('for each price, size and side the ticket has the limit for each share and 
     const ticket = buildNumericTradeTicket({ previewRequest: request, previewResponse: answer })
     const limit = side === 'Buy' ? Math.min(price + 5_000, 999_999) : Math.max(price - 5_000, 1)
     assert.equal(ticket.request.price, limit)
+    assert.equal(numericPriceLimit(side, price), limit)
     assert.equal(
       side === 'Buy'
         ? ticket.request.maxQuotePaymentSubunits

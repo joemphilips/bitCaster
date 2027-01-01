@@ -214,6 +214,16 @@ export function buildProtectedTradeTicket(params: {
 export const NUMERIC_PRICE_TOLERANCE_SUBUNITS = 5_000
 
 /**
+ * The limit of a numeric order for each share, from the price of its preview: the price plus the
+ * tolerance for a purchase and minus the tolerance for a sale, inside the prices of one share.
+ */
+export function numericPriceLimit(side: 'Buy' | 'Sell', price: number): number {
+  return side === 'Buy'
+    ? Math.min(price + NUMERIC_PRICE_TOLERANCE_SUBUNITS, NUMERIC_MARKET_DIVISIBILITY - 1)
+    : Math.max(price - NUMERIC_PRICE_TOLERANCE_SUBUNITS, 1)
+}
+
+/**
  * The ticket of one order of a numeric market, from one preview of the same
  * route, side and size. The caller obtains the preview, as for
  * `buildProtectedTradeTicket`.
@@ -251,11 +261,7 @@ export function buildNumericTradeTicket(params: {
   if (!preview.fullFillAvailable || price === null) {
     throw new TradeTicketError('invalid-preview', 'The market cannot fill this order now.')
   }
-  const limit =
-    limitPrice ??
-    (request.side === 'Buy'
-      ? Math.min(price + NUMERIC_PRICE_TOLERANCE_SUBUNITS, NUMERIC_MARKET_DIVISIBILITY - 1)
-      : Math.max(price - NUMERIC_PRICE_TOLERANCE_SUBUNITS, 1))
+  const limit = limitPrice ?? numericPriceLimit(request.side, price)
   return {
     marketId: request.marketId,
     request: {
