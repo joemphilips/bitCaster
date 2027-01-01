@@ -48,13 +48,13 @@ function Sparkline({ points }: { points: readonly IndexPoint[] }) {
   );
 }
 
-/** One asset with its index and the leverages of its open markets. */
+/** One asset with its index. Each leverage opens its own market, the rest of the card the first one. */
 export function AssetCard({
   asset,
   markets,
 }: {
   asset: FuturesAsset;
-  /** The open markets of the asset, at least one. */
+  /** The current market of each range of the asset, at least one. */
   markets: readonly NumericMarketDetail[];
 }) {
   const { t } = useTranslation();
@@ -63,10 +63,9 @@ export function AssetCard({
   const change = dayChange(points);
   const { mark, tone } = MARKS[asset];
   return (
-    <Link
-      to={futuresPath(asset)}
+    <div
       data-testid={`futures-asset-${asset}`}
-      className="block rounded-2xl border border-slate-200 bg-white p-5 transition-colors hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600"
+      className="relative rounded-2xl border border-slate-200 bg-white p-5 transition-colors hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600"
     >
       <span className="flex items-center gap-3">
         <span
@@ -76,9 +75,12 @@ export function AssetCard({
           {mark}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block font-semibold text-slate-900 dark:text-white">
+          <Link
+            to={futuresPath(asset)}
+            className="block font-semibold text-slate-900 after:absolute after:inset-0 dark:text-white"
+          >
             {t(`futures.assets.${asset}`)}
-          </span>
+          </Link>
           <span className="block text-xs text-slate-500 dark:text-slate-400">
             {t(`futures.units.${asset}`)}
           </span>
@@ -104,15 +106,16 @@ export function AssetCard({
       </span>
       <span className="my-4 block h-16">{points.length > 1 && <Sparkline points={points} />}</span>
       <span className="flex gap-2">
-        {[...new Set(markets.map(({ facts }) => rangeLeverage(facts)))].map((leverage) => (
-          <span
-            key={leverage}
-            className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+        {markets.map(({ id, facts }) => (
+          <Link
+            key={id}
+            to={futuresPath(asset, id)}
+            className="relative z-10 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-200 dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600"
           >
-            {leverage}x
-          </span>
+            {rangeLeverage(facts)}x
+          </Link>
         ))}
       </span>
-    </Link>
+    </div>
   );
 }

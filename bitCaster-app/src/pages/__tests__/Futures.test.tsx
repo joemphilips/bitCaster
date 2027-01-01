@@ -273,8 +273,21 @@ it("lists each asset with its price, its change of one day, and its leverages", 
   expect(card).toHaveTextContent("2,200.00 sats");
   await waitFor(() => expect(card).toHaveTextContent("+10.00%"));
   expect(card).toHaveTextContent("10x1x");
-  expect(card).toHaveAttribute("href", "/futures/usd");
+  expect(within(card).getByRole("link", { name: "US dollar" })).toHaveAttribute(
+    "href",
+    "/futures/usd",
+  );
   expect(screen.getAllByTestId(/^futures-asset-/)).toHaveLength(1);
+});
+
+it("opens the market of the leverage that the user presses in the list", async () => {
+  open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
+  show("/futures");
+  const card = await screen.findByTestId("futures-asset-usd");
+  fireEvent.click(within(card).getByRole("link", { name: "1x" }));
+  const wide = await screen.findByTestId("futures-range-w202703261500");
+  expect(wide).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${NEXT_ID}`);
 });
 
 it("says when no market is open and when the list did not load", async () => {
