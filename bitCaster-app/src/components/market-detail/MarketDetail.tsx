@@ -380,7 +380,12 @@ export function MarketDetail({
       if (event.key === "Escape") closeSheetNow.current();
     };
     document.addEventListener("keydown", close);
-    return () => document.removeEventListener("keydown", close);
+    // A toast at the bottom would cover the end of the order form. It goes to the top.
+    document.documentElement.dataset.orderSheet = "";
+    return () => {
+      document.removeEventListener("keydown", close);
+      delete document.documentElement.dataset.orderSheet;
+    };
   }, [sheetShown]);
 
   const tradingPanel = (

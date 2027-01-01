@@ -6,6 +6,8 @@ import { page } from "vitest/browser";
 import "@/index.css";
 import i18n from "@/i18n";
 import { TradePill } from "@/components/shell/TradePill";
+import { ToastContainer } from "@/components/ui/Toast";
+import { useToastStore } from "@/stores/toast";
 import type { MarketDetail as MarketDetailType, SellHoldingsState } from "@/types/market-detail";
 import { MarketDetail } from "../MarketDetail";
 import { makeYesNoMarket } from "./yesNoMarketFixture";
@@ -47,6 +49,7 @@ const part = (testId: string) => host!.querySelector<HTMLElement>(`[data-testid=
 const box = (testId: string) => part(testId)!.getBoundingClientRect();
 
 afterEach(() => {
+  useToastStore.setState({ toasts: [] });
   root?.unmount();
   root = undefined;
   host?.remove();
@@ -79,6 +82,7 @@ async function show(width: number, height: number, holdings: SellHoldingsState |
         more: 0,
         onOpen: () => undefined,
       }),
+      createElement(ToastContainer),
     ),
   );
   await expect.poll(() => part("trade-pill")).not.toBeNull();
@@ -148,6 +152,31 @@ it("puts the line of a trade back under the open order sheet of a phone", async 
   // The sheet and its shade are a layer over the line.
   const top = document.elementFromPoint(pill.left + pill.width / 2, pill.top + pill.height / 2);
   expect(part("trade-pill")!.contains(top)).toBe(false);
+});
+
+it("moves a toast to the top while the order sheet of a phone is open", async () => {
+  await show(320, 780, position);
+  // An error stays until a person closes it. Two lines at this width.
+  useToastStore.getState().addToast({
+    type: "error",
+    message: "The payment did not arrive. Wait a minute and try again.",
+  });
+  const toasts = () =>
+    document.querySelector<HTMLElement>('[aria-label="Notifications"]')?.getBoundingClientRect();
+  await expect.poll(toasts).toBeDefined();
+  // On the page the toast stands at the bottom, over the navigation.
+  expect(toasts()!.top).toBeGreaterThan(780 / 2);
+
+  part("market-action-hi")!.click();
+  await expect.poll(() => part("market-actions")).toBeNull();
+  await frame();
+  expect(toasts()!.top).toBeLessThan(16);
+  // The lower half of the screen, with the end of the order form, is free.
+  expect(toasts()!.bottom).toBeLessThan(780 / 2);
+
+  part("trade-sheet-backdrop")!.click();
+  await expect.poll(() => part("market-actions")).not.toBeNull();
+  expect(toasts()!.top).toBeGreaterThan(780 / 2);
 });
 
 it.each([

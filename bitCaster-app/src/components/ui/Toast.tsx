@@ -96,11 +96,12 @@ export function ToastContainer() {
   if (toasts.length === 0) return null;
 
   return (
+    // The open order sheet of a phone marks the page, and the toasts go to the top.
     <div
       role="status"
       aria-live="polite"
       aria-label="Notifications"
-      className="fixed z-50 pointer-events-auto flex max-h-[50dvh] flex-col gap-2 overflow-y-auto bottom-[calc(var(--shell-nav-space)+0.5rem)] left-3 right-3 md:left-auto md:bottom-4 md:right-4 md:w-80"
+      className="fixed z-50 pointer-events-auto flex max-h-[50dvh] flex-col gap-2 overflow-y-auto bottom-[calc(var(--shell-nav-space)+0.5rem)] left-3 right-3 md:left-auto md:bottom-4 md:right-4 md:w-80 [[data-order-sheet]_&]:bottom-auto [[data-order-sheet]_&]:top-[calc(env(safe-area-inset-top)+0.5rem)]"
     >
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} />
