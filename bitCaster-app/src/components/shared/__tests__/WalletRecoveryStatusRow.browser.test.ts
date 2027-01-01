@@ -271,6 +271,16 @@ function textContrast(element: HTMLElement): number {
   return (light! + 0.05) / (dark! + 0.05);
 }
 
+/** The rows of a list come up when it appears. A colour is read on a row that stands. */
+async function entered(): Promise<void> {
+  await Promise.all(
+    host!
+      .getAnimations({ subtree: true })
+      .filter((item) => item instanceof CSSAnimation && item.animationName.startsWith("enter-"))
+      .map((item) => item.finished.catch(() => undefined)),
+  );
+}
+
 function sellPanel(): ReactNode {
   return createElement(
     "div",
@@ -505,6 +515,7 @@ for (const locale of ["en", "ja"] as const) {
         );
       renderInShell(projected());
       flushSync(() => tab("funds").click());
+      await entered();
 
       const amount = host!.querySelector<HTMLElement>('[data-testid="fund-amount"]')!;
       const mutedColor = getComputedStyle(amount).color;
@@ -614,6 +625,7 @@ for (const locale of ["en", "ja"] as const) {
         fund.amount,
       );
       flushSync(() => tab("funds").click());
+      await entered();
 
       const amount = host!.querySelector<HTMLElement>('[data-testid="fund-amount"]')!;
       expect(amount.getAttribute("aria-busy")).toBe("true");
