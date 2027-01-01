@@ -282,14 +282,74 @@ describe("NotificationBell panel", () => {
       expect(bell).toHaveFocus();
     },
   );
+
+  it.each(["desktop", "mobile"] as const)(
+    "returns focus to the bell when the %s panel closes with its close button",
+    (variant) => {
+      render(<NotificationBell variant={variant} />);
+      const bell = screen.getByRole("button", { name: "Notifications" });
+      fireEvent.click(bell);
+      bell.blur();
+
+      fireEvent.click(screen.getByRole("button", { name: "Close notifications" }));
+
+      expect(screen.queryByTestId("notification-panel")).not.toBeInTheDocument();
+      expect(bell).toHaveFocus();
+    },
+  );
+
+  it("returns focus to the bell after a press outside the desktop panel", () => {
+    render(<NotificationBell />);
+    const bell = screen.getByRole("button", { name: "Notifications" });
+    fireEvent.click(bell);
+    bell.blur();
+
+    fireEvent.click(screen.getByTestId("notification-backdrop"));
+
+    expect(screen.queryByTestId("notification-panel")).not.toBeInTheDocument();
+    expect(bell).toHaveFocus();
+  });
+
+  it("shows the panel of a phone in a dialog, with the focus on its close button", () => {
+    render(<NotificationBell variant="mobile" />);
+    const bell = screen.getByRole("button", { name: "Notifications" });
+    fireEvent.click(bell);
+
+    // The dialog of the browser keeps the focus inside the panel.
+    const dialog = screen.getByRole<HTMLDialogElement>("dialog", { name: "Notifications" });
+    expect(dialog.open).toBe(true);
+    expect(dialog).toContainElement(screen.getByTestId("notification-panel"));
+    expect(dialog).not.toContainElement(bell);
+    expect(screen.getByRole("button", { name: "Close notifications" })).toHaveFocus();
+
+    // The browser sends this event for its own ways to close a dialog.
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(bell).toHaveFocus();
+  });
+
+  it("shows the desktop panel without a dialog, so the page stays in reach", () => {
+    render(<NotificationBell />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+
+    expect(screen.getByTestId("notification-panel")).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
 });
 
 describe("NotificationBell panel head and groups", () => {
   const DAY = 24 * 60 * 60 * 1000;
   const at = (id: string, occurredAt: number): Notification => ({
     ...positionClosed("position_won", id),
+    marketTitle: id,
     occurredAt,
   });
+  /** The entries of one group, each by the market title that its text quotes. */
+  const members = (group: string) =>
+    within(screen.getByRole("region", { name: group }))
+      .getAllByRole("listitem")
+      .map((entry) => /“(.+?)”/.exec(entry.textContent ?? "")?.[1]);
   const groupsShown = () =>
     screen
       .getAllByRole("region")
@@ -320,7 +380,7 @@ describe("NotificationBell panel head and groups", () => {
     },
   );
 
-  it("groups the entries by today, this week and earlier, by the local day", () => {
+  it("groups the entries by today, the last seven days and earlier, by the local day", () => {
     // 10:00 local time. Yesterday 23:59 is not today, also when it is less than 24 hours ago.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2027, 0, 10, 10, 0, 0));
@@ -339,9 +399,13 @@ describe("NotificationBell panel head and groups", () => {
 
     expect(groupsShown()).toEqual([
       ["Today", 2],
-      ["This week", 2],
+      ["Last 7 days", 2],
       ["Earlier", 2],
     ]);
+    expect(members("Today")).toEqual(["now", "midnight"]);
+    // With today these are seven days. The entry of one millisecond earlier is outside.
+    expect(members("Last 7 days")).toEqual(["yesterday", "six-days"]);
+    expect(members("Earlier")).toEqual(["seven-days", "old"]);
   });
 
   it("shows only the groups that have an entry, and clears all from the first one", () => {
@@ -373,7 +437,7 @@ describe("NotificationBell panel head and groups", () => {
     });
     openBell();
 
-    expect(groupsShown().map(([name]) => name)).toEqual(["今日", "今週", "それ以前"]);
+    expect(groupsShown().map(([name]) => name)).toEqual(["今日", "過去7日間", "それ以前"]);
     expect(screen.getByRole("button", { name: "通知設定" })).toBeVisible();
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Bell,
   Check,
@@ -29,6 +29,7 @@ import {
 import { requestTradeRetry } from "@/stores/tradeRetryRequest";
 import { useWalletStore } from "@/stores/wallet";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
+import { NativeDialog } from "@/components/shared/NativeDialog";
 import { MobileNavItem } from "./MobileNavItem";
 import { RefundLine } from "./TradeSteps";
 import { orderFailureReasonText } from "@/lib/orderFailureText";
@@ -59,15 +60,15 @@ const NOTIFICATION_SETTINGS_PATH = "/settings?category=notifications";
 const HEAD_BUTTON =
   "flex h-10 w-10 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white";
 
-const GROUPS = ["today", "thisWeek", "earlier"] as const;
+const GROUPS = ["today", "lastSevenDays", "earlier"] as const;
 type NotificationGroup = (typeof GROUPS)[number];
 
-/** Today starts at local midnight. This week is the six days before today. */
+/** Today starts at local midnight. With today, the six days before it are the last seven days. */
 function notificationGroup(occurredAt: number, now: Date): NotificationGroup {
   const day = (offset: number) =>
     new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset).getTime();
   if (occurredAt >= day(0)) return "today";
-  return occurredAt >= day(-6) ? "thisWeek" : "earlier";
+  return occurredAt >= day(-6) ? "lastSevenDays" : "earlier";
 }
 
 export function NotificationBell({ onNavigate, variant = "desktop" }: NotificationBellProps) {
@@ -76,6 +77,8 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
   const headingId = useId();
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setIsOpen(false), []);
   const unreadCount = useNotificationsStore(selectUnreadCount);
   const items = useNotificationsStore((s) => (isOpen ? s.items : EMPTY_ITEMS));
   const notices = useOrderFailureNotices((s) => (isOpen ? s.notices : NO_FAILURES));
@@ -111,13 +114,25 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setIsOpen(false);
-      triggerRef.current?.focus();
+      if (event.key === "Escape") close();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isOpen]);
+  }, [isOpen, close]);
+
+  // The panel of a phone covers the bell, so the focus starts on its close button.
+  // Every way to close the panel returns the focus to the bell.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (isOpen) {
+      wasOpen.current = true;
+      if (mobile) closeRef.current?.focus();
+      return;
+    }
+    if (!wasOpen.current) return;
+    wasOpen.current = false;
+    triggerRef.current?.focus();
+  }, [isOpen, mobile]);
 
   const groups = useMemo(() => {
     const now = new Date();
@@ -128,7 +143,7 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
   }, [items]);
 
   const handleNotificationClick = (n: Notification) => {
-    setIsOpen(false);
+    close();
     const href = notificationHref(n);
     if (href !== null && onNavigate) onNavigate(href);
   };
@@ -137,7 +152,7 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
   const handleRetry = (failure: OrderFailureNotice) => {
     const lock = locks?.[failure.operationId];
     if (lock === undefined) return;
-    setIsOpen(false);
+    close();
     requestTradeRetry(lock.retry);
     onNavigate?.(`/markets/${lock.retry.conditionId}`);
   };
@@ -216,97 +231,106 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
     </button>
   );
 
+  const panel = isOpen && (
+    <div
+      data-testid="notification-panel"
+      className={
+        mobile
+          ? "fixed inset-0 flex flex-col bg-slate-50 dark:bg-slate-950"
+          : "absolute right-0 mt-2 w-80 max-h-[70vh] bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 z-50 overflow-hidden flex flex-col"
+      }
+    >
+      <div
+        className={
+          mobile
+            ? "flex items-center gap-1 px-4 pb-2 pt-4"
+            : "flex items-center gap-1 border-b border-slate-200 py-2 pl-4 pr-2 dark:border-slate-700"
+        }
+      >
+        <h2
+          className={`min-w-0 flex-1 font-bold text-slate-900 dark:text-white ${
+            mobile ? "text-3xl" : "text-lg"
+          }`}
+        >
+          {t("nav.notifications")}
+        </h2>
+        <button
+          type="button"
+          onClick={() => {
+            close();
+            onNavigate?.(NOTIFICATION_SETTINGS_PATH);
+          }}
+          className={HEAD_BUTTON}
+          aria-label={t("notification.settings")}
+          title={t("notification.settings")}
+        >
+          <Settings className="h-[22px] w-[22px]" aria-hidden="true" />
+        </button>
+        <button
+          ref={closeRef}
+          type="button"
+          onClick={close}
+          className={HEAD_BUTTON}
+          aria-label={t("notification.close")}
+        >
+          <X className="h-[22px] w-[22px]" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="overflow-y-auto flex-1">
+        {items.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+            {t("notification.empty")}
+          </div>
+        ) : (
+          groups.map(({ group, entries }, index) => (
+            <section key={group} aria-labelledby={`${headingId}-${group}`}>
+              <div className="flex min-h-11 items-center justify-between gap-3 px-4 pt-2">
+                <h3
+                  id={`${headingId}-${group}`}
+                  className="text-sm font-semibold text-slate-500 dark:text-slate-400"
+                >
+                  {t(`notification.${group}`)}
+                </h3>
+                {index === 0 && (
+                  <button
+                    type="button"
+                    onClick={clear}
+                    className="-mr-2 rounded px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-100"
+                  >
+                    {t("common.clearAll")}
+                  </button>
+                )}
+              </div>
+              <ul className="divide-y divide-slate-200 dark:divide-white/10">
+                {entries.map(renderEntry)}
+              </ul>
+            </section>
+          ))
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div className="relative">
       {trigger}
-
-      {isOpen && (
-        <>
-          <div
-            className={mobile ? "fixed inset-0 z-[60]" : "fixed inset-0 z-40"}
-            onClick={() => setIsOpen(false)}
-          />
-          <div
-            data-testid="notification-panel"
-            className={
-              mobile
-                ? "fixed inset-x-0 bottom-0 top-14 z-[60] bg-slate-50 dark:bg-slate-950 flex flex-col"
-                : "absolute right-0 mt-2 w-80 max-h-[70vh] bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 z-50 overflow-hidden flex flex-col"
-            }
-          >
+      {panel &&
+        (mobile ? (
+          // A dialog of the browser: nothing behind the panel takes the focus.
+          <NativeDialog ariaLabel={t("nav.notifications")} onDismiss={close}>
+            {() => panel}
+          </NativeDialog>
+        ) : (
+          <>
             <div
-              className={
-                mobile
-                  ? "flex items-center gap-1 px-4 pb-2 pt-4"
-                  : "flex items-center gap-1 border-b border-slate-200 py-2 pl-4 pr-2 dark:border-slate-700"
-              }
-            >
-              <h2
-                className={`min-w-0 flex-1 font-bold text-slate-900 dark:text-white ${
-                  mobile ? "text-3xl" : "text-lg"
-                }`}
-              >
-                {t("nav.notifications")}
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  onNavigate?.(NOTIFICATION_SETTINGS_PATH);
-                }}
-                className={HEAD_BUTTON}
-                aria-label={t("notification.settings")}
-                title={t("notification.settings")}
-              >
-                <Settings className="h-[22px] w-[22px]" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                className={HEAD_BUTTON}
-                // The panel of a phone covers the button that opened it.
-                autoFocus={mobile}
-                aria-label={t("notification.close")}
-              >
-                <X className="h-[22px] w-[22px]" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="overflow-y-auto flex-1">
-              {items.length === 0 ? (
-                <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                  {t("notification.empty")}
-                </div>
-              ) : (
-                groups.map(({ group, entries }, index) => (
-                  <section key={group} aria-labelledby={`${headingId}-${group}`}>
-                    <div className="flex min-h-11 items-center justify-between gap-3 px-4 pt-2">
-                      <h3
-                        id={`${headingId}-${group}`}
-                        className="text-sm font-semibold text-slate-500 dark:text-slate-400"
-                      >
-                        {t(`notification.${group}`)}
-                      </h3>
-                      {index === 0 && (
-                        <button
-                          type="button"
-                          onClick={clear}
-                          className="-mr-2 rounded px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-slate-100"
-                        >
-                          {t("common.clearAll")}
-                        </button>
-                      )}
-                    </div>
-                    <ul className="divide-y divide-slate-200 dark:divide-white/10">
-                      {entries.map(renderEntry)}
-                    </ul>
-                  </section>
-                ))
-              )}
-            </div>
-          </div>
-        </>
-      )}
+              data-testid="notification-backdrop"
+              className="fixed inset-0 z-40"
+              onClick={close}
+            />
+            {panel}
+          </>
+        ))}
     </div>
   );
 }
