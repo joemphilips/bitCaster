@@ -31,6 +31,7 @@ In a narrow window, an open market has two actions at the bottom of its page, fo
 or **Long** and **Short**. A market with more outcomes has one **Trade** action.
 Each action opens the order form as a sheet. On a touch screen, you slide to confirm an order.
 In the sheet, a slider sets the part of your position that you sell.
+A Futures sale has the same slider in a wide window.
 
 ## Prices and market status
 
