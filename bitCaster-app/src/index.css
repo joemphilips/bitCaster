@@ -104,6 +104,41 @@
   }
 }
 
+@layer components {
+  /* A button, a row or a card gives way a little under a finger. */
+  .press {
+    @apply transition-transform duration-100 ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100;
+  }
+  /* The items of a list come up one after the other, the first screen in steps. */
+  .enter-list > * {
+    @apply animate-enter-rise;
+  }
+  .enter-list > :nth-child(2) {
+    animation-delay: 30ms;
+  }
+  .enter-list > :nth-child(3) {
+    animation-delay: 60ms;
+  }
+  .enter-list > :nth-child(4) {
+    animation-delay: 90ms;
+  }
+  .enter-list > :nth-child(5) {
+    animation-delay: 120ms;
+  }
+  .enter-list > :nth-child(n + 6) {
+    animation-delay: 150ms;
+  }
+}
+
+/* A user who asked for less motion sees each part at once in its place. */
+@media (prefers-reduced-motion: reduce) {
+  [class*='animate-enter-'],
+  [class*='animate-enter-']::backdrop,
+  .enter-list > * {
+    animation: none !important;
+  }
+}
+
 /* One thin app scroll bar in the product neutral tokens, for the page and for
    each scrolling panel. No element shows the default scroll bar of the browser. */
 @layer base {
