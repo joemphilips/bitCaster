@@ -190,7 +190,7 @@ Do not clear browser storage to resolve an uncertain payment or trade.
 **Restore with recovery phrase** accepts a 12-word or 24-word phrase.
 Choose **Log in with my Nostr key** to use your original key or its browser extension.
 If you lost the key, use a new browser profile. Choose **I lost my key**.
-You must acknowledge that a new key cannot restore your first-trade fee balance or creator identity.
+You must acknowledge that a new key cannot restore your prepaid fee balance or creator identity.
 **Create a new Nostr identity for this wallet** then generates a new key.
 
 After the app saves the pair, it automatically recovers funds and positions

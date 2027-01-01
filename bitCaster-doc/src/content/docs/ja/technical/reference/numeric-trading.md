@@ -1,6 +1,6 @@
 ---
 title: 数値マーケットの取引
-description: 数値マーケットの検索、インデックスの購読、HI と LO の売買、価格決定の記録の検証、ポジションの移動と換金の手順。
+description: 数値マーケットの検索、インデックスの購読、HI と LO の売買、価格決定の記録の検証、ポジションの継続と換金の手順。
 sidebar:
   order: 10
 ---
@@ -256,9 +256,9 @@ bitcaster-cli order fee-preview --market "${cid}-LO" --outcome LO --side Sell --
 bitcaster-cli order submit --market "${cid}-LO" --outcome LO --side Sell --price 490000 --amount-msat 1000000 --fee-consent-file sell.json
 ```
 
-## ポジションを次のマーケットへ移す
+## ポジションを継続する
 
-重複期間中に売りと買いを別々に行う操作をロールと呼びます。売却後に止まることもあります。
+アプリの**ポジションを継続する**に当たる操作です。CLI ではロールと呼び、重複期間中に売りと買いを別々に行います。売却後に止まることもあります。
 移動元のルートを指定します。どちらも終了予定時刻を迎えておらず、終了情報も結果もないことが条件です。
 両方が同じスロット（`n10` または `n20`）か、両方が 1x でなければなりません。
 両方の `currentConditionId` が後のマーケットを指す必要があります。

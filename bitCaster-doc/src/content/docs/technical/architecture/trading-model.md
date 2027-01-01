@@ -153,7 +153,7 @@ Zero, pending, unavailable, and changed-fee states remain explicit.
 Current fee consent is required before confirmation.
 
 The UI displays amounts in sats: 100 msat is 0.1 sats. The sats subtotal includes
-mint fees in sats and any **First-trade fee** for a Participation Score purchase
+mint fees in sats and any **Prepaid fee** for a Participation Score purchase
 at confirmation. Buy adds this subtotal to the quote. Sell shows gross proceeds
 and subtracts this subtotal to get net proceeds.
 Unused fee headroom is not a paid fee. If fee
@@ -257,7 +257,7 @@ Buy nothing if Score is disabled or `B >= R`. Otherwise, buy `R + 20 - B`
 Score for Futures or `max(T - B, 20 - B)` Score for ordinary orders.
 If the wallet cannot pay the purchase, the app asks for a top-up.
 
-The app limits the purchase to the confirmed first-trade fee. If the preview
+The app limits the purchase to the confirmed prepaid fee. If the preview
 cannot read Score, this limit is zero. If the shortfall `R - B` exceeds the
 limit, the app requests confirmation again before payment.
 Without a reviewed amount, the app buys only the shortfall.

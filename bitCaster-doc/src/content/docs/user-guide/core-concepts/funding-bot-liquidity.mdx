@@ -5,6 +5,8 @@ sidebar:
   order: 5
 ---
 
+import MarketChart from '../../../../components/MarketChart.astro';
+
 A market is only useful if there is someone to trade with. bitCaster can run a market-making bot for each market. The bot posts buy and sell orders, so traders can get in and out from the first minute. It needs money to do that, and funding is how it gets it.
 
 ## You don't get the funding back
@@ -28,6 +30,8 @@ If the market ends before your payment is used, the payment can be refused. In t
 ## What funding changes
 
 The bot starts with every outcome at equal odds. The more funding it has, the more shares it can offer near the current price, and the less a single trade moves that price.
+
+<MarketChart show="funding" />
 
 Funding does not set the market's price. The price you see always comes from the latest trade, so a market that has been funded but never traded still shows no price.
 

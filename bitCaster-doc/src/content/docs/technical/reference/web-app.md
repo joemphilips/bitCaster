@@ -66,7 +66,7 @@ wallet data in this browser and tells you to log in to see the values.
 Activity shows each completed on-chain deposit credit separately.
 For on-chain withdrawals, it shows `pending`, `completed` or `Failed`.
 The withdrawal amount excludes fees and change.
-Activity shows each credited Participation Score purchase as **First-trade fee**.
+Activity shows each credited Participation Score purchase as **Prepaid fee**.
 Each entry has kind `score_purchase` and status `completed`.
 
 ## Log in

@@ -1,0 +1,214 @@
+---
+// The charts of the guide pages about ordinary markets. Each one shows an example, not a measurement.
+// Both languages and both themes share one component.
+import RangeChart from './RangeChart.astro'
+import { exampleLine, type Point } from './rangeChart'
+
+interface Props {
+  show: 'price' | 'resolution' | 'funding'
+  lang?: 'en' | 'ja'
+}
+
+const { show, lang = 'en' } = Astro.props
+
+const copy = {
+  en: {
+    price: {
+      label: 'The price of a Yes share from the purchase to the result',
+      buy: 'Buy at 30%',
+      sell: 'Sell at 60%',
+      win: 'Yes wins: 1 sat',
+      caption: 'Example: you can sell on the way, or wait for the result.',
+    },
+    resolution: {
+      label: 'A market from its close to the payout',
+      trading: 'Trading',
+      waiting: 'Awaiting\nresolution',
+      resolved: 'Resolved',
+      win: 'Yes: 1 sat',
+      lose: 'No: 0',
+      close: 'Close',
+      result: 'Result',
+      caption: 'Example: the deadline comes first, and then the oracle signs Yes.',
+    },
+    funding: {
+      label: 'How a purchase moves the price with little and with more funding',
+      little: 'Little funding',
+      more: 'More funding',
+      start: '50% at the start',
+      shares: 'Shares bought →',
+      caption: 'With more funding, the same purchase moves the price less.',
+    },
+  },
+  ja: {
+    price: {
+      label: 'Yes のシェアの価格が、購入から結果まで動く様子',
+      buy: '30% で買う',
+      sell: '60% で売る',
+      win: 'Yes が当たり: 1 sat',
+      caption: '例: 途中で売ることも、結果を待つこともできます。',
+    },
+    resolution: {
+      label: 'マーケットのクローズから払い出しまで',
+      trading: '取引中',
+      waiting: '結果\n判定待ち',
+      resolved: '結果判定済み',
+      win: 'Yes: 1 sat',
+      lose: 'No: 0',
+      close: 'クローズ',
+      result: '結果',
+      caption: '例: 先に期限が来て、その後オラクルが Yes に署名した場合です。',
+    },
+    funding: {
+      label: '資金が少ないときと多いときの、購入による価格の動き',
+      little: '資金が少ない',
+      more: '資金が多い',
+      start: '最初は 50%',
+      shares: '買った枚数 →',
+      caption: '資金が多いほど、同じ枚数を買っても価格は動きにくくなります。',
+    },
+  },
+}[lang]
+
+const text = copy[show]
+const price = copy.price
+const resolution = copy.resolution
+const funding = copy.funding
+
+const priceLine = exampleLine(
+  [
+    [0, 42],
+    [14, 30],
+    [40, 47],
+    [58, 60],
+    [76, 52],
+    [100, 88],
+  ],
+  14,
+  9,
+)
+const closingLine = exampleLine(
+  [
+    [0, 45],
+    [25, 62],
+    [45, 74],
+  ],
+  14,
+  4,
+)
+// The price rule of the market maker, with a budget of 1 and of 3.
+const curve = (budget: number): Point[] =>
+  Array.from({ length: 41 }, (_, i) => [i * 2.5, 100 / (1 + Math.exp(-(i * 0.08) / budget))])
+---
+
+<figure class="market-chart not-content" aria-label={text.label}>
+  {
+    show === 'price' && (
+      <RangeChart
+        low={-4}
+        high={104}
+        ticks={[100, 50, 0]}
+        tickUnit="%"
+        height="14rem"
+        ranges={[{ from: 0, to: 100, low: 0, high: 100 }]}
+        lines={[
+          { points: priceLine },
+          {
+            points: [
+              [100, 88],
+              [100, 100],
+            ],
+          },
+        ]}
+        dots={[
+          [14, 30],
+          [58, 60],
+          [100, 100],
+        ]}
+        labels={[
+          { x: 14, value: 27, text: price.buy, side: 'below' },
+          { x: 58, value: 64, text: price.sell, side: 'above' },
+          { x: 97, value: 100, text: price.win, align: 'end', side: 'below' },
+        ]}
+      />
+    )
+  }
+  {
+    show === 'resolution' && (
+      <RangeChart
+        low={-18}
+        high={104}
+        ticks={[100, 50, 0]}
+        tickUnit="%"
+        height="15rem"
+        ranges={[{ from: 0, to: 100, low: 0, high: 100 }]}
+        lines={[
+          { points: closingLine },
+          {
+            points: [
+              [70, 100],
+              [100, 100],
+            ],
+          },
+          {
+            points: [
+              [70, 0],
+              [100, 0],
+            ],
+          },
+        ]}
+        times={[45, 70]}
+        dots={[
+          [70, 100],
+          [70, 0],
+        ]}
+        labels={[
+          { x: 22, value: 16, text: resolution.trading },
+          { x: 57.5, value: 50, text: resolution.waiting },
+          { x: 85, value: 50, text: resolution.resolved },
+          { x: 85, value: 97, text: resolution.win, side: 'below' },
+          { x: 85, value: 3, text: resolution.lose, side: 'above' },
+          { x: 44, value: -11, text: resolution.close, align: 'end' },
+          { x: 71, value: -11, text: resolution.result, align: 'start' },
+        ]}
+      />
+    )
+  }
+  {
+    show === 'funding' && (
+      <RangeChart
+        low={40}
+        high={104}
+        ticks={[100, 50]}
+        tickUnit="%"
+        height="14rem"
+        lines={[
+          { points: curve(1), tone: 'next' },
+          { points: curve(3), tone: 'now' },
+        ]}
+        dots={[[0, 50]]}
+        labels={[
+          { x: 50, value: 90, text: funding.little, align: 'end', side: 'above', tone: 'next' },
+          { x: 70, value: 64, text: funding.more, align: 'start', side: 'below', tone: 'now' },
+          { x: 3, value: 50, text: funding.start, align: 'start', side: 'below' },
+          { x: 100, value: 43, text: funding.shares, align: 'end' },
+        ]}
+      />
+    )
+  }
+  <figcaption>{text.caption}</figcaption>
+</figure>
+
+<style>
+  .market-chart {
+    margin-block: 1.5rem 2rem;
+  }
+
+  figcaption {
+    margin-top: 0.75rem;
+    color: var(--bc-muted);
+    font-size: var(--sl-text-sm);
+    line-height: 1.6;
+    text-align: center;
+  }
+</style>

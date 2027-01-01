@@ -1,0 +1,199 @@
+---
+// One chart: lines over time, and the ranges of the markets that follow them.
+// The shapes stretch with the page. Labels are real text and keep their size on a phone.
+// All positions are percentages: x from left to right, y as a value between `low` and `high`.
+import {
+  toPercent,
+  type ChartLabel,
+  type ChartLine,
+  type ChartRange,
+  type Point,
+} from './rangeChart'
+
+interface Props {
+  low: number
+  high: number
+  ranges?: ChartRange[]
+  lines: ChartLine[]
+  /** Values with a label at the left edge. */
+  ticks?: number[]
+  tickUnit?: string
+  /** Dots on a line. */
+  dots?: Point[]
+  /** Dashed vertical lines. */
+  times?: number[]
+  labels?: ChartLabel[]
+  height?: string
+}
+
+const {
+  low,
+  high,
+  ranges = [],
+  lines,
+  ticks = [],
+  tickUnit = '',
+  dots = [],
+  times = [],
+  labels = [],
+  height = '15rem',
+} = Astro.props
+
+const y = (value: number) => toPercent(value, low, high)
+const path = (points: readonly Point[]) =>
+  points.map(([x, value], i) => `${i ? 'L' : 'M'}${x} ${y(value).toFixed(2)}`).join('')
+---
+
+<div class:list={['chart', { ticks: ticks.length > 0 }]} style={`height:${height}`}>
+  <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+    {
+      ranges.map((r) => (
+        <g class={r.tone ?? 'now'}>
+          <rect x={r.from} width={r.to - r.from} y={y(r.high)} height={y(r.low) - y(r.high)} />
+          <path class="edge" d={`M${r.from} ${y(r.high)}H${r.to}M${r.from} ${y(r.low)}H${r.to}`} />
+        </g>
+      ))
+    }
+    {times.map((x) => <path class="time" d={`M${x} 0V100`} />)}
+    {lines.map((l) => <path class:list={['line', l.tone]} d={path(l.points)} />)}
+  </svg>
+  {
+    ticks.map((value) => (
+      <span class="tick" style={`top:${y(value)}%`}>
+        {value.toLocaleString('en-US')}
+        {tickUnit}
+      </span>
+    ))
+  }
+  {dots.map(([x, value]) => <span class="dot" style={`left:${x}%;top:${y(value)}%`} />)}
+  {
+    labels.map((l) => (
+      <span
+        class:list={['label', l.align ?? 'center', l.side ?? 'middle', l.tone]}
+        style={`left:${l.x}%;top:${y(l.value)}%`}
+      >
+        {l.text}
+      </span>
+    ))
+  }
+</div>
+
+<style>
+  .chart {
+    position: relative;
+  }
+
+  .chart.ticks {
+    margin-inline-start: 3rem;
+  }
+
+  svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+
+  rect {
+    fill: var(--tone);
+    fill-opacity: 0.12;
+  }
+
+  path {
+    fill: none;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .now {
+    --tone: var(--sl-color-accent);
+  }
+
+  .next {
+    --tone: var(--bc-amber);
+  }
+
+  .edge {
+    stroke: var(--tone);
+    stroke-width: 1.5;
+  }
+
+  .time {
+    stroke: var(--bc-muted);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+  }
+
+  .line {
+    stroke: var(--sl-color-white);
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+
+  .line.now,
+  .line.next {
+    stroke: var(--tone);
+  }
+
+  .tick,
+  .dot,
+  .label {
+    position: absolute;
+  }
+
+  .tick {
+    right: calc(100% + 0.5rem);
+    color: var(--bc-muted);
+    font-size: var(--sl-text-xs);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    transform: translateY(-50%);
+  }
+
+  .dot {
+    width: 0.75rem;
+    height: 0.75rem;
+    border: 2px solid var(--sl-color-black);
+    border-radius: 50%;
+    background: var(--sl-color-white);
+    transform: translate(-50%, -50%);
+  }
+
+  .label {
+    --dx: -50%;
+    --dy: -50%;
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-xs);
+    font-weight: 600;
+    line-height: 1.35;
+    text-align: center;
+    transform: translate(var(--dx), var(--dy));
+    white-space: pre;
+  }
+
+  .label.start {
+    --dx: 0;
+    text-align: start;
+  }
+
+  .label.end {
+    --dx: -100%;
+    text-align: end;
+  }
+
+  .label.above {
+    --dy: calc(-100% - 0.375rem);
+  }
+
+  .label.below {
+    --dy: 0.375rem;
+  }
+
+  .label.now {
+    color: var(--sl-color-accent);
+  }
+
+  .label.next {
+    color: var(--bc-amber);
+  }
+</style>

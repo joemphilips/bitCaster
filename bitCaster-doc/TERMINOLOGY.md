@@ -19,7 +19,7 @@ site gets another language.
 | Winning portfolio position                                    | Won                   | 当たり😋                   |
 | Losing portfolio position                                     | Lost                  | ハズレ😭                   |
 | Unit for a count of shares                                    | shares                | 枚                         |
-| Prepaid anti-spam fee in the app and user guide               | first-trade fee       | 初回取引手数料             |
+| Prepaid anti-spam fee in the app and user guide               | prepaid fee           | 前払い手数料               |
 | Release stage of the product                                  | beta                  | ベータ版                   |
 | The product category                                          | prediction market     | 予測市場                   |
 | One question that people trade on                             | market                | マーケット                 |
@@ -51,13 +51,13 @@ site gets another language.
 | Trade comments ranked by trade amount                         | Top comments          | トップコメント             |
 | Market page section that shows Top comments                   | Top traders' comments | トップトレーダーのコメント |
 | Section with the markets on real-world events                 | Predictions           | 予測                       |
-| Section with the markets on a price                           | Futures               | 先物                       |
+| Section with the markets on a number, such as a price         | Futures               | 先物                       |
 | Position that gains when the price rises                      | Long                  | Long                       |
 | Position that gains when the price falls                      | Short                 | Short                      |
 | How strongly a new position reacts to the price               | leverage              | レバレッジ                 |
 | Price that the oracle calculates from several exchanges       | index                 | インデックス               |
 | End of a market because the price reached its range edge      | early end             | 早期終了                   |
-| Sell in one market and buy in the next one                    | move to the next market | 次のマーケットへ移す       |
+| Sell in one market and buy in the next one                    | extend a position     | ポジションを継続する       |
 | Market type that combines several markets                     | combinatorial         | 多次元                     |
 | Party that runs bitCaster and moderates the market chat       | operator              | 運営者                     |
 | One-time dialog that shows a new secret for backup            | backup dialog         | バックアップダイアログ     |
@@ -71,7 +71,8 @@ available to assistive technology. Do not use an emoji as the only result cue.
 When changing a losing-position label, retain the warning that token deletion
 is irreversible.
 
-Use first-trade fee in English and 初回取引手数料 in Japanese in the app and user guide.
+Use prepaid fee in English and 前払い手数料 in Japanese in the app and user guide. Each
+trade uses a little of it, so do not call it a fee of the first trade.
 Keep Participation Score in both languages in the technical reference and CLI.
 There, use Score as the short form after the first use. Do not use Engine Score.
 Use Score deposit in English and Score のデポジット in Japanese for the Score that a

@@ -1,6 +1,6 @@
 ---
 title: Numeric trading
-description: Find a numeric market, follow the index, trade HI or LO, verify a receipt, move a position and redeem.
+description: Find a numeric market, follow the index, trade HI or LO, verify a receipt, extend a position and redeem.
 sidebar:
   order: 10
 ---
@@ -258,9 +258,9 @@ bitcaster-cli order fee-preview --market "${cid}-LO" --outcome LO --side Sell --
 bitcaster-cli order submit --market "${cid}-LO" --outcome LO --side Sell --price 490000 --amount-msat 1000000 --fee-consent-file sell.json
 ```
 
-## Move a position to the next market
+## Extend a position
 
-A roll uses separate sales and purchases during the overlap. It can stop after a sale.
+The app calls this **Extend position**. The CLI calls it a roll: separate sales and purchases during the overlap. It can stop after a sale.
 Use the source route. Both markets must be before their deadlines with no end or result.
 They must have the same slot `n10` or `n20`, or both a wide slot.
 Both `currentConditionId` values must point to the later market.

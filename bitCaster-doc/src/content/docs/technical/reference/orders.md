@@ -45,7 +45,7 @@ These limits do not remove wallet preparation or refund fees.
 Preparation can cost a fee even if no trade completes.
 
 The trade preview has one **Fees** summary with a collapsed breakdown.
-It shows one **Mint fee** row per asset. The **First-trade fee** row appears
+It shows one **Mint fee** row per asset. The **Prepaid fee** row appears
 only if confirmation requires a Participation Score purchase. The app includes
 the purchase amount in the sats subtotal and the Buy total. It subtracts the
 amount from gross Sell proceeds to show net proceeds. If prepaid Score covers
