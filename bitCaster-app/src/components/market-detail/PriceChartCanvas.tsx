@@ -120,7 +120,7 @@ export const PriceChartCanvas = memo(function PriceChartCanvas({
         parsing: false,
         normalized: false,
         events: [],
-        layout: { padding: { top: 12, right: 8, bottom: 0, left: 12 } },
+        layout: { padding: { top: 12, right: 8, bottom: 0, left: 0 } },
         plugins: {
           decimation: { enabled: false },
           legend: { display: false },
@@ -132,7 +132,7 @@ export const PriceChartCanvas = memo(function PriceChartCanvas({
             min: applied.domain.min,
             max: applied.domain.max,
             grid: { display: false },
-            border: { color: "#64748b" },
+            border: { display: false },
             ticks: {
               color: "#64748b",
               font: { size: 10 },
@@ -152,7 +152,7 @@ export const PriceChartCanvas = memo(function PriceChartCanvas({
             min: 0,
             max: 100,
             grid: { display: false },
-            border: { color: "#64748b" },
+            border: { display: false },
             ticks: {
               color: "#64748b",
               font: { size: 10 },

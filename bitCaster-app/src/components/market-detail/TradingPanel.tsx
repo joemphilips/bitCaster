@@ -1,5 +1,6 @@
 import type { MarketTradeRecoveryDisplay } from "@/hooks/useMarketTradeRecovery";
 import React, { useState, useRef, useEffect, useId } from "react";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useOtherMintSelected } from "@/hooks/useOtherMintSelected";
 import { MintSwitchNotice } from "@/components/shared/MintSwitchNotice";
 import { useSettingsStore } from "@/stores/settings";
@@ -38,6 +39,7 @@ import {
   marketUnitLabel,
   type MarketBaseAsset,
   normalizeMarketBaseAsset,
+  NUMERIC_MARKET_DIVISIBILITY,
   parseMarketDivisibility,
 } from "@bitcaster/client-sdk/marketUnits";
 import {
@@ -46,11 +48,16 @@ import {
 } from "@bitcaster/client-sdk/ctfRangeOrderFeeComposition";
 import { FUTURES_SIDE_TERM, OUTCOME_TERM } from "@/lib/outcomeTerms";
 import { TRADE_COMMENT_MAX_LENGTH } from "@bitcaster/client-sdk/tradeComment";
+import { NUMERIC_PRICE_TOLERANCE_SUBUNITS } from "@bitcaster/client-sdk/tradeTicket";
 import { DepositStep } from "@/components/market-creation/DepositStep";
 import { OutcomeLabel } from "@/components/shared/OutcomeLabel";
 import { ParticipationScoreHelp } from "@/components/shared/ParticipationScoreHelp";
 import { formatIndexValue, futuresSide, positionLeverage } from "@/lib/numericMarket";
 import { resolveOutcomeSets } from "@/lib/outcomeSets";
+import { NumberPad } from "./NumberPad";
+import { PartSlider } from "./PartSlider";
+import { SlideToConfirm } from "./SlideToConfirm";
+import { SpendSlider } from "./SpendSlider";
 import { tradeFeasibilityMessageKey } from "./tradeFeasibilityMessage";
 import { WalletRecoveryStatusRow } from "@/components/shared/WalletRecoveryStatusRow";
 import { useWalletProfileExpected, useWalletRecoveryStatus } from "@/hooks/useWalletRecoveryStatus";
@@ -125,6 +132,14 @@ interface TradingPanelProps {
   onFundingCredited?: () => void;
   onTradeMarketRefresh?: () => void;
   disabled?: boolean;
+  /** The form of a phone's sheet: one large amount with its own keys. */
+  sheet?: boolean;
+  /** The mark of the market in the sheet. */
+  sheetIcon?: React.ReactNode;
+  /** More choices below the amount of the sheet. It receives the stated sats. */
+  sheetExtra?: (spendSats: number) => React.ReactNode;
+  /** The sats that the form of another market stated. */
+  initialSpend?: number;
 }
 
 type TradingTab = TradeTab;
@@ -135,6 +150,8 @@ type TradingTab = TradeTab;
 const QUICK_SHARE_PRESETS = [100, 500, 1000, 5000];
 /** One share of a numeric market is 1,000 sats. */
 const NUMERIC_SHARE_PRESETS = [1, 10, 100];
+/** A purchase in a numeric market states the sats to pay. */
+const NUMERIC_SPEND_PRESETS = [1_000, 5_000, 10_000];
 const QUICK_SELL_PERCENTAGES = [25, 50, 75, 100];
 
 type SellOutcomeAvailability =
@@ -143,7 +160,7 @@ type SellOutcomeAvailability =
   | { status: "zero"; reserved: boolean; ownedShares: number | null }
   | { status: "available"; shares: number; ownedShares: number | null };
 
-function sellOutcomeAvailability(
+export function sellOutcomeAvailability(
   market: MarketDetail,
   sellHoldings: SellHoldingsState | undefined,
   selection: TradeSelection,
@@ -224,6 +241,7 @@ function ScrollableContainer({
   className?: string;
   groupName?: string;
 }) {
+  const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollUp, setCanScrollUp] = useState(false);
   const [canScrollDown, setCanScrollDown] = useState(false);
@@ -259,6 +277,7 @@ function ScrollableContainer({
     <div className={`relative group/${groupName}`}>
       {canScrollUp && (
         <button
+          aria-label={t("common.scrollUp")}
           onClick={(e) => scroll("up", e)}
           className="absolute left-1/2 -translate-x-1/2 -top-2 z-10 w-7 h-7 bg-white dark:bg-slate-800 shadow-lg rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 opacity-0 group-hover/scroll:opacity-100 transition-opacity border border-slate-200 dark:border-slate-700"
         >
@@ -277,6 +296,7 @@ function ScrollableContainer({
 
       {canScrollDown && (
         <button
+          aria-label={t("common.scrollDown")}
           onClick={(e) => scroll("down", e)}
           className="absolute left-1/2 -translate-x-1/2 -bottom-2 z-10 w-7 h-7 bg-white dark:bg-slate-800 shadow-lg rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 opacity-0 group-hover/scroll:opacity-100 transition-opacity border border-slate-200 dark:border-slate-700"
         >
@@ -423,6 +443,7 @@ function NumericOutcomes({
   positionsRestoring,
   onTradeSelect,
   disabled = false,
+  compact = false,
 }: {
   market: NumericMarketDetail;
   tradeSelection: TradeSelection | null;
@@ -431,6 +452,8 @@ function NumericOutcomes({
   positionsRestoring: boolean;
   onTradeSelect?: (selection: TradeSelection) => void;
   disabled?: boolean;
+  /** One line for each side: its name and its leverage. */
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   const isSell = tradeSide === "Sell";
@@ -453,19 +476,26 @@ function NumericOutcomes({
             disabled={disabled || (availability !== null && availability.status !== "available")}
             aria-pressed={tradeSelection?.side === side}
             onClick={() => onTradeSelect?.({ side })}
-            className={`rounded-xl border-2 p-4 transition-all ${
+            className={`rounded-xl border-2 transition-all ${compact ? "px-3 py-2" : "p-4"} ${
               tradeSelection?.side === side
                 ? selected
                 : `border-slate-200 dark:border-slate-700 ${idle}`
             }`}
           >
             <span
-              className={`mb-1 flex items-center justify-center gap-1 text-xs font-medium uppercase tracking-wider ${text}`}
+              className={`flex items-center justify-center gap-1 font-medium ${
+                compact ? "text-sm font-bold" : "mb-1 text-xs uppercase tracking-wider"
+              } ${text}`}
             >
               {label}
               <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              {compact && leverage !== null && (
+                <span className="ml-1 font-mono">{leverage.toFixed(2)}x</span>
+              )}
             </span>
-            <span className="block text-2xl font-bold text-slate-900 dark:text-white">
+            <span
+              className={`text-2xl font-bold text-slate-900 dark:text-white ${compact ? "hidden" : "block"}`}
+            >
               {price === null ? (
                 <span aria-label={t("trade.priceUnavailable")}>—</span>
               ) : (
@@ -477,7 +507,7 @@ function NumericOutcomes({
                 </>
               )}
             </span>
-            {leverage !== null && (
+            {!compact && leverage !== null && (
               <span className={`mt-1 block font-mono text-sm font-semibold ${text}`}>
                 {leverage.toFixed(2)}x
               </span>
@@ -653,6 +683,20 @@ function formatFeeAmount(
     default:
       throw new Error("Unsupported fee asset");
   }
+}
+
+/**
+ * The cash of a reviewed order with its fees: the most that a purchase pays,
+ * or the least that a sale brings.
+ */
+function reviewedCashSubunits(
+  isSell: boolean,
+  quotePaymentSubunits: string | number,
+  feeFacts: Parameters<typeof regularCtfRangeOrderFeeTotal>[0],
+  firstTradeFee: bigint,
+): bigint {
+  const fees = regularCtfRangeOrderFeeTotal(feeFacts) + firstTradeFee;
+  return BigInt(quotePaymentSubunits) + (isSell ? -fees : fees);
 }
 
 function previewReasonKey(reason: string, isSell: boolean): string {
@@ -945,12 +989,13 @@ function FokOrderPreviewSection({
     previewDenominator,
     isComplement,
   );
-  const cashFees = feeFacts == null ? null : regularCtfRangeOrderFeeTotal(feeFacts) + firstTradeFee;
   const quotePayment = response.quotePaymentSubunits;
-  const buyTotal =
-    !isSell && quotePayment != null && cashFees != null ? BigInt(quotePayment) + cashFees : null;
-  const sellNetProceeds =
-    isSell && quotePayment != null && cashFees != null ? BigInt(quotePayment) - cashFees : null;
+  const cash =
+    quotePayment != null && feeFacts != null
+      ? reviewedCashSubunits(isSell, quotePayment, feeFacts, firstTradeFee)
+      : null;
+  const buyTotal = isSell ? null : cash;
+  const sellNetProceeds = isSell ? cash : null;
   const winningPayout =
     !isSell &&
     Number.isSafeInteger(deliveredFaceAmountSubunits) &&
@@ -1115,6 +1160,10 @@ export function TradingPanel({
   onFundingCredited,
   onTradeMarketRefresh,
   disabled = false,
+  sheet = false,
+  sheetIcon,
+  sheetExtra,
+  initialSpend = 0,
 }: TradingPanelProps) {
   const { t } = useTranslation();
   const otherMintSelected = useOtherMintSelected();
@@ -1147,6 +1196,156 @@ export function TradingPanel({
     tradeAmount > 0 ? String(tradeAmount) : "",
   );
   const [isTradeAmountFocused, setIsTradeAmountFocused] = useState(false);
+  // A purchase in a numeric market states the sats to pay. The order itself has whole shares.
+  const sidePrice =
+    market.type === "numeric" && (tradeSelection?.side === "hi" || tradeSelection?.side === "lo")
+      ? market.quote[tradeSelection.side]
+      : null;
+  const spendMode = market.type === "numeric" && !isSell;
+  // A numeric market without its index, or without the price of the selected side.
+  const priceMissing =
+    market.type === "numeric" &&
+    (market.index === null || (tradeSelection != null && sidePrice === null));
+  const [spendText, setSpendText] = useState(initialSpend > 0 ? String(initialSpend) : "");
+  const spendSats = Number(spendText);
+  // The order may pay the price limit of each share, so the stated sats cover the limit.
+  const shareLimitPrice =
+    sidePrice === null
+      ? null
+      : Math.min(sidePrice + NUMERIC_PRICE_TOLERANCE_SUBUNITS, NUMERIC_MARKET_DIVISIBILITY - 1);
+  // The review of an order of one share: its fees, and all that it pays at that price.
+  // It holds for one market, one side and one first-order fee.
+  const [reviewOfOne, setReviewOfOne] = useState<{
+    key: string;
+    price: number;
+    fees: number;
+    cash: number;
+  } | null>(null);
+  const oneKey = JSON.stringify([
+    market.id,
+    tradeSelection?.side,
+    participationScore?.purchaseScore ?? 0,
+  ]);
+  const one = reviewOfOne?.key === oneKey ? reviewOfOne : null;
+  // The sats that buy one share: its price limit and the fees of the order. A review at
+  // this price that asked for more counts too, so the form asks for no second one.
+  const smallestSpend =
+    shareLimitPrice === null
+      ? 0
+      : Math.max(
+          Math.ceil((shareLimitPrice + (one?.fees ?? 0)) / 1_000),
+          one !== null && one.price === sidePrice ? Math.ceil(one.cash / 1_000) : 0,
+        );
+  const sharesFor = (sats: number) => {
+    if (shareLimitPrice === null || sats < smallestSpend) return 0;
+    return Math.floor((sats * 1_000) / shareLimitPrice);
+  };
+  const spendCostSats = sidePrice === null ? null : Math.ceil((tradeAmount * sidePrice) / 1_000);
+  // The shares that this form asked for. Zero from outside then means: sent, or cleared.
+  const asked = useRef(0);
+  const ask = (count: number) => {
+    asked.current = count;
+    if (count !== tradeAmount) onAmountChange?.(count);
+  };
+  // An order that another part of the app wrote, such as a repeated order, keeps its shares.
+  // The amount follows it until the person types one.
+  const [adopted, setAdopted] = useState(false);
+  // The effects of one commit read the newest value here.
+  const adoptedNow = useRef(false);
+  const adopt = (value: boolean) => {
+    adoptedNow.current = value;
+    setAdopted(value);
+  };
+  // The shares of the last commit: a change that this form did not ask for is the owner's.
+  const seenAmount = useRef(0);
+  const typeSpend = (text: string) => {
+    const next = text
+      .replace(/[^0-9]/g, "")
+      .replace(/^0+/, "")
+      .slice(0, 9);
+    adopt(false);
+    setSpendText(next);
+    ask(sharesFor(Number(next)));
+  };
+  const spendSide = useRef(tradeSelection?.side);
+  useEffect(() => {
+    const amountChanged = seenAmount.current !== tradeAmount;
+    seenAmount.current = tradeAmount;
+    if (!spendMode) return;
+    const sideChanged = spendSide.current !== tradeSelection?.side;
+    spendSide.current = tradeSelection?.side;
+    // New shares that this form did not ask for come from another part of the app.
+    const written = amountChanged && tradeAmount > 0 && tradeAmount !== asked.current;
+    if (written) {
+      asked.current = tradeAmount;
+      adopt(true);
+    }
+    if (adoptedNow.current) {
+      if (tradeAmount === 0) {
+        // Sent, or cleared.
+        asked.current = 0;
+        adopt(false);
+        setReviewOfOne(null);
+        return setSpendText("");
+      }
+      if ((written || sideChanged || spendText === "") && shareLimitPrice !== null)
+        setSpendText(String(Math.ceil((tradeAmount * shareLimitPrice) / 1_000)));
+      return;
+    }
+    if (spendText === "") return;
+    if (tradeAmount === 0 && asked.current > 0 && !sideChanged) {
+      // Sent, or cleared. The fees of the next order can differ.
+      asked.current = 0;
+      setReviewOfOne(null);
+      return setSpendText("");
+    }
+    // Without a price the order keeps its shares. The button says that the price is missing.
+    if (shareLimitPrice === null) return;
+    const affordable = sharesFor(spendSats);
+    // A higher price must not raise the payment above the stated amount. A lower price adds
+    // no share to an order: the person changes the amount for that. An amount that bought
+    // no share becomes an order when it buys one.
+    if (affordable < tradeAmount || asked.current === 0 || sideChanged) ask(affordable);
+  }, [spendMode, shareLimitPrice, smallestSpend, adopted, tradeSelection?.side, tradeAmount]);
+  // A sale ends the typed purchase.
+  useEffect(() => {
+    if (spendMode) return;
+    asked.current = 0;
+    adopt(false);
+    setReviewOfOne(null);
+    setSpendText("");
+  }, [spendMode]);
+  const sideLeverage =
+    market.type === "numeric" && sidePrice !== null ? positionLeverage(market, sidePrice) : null;
+  // The bound at which the selected side is worth nothing.
+  const zeroIndex =
+    market.type === "numeric" && (tradeSelection?.side === "hi" || tradeSelection?.side === "lo")
+      ? formatIndexValue(tradeSelection.side === "hi" ? market.loBound : market.hiBound, market)
+      : null;
+  const spendShown = spendText === "" ? "" : spendSats.toLocaleString();
+  // A digit has the width of "0". A separator is narrower.
+  const spendDigits = Math.max(1, spendText.length);
+  const spendWidth = `calc(${spendDigits}ch + ${(spendShown.length - spendText.length) * 0.3}em)`;
+  const coarsePointer = useMediaQuery("(pointer: coarse)");
+  const numericSheet = sheet && market.type === "numeric";
+  const spendSheet = numericSheet && spendMode;
+  // The sheet states why the market refuses the amount next to the amount, above the keypad.
+  const sheetRefusal =
+    spendSheet && tradeAmount > 0 && tradePreview?.status === "ready" ? tradeRefusal || null : null;
+  const sellSheet = sheet && isSell;
+  const shareSheet = sheet && !isSell && market.type !== "numeric";
+  const typeShares = (text: string) => {
+    const next = text
+      .replace(/[^0-9]/g, "")
+      .replace(/^0+/, "")
+      .slice(0, 9);
+    setTradeAmountText(next);
+    onAmountChange?.(next === "" ? 0 : Number(next));
+  };
+  const sharesShown = tradeAmount > 0 ? tradeAmount.toLocaleString() : "";
+  const sharesWidth = `calc(${Math.max(1, String(tradeAmount).length)}ch + ${
+    (sharesShown.length - String(tradeAmount).length) * 0.3
+  }em)`;
   // One status read keeps the status row and the Sell availability consistent.
   const recoveryStatus = useWalletRecoveryStatus();
   const recoveryDisplay = walletRecoveryDisplay({
@@ -1195,6 +1394,56 @@ export function TradingPanel({
     previewResponse?.fullFillAvailable === true &&
     feeConsentCurrent;
   const previewNeedsAttention = !!tradeSelection && tradeAmount > 0 && !previewIsFillable;
+  const reviewedQuotePayment = previewIsFillable ? previewResponse?.quotePaymentSubunits : null;
+  // With its fees: the most that this purchase pays, or the least that this sale brings.
+  const reviewedCash =
+    reviewedQuotePayment != null && tradeFeeFacts != null
+      ? reviewedCashSubunits(
+          isSell,
+          reviewedQuotePayment,
+          tradeFeeFacts,
+          BigInt(participationScore?.purchaseScore ?? 0) * 1_000n,
+        )
+      : null;
+  // A review may ask for more than the stated sats. Such an order cannot be confirmed.
+  const aboveSpend =
+    spendMode &&
+    !adopted &&
+    spendText !== "" &&
+    reviewedCash !== null &&
+    reviewedCash > BigInt(spendSats) * 1_000n;
+  // What a reviewed sale brings, in whole sats. Fees above its price leave nothing.
+  const saleSats = reviewedCash !== null && reviewedCash > 0n ? reviewedCash / 1_000n : 0n;
+  const saleBringsNothing =
+    isSell && market.type === "numeric" && reviewedCash !== null && reviewedCash <= 0n;
+  // The fees count against the stated sats too. An order above them gives up shares until it fits.
+  useEffect(() => {
+    if (!spendMode || reviewedCash === null || reviewedQuotePayment == null) return;
+    if (tradeAmount <= 0 || spendText === "") return;
+    if (tradeAmount === 1 && sidePrice !== null) {
+      const next = {
+        key: oneKey,
+        price: sidePrice,
+        fees: Number(reviewedCash - BigInt(reviewedQuotePayment)),
+        cash: Number(reviewedCash),
+      };
+      setReviewOfOne((last) =>
+        last !== null &&
+        last.key === next.key &&
+        last.price === next.price &&
+        last.fees === next.fees &&
+        last.cash === next.cash
+          ? last
+          : next,
+      );
+    }
+    const stated = BigInt(spendSats) * 1_000n;
+    if (reviewedCash <= stated) return;
+    if (adoptedNow.current) return setSpendText(String((reviewedCash + 999n) / 1_000n));
+    // Fewer shares until the order fits. The last share goes only after its own review.
+    const fitting = Number((BigInt(tradeAmount) * stated) / reviewedCash);
+    ask(tradeAmount === 1 ? 0 : Math.max(1, Math.min(tradeAmount - 1, fitting)));
+  }, [spendMode, reviewedCash, reviewedQuotePayment, tradeAmount, spendText, adopted]);
   const backingBlocked = walletReady && tradeFeasibility?.canBack === false;
   const backingBlockReason = tradeFeasibility?.reason ?? (isSell ? "outcome-tokens" : "funds");
   const backingBlockMessage = t(tradeFeasibilityMessageKey(backingBlockReason));
@@ -1207,6 +1456,10 @@ export function TradingPanel({
   }, [controlledTradeTab, tradeSide]);
 
   const selectTradeTab = (side: TradeSide) => {
+    // Sats of a purchase are no shares of a sale. The sheet starts each direction empty.
+    // The Liquidity tab keeps the direction that was open before it.
+    const from = activeTab === "Liquidity" ? tradeSide : activeTradeSide;
+    if (side !== from && (sheet || market.type === "numeric")) onAmountChange?.(0);
     setLocalActiveTab(side);
     onTradeTabChange?.(side);
     onTradeSideChange?.(side);
@@ -1261,7 +1514,11 @@ export function TradingPanel({
     if (isTradeSubmitting) return t("trade.submittingOrder");
     if (signerConnecting) return t("settings.nostrConnecting");
     if (!walletReady) return t("wallet.startTrading");
-    if (!tradeAmount || tradeAmount <= 0) return t("trade.enterAmount");
+    // A typed amount buys no share without a price. The button says why.
+    if (priceMissing && spendMode && spendText !== "" && tradeAmount <= 0)
+      return t("trade.priceUnavailable");
+    if (!tradeAmount || tradeAmount <= 0)
+      return t(spendMode ? "trade.enterSpend" : "trade.enterAmount");
     if (isSell && selectedSellAvailability?.status === "restoring") {
       // An unavailable recovery does not run, so its holdings are unavailable.
       // A running recovery, or one with limited coverage, keeps the disabled
@@ -1284,10 +1541,19 @@ export function TradingPanel({
     ) {
       return t("trade.feesLoading");
     }
-    if (market.type === "numeric" && market.index === null) return t("trade.priceUnavailable");
-    if (previewNeedsAttention && !buyNeedsTopUp && !previewRefused)
+    if (priceMissing) return t("trade.priceUnavailable");
+    if ((previewNeedsAttention && !buyNeedsTopUp && !previewRefused) || aboveSpend)
       return t("trade.previewLoading");
 
+    // The reviewed order states what it pays at most. Before the review, the price of its shares.
+    const spendAmount = reviewedCash !== null ? (reviewedCash + 999n) / 1_000n : spendCostSats;
+    if (spendMode && spendAmount !== null)
+      return t("trade.confirmSpend", { side: action.side, amount: spendAmount.toLocaleString() });
+    if (isSell && market.type === "numeric" && reviewedCash !== null)
+      return t("trade.confirmSellReceive", {
+        side: action.side,
+        amount: saleSats.toLocaleString(),
+      });
     return t(isSell ? "trade.confirmSell" : "trade.confirmBuy", action);
   };
 
@@ -1295,7 +1561,7 @@ export function TradingPanel({
     return (
       <div
         data-trading-panel
-        className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5"
+        className="p-5 lg:rounded-2xl lg:border lg:border-slate-200 lg:bg-white lg:dark:border-slate-700 lg:dark:bg-slate-800"
       >
         <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">
           {t("trade.title")}
@@ -1305,64 +1571,102 @@ export function TradingPanel({
     );
   }
 
+  const tabs = !tradingDisabled && (
+    <div
+      role="tablist"
+      aria-label={t("trade.title")}
+      className={
+        numericSheet
+          ? "flex shrink-0 rounded-full bg-slate-200/70 p-1 dark:bg-white/10"
+          : `mb-4 grid ${market.type === "numeric" ? "grid-cols-2" : "grid-cols-3"}`
+      }
+    >
+      {(["Buy", "Sell"] as const).map((side) => (
+        <button
+          key={side}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === side}
+          data-testid={`trade-tab-${side.toLowerCase()}`}
+          onClick={() => selectTradeTab(side)}
+          className={
+            numericSheet
+              ? `rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors ${
+                  activeTab === side
+                    ? "bg-white text-slate-900 shadow-sm dark:bg-slate-600 dark:text-white"
+                    : "text-slate-500 dark:text-slate-400"
+                }`
+              : `py-2.5 text-sm font-semibold transition-colors border-b-2 ${
+                  activeTab === side
+                    ? "text-slate-900 dark:text-white border-slate-900 dark:border-white"
+                    : "text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300"
+                }`
+          }
+        >
+          {t(`trade.${side.toLowerCase()}`)}
+        </button>
+      ))}
+      {market.type !== "numeric" && (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "Liquidity"}
+          data-testid="trade-tab-liquidity"
+          onClick={selectLiquidityTab}
+          className={`py-2.5 text-sm font-semibold transition-colors border-b-2 ${
+            activeTab === "Liquidity"
+              ? "text-slate-900 dark:text-white border-slate-900 dark:border-white"
+              : "text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300"
+          }`}
+        >
+          {t("market.liquidity")}
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <div
       data-trading-panel
-      className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5"
+      className="p-5 lg:rounded-2xl lg:border lg:border-slate-200 lg:bg-white lg:dark:border-slate-700 lg:dark:bg-slate-800"
     >
-      <div className="mb-4 flex items-baseline justify-between gap-3">
-        <h3 className="text-lg font-semibold text-slate-900 dark:text-white">{t("trade.title")}</h3>
-        {market.type === "numeric" && market.index !== null && (
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            {t("market.index")}{" "}
-            <span className="font-semibold text-slate-900 dark:text-white">
-              {formatIndexValue(market.index, market)}
-            </span>
-          </p>
-        )}
-      </div>
-
-      {!tradingDisabled && (
-        <div
-          role="tablist"
-          aria-label={t("trade.title")}
-          className={`mb-4 grid ${market.type === "numeric" ? "grid-cols-2" : "grid-cols-3"}`}
-        >
-          {(["Buy", "Sell"] as const).map((side) => (
-            <button
-              key={side}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === side}
-              data-testid={`trade-tab-${side.toLowerCase()}`}
-              onClick={() => selectTradeTab(side)}
-              className={`py-2.5 text-sm font-semibold transition-colors border-b-2 ${
-                activeTab === side
-                  ? "text-slate-900 dark:text-white border-slate-900 dark:border-white"
-                  : "text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300"
-              }`}
-            >
-              {t(`trade.${side.toLowerCase()}`)}
-            </button>
-          ))}
-          {market.type !== "numeric" && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "Liquidity"}
-              data-testid="trade-tab-liquidity"
-              onClick={selectLiquidityTab}
-              className={`py-2.5 text-sm font-semibold transition-colors border-b-2 ${
-                activeTab === "Liquidity"
-                  ? "text-slate-900 dark:text-white border-slate-900 dark:border-white"
-                  : "text-slate-500 dark:text-slate-400 border-transparent hover:text-slate-700 dark:hover:text-slate-300"
-              }`}
-            >
-              {t("market.liquidity")}
-            </button>
+      {numericSheet ? (
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            {sheetIcon}
+            <div className="min-w-0">
+              <h3 className="truncate text-lg font-semibold leading-tight text-slate-900 dark:text-white">
+                {market.title}
+              </h3>
+              {market.index !== null && (
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  {t("market.index")}{" "}
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    {formatIndexValue(market.index, market)}
+                  </span>
+                </p>
+              )}
+            </div>
+          </div>
+          {tabs}
+        </div>
+      ) : (
+        <div className="mb-4 flex items-baseline justify-between gap-3">
+          <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
+            {t("trade.title")}
+          </h3>
+          {market.type === "numeric" && market.index !== null && (
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              {t("market.index")}{" "}
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {formatIndexValue(market.index, market)}
+              </span>
+            </p>
           )}
         </div>
       )}
+
+      {!numericSheet && tabs}
 
       {activeTab !== "Liquidity" && tradeRecovery && tradeRecovery.stages.length > 0 && (
         <div
@@ -1441,6 +1745,7 @@ export function TradingPanel({
               positionsRestoring={positionsRestoring}
               onTradeSelect={onTradeSelect}
               disabled={tradingDisabled}
+              compact={sheet}
             />
           )}
           {market.type === "categorical" && (
@@ -1459,144 +1764,436 @@ export function TradingPanel({
 
       {/* Trade Form (shown when outcome selected) */}
       {!tradingDisabled && activeTab !== "Liquidity" && tradeSelection && (
-        <div className="mt-5 pt-5 border-t border-slate-200 dark:border-slate-700">
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-sm font-medium text-slate-600 dark:text-slate-400">
-              {t("trade.shares")}
-            </span>
-            <button
-              onClick={onTradeClear}
-              aria-label={t("common.cancel")}
-              disabled={tradingDisabled}
-              className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Sell-side balance shows outcome shares held. Buy-side wallet
-              balance is intentionally omitted from this panel. */}
-          {isSell && userHoldingShares != null && userHoldingShares !== sellShareLimit && (
-            <p className="text-xs text-slate-400 dark:text-slate-500 mb-2">
-              {t("trade.balanceShares", { count: userHoldingShares.toLocaleString() })}
-            </p>
-          )}
-          {isSell && selectedSellStatusMessage !== null && (
-            <p
-              role="status"
-              data-testid="sell-holding-status"
-              className={`mb-2 text-xs ${
-                selectedSellAmountUnavailable
-                  ? "text-amber-700 dark:text-amber-300"
-                  : "text-slate-500 dark:text-slate-400"
-              }`}
-            >
-              {selectedSellStatusMessage}
-            </p>
-          )}
-          <p className="text-xs text-slate-400 dark:text-slate-500 mb-2">
-            {t(fullPayoutIndex === null ? "trade.wholeShareValue" : "trade.numericShareValue", {
-              amount: wholeShareLabel,
-            })}
-          </p>
-
-          {/* Shares Input — one displayed share maps to a market-divisibility
-              conditional-token face lot at the protocol boundary. No ₿ prefix:
-              this is a share count, not a sats amount. */}
-          <div className="relative mb-3">
-            <input
-              data-testid="trade-amount-input"
-              aria-label={t("trade.shares")}
-              type="number"
-              disabled={tradingDisabled}
-              value={tradeAmountText}
-              onChange={(e) => {
-                const next = e.target.value;
-                setTradeAmountText(next);
-                const parsed = Number(next);
-                if (Number.isFinite(parsed) && parsed > 0) {
-                  onAmountChange?.(Math.max(1, Math.round(parsed)));
-                } else if (next.trim() === "") {
-                  onAmountChange?.(0);
-                }
-              }}
-              onFocus={() => setIsTradeAmountFocused(true)}
-              onBlur={() => {
-                setIsTradeAmountFocused(false);
-                handleShareAmountBlur();
-              }}
-              step={1}
-              min={1}
-              placeholder="1"
-              className="w-full pl-4 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-
-          {/* Quick Amount / Percentage Buttons */}
-          <div className="flex gap-2 mb-4">
-            {isSell
-              ? QUICK_SELL_PERCENTAGES.map((pct) => {
-                  const calculatedAmount =
-                    sellShareLimit === null ? 0 : Math.floor((sellShareLimit * pct) / 100);
-                  return (
+        <div
+          className={sheet ? "mt-4" : "mt-5 border-t border-slate-200 pt-5 dark:border-slate-700"}
+        >
+          {spendSheet ? (
+            <div className="mb-3">
+              <p className="text-center text-sm text-slate-500 dark:text-slate-400">
+                {t("trade.spend")}
+              </p>
+              <label className="mt-1 flex items-baseline justify-center gap-2">
+                <input
+                  data-testid="trade-spend-input"
+                  aria-label={t("trade.spend")}
+                  type="text"
+                  inputMode="none"
+                  disabled={tradingDisabled}
+                  value={spendShown}
+                  onChange={(e) => typeSpend(e.target.value)}
+                  onFocus={() => setIsTradeAmountFocused(true)}
+                  onBlur={() => setIsTradeAmountFocused(false)}
+                  placeholder="0"
+                  style={{ width: spendWidth }}
+                  className="min-w-0 bg-transparent p-0 text-center text-5xl font-bold tabular-nums [@media(max-height:780px)]:text-4xl tracking-tight text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-slate-600"
+                />
+                <span className="text-xl font-medium text-slate-500 dark:text-slate-400">sats</span>
+              </label>
+              {sheetExtra && (
+                <div className="mt-3 flex justify-center">{sheetExtra(spendSats)}</div>
+              )}
+              <dl
+                data-testid="trade-position"
+                className="mt-4 grid [@media(max-height:780px)]:mt-2 grid-cols-2 gap-x-4 text-sm"
+              >
+                <div>
+                  <dt className="text-xs text-slate-500 dark:text-slate-400">
+                    {t("trade.zeroAt")}
+                  </dt>
+                  <dd
+                    data-testid="trade-zero-at"
+                    className="font-mono font-semibold text-slate-900 dark:text-white"
+                  >
+                    {zeroIndex ?? "—"}
+                  </dd>
+                </div>
+                <div className="text-right">
+                  <dt className="text-xs text-slate-500 dark:text-slate-400">
+                    {t("trade.position")}
+                  </dt>
+                  <dd className="font-mono font-semibold text-slate-900 dark:text-white">
+                    {sideLeverage !== null && spendCostSats !== null && tradeAmount > 0
+                      ? `${Math.round(spendCostSats * sideLeverage).toLocaleString()} sats`
+                      : "—"}
+                    {sideLeverage !== null && (
+                      <span className="ml-2 text-slate-500 dark:text-slate-400">
+                        {sideLeverage.toFixed(2)}x
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+              <div className="mt-3">
+                <SpendSlider
+                  baseAsset={baseAsset}
+                  spendSats={Number.isFinite(spendSats) ? spendSats : 0}
+                  tone={tradeSelection?.side === "lo" ? "rgb(239 68 68)" : "rgb(16 185 129)"}
+                  disabled={tradingDisabled}
+                  onPick={(sats) => typeSpend(String(sats))}
+                >
+                  {tradeAmount > 0 && (
+                    <span className="font-mono">
+                      {t("trade.shareCount", {
+                        count: tradeAmount,
+                        formattedCount: tradeAmount.toLocaleString(),
+                      })}
+                    </span>
+                  )}
+                </SpendSlider>
+              </div>
+              {sidePrice !== null && spendText !== "" && tradeAmount === 0 && (
+                <p
+                  data-testid="trade-spend-minimum"
+                  className="mt-2 text-center text-sm text-slate-500"
+                >
+                  {t("trade.spendMinimum", {
+                    amount: smallestSpend.toLocaleString(),
+                  })}
+                </p>
+              )}
+              {sheetRefusal !== null && (
+                <div className="mt-2 text-center text-sm text-amber-700 dark:text-amber-300">
+                  <span role="status" data-testid="trade-sheet-refusal">
+                    {sheetRefusal}
+                  </span>
+                  {tradePreview?.refresh && (
                     <button
-                      key={pct}
-                      data-testid={`trade-sell-percentage-${pct}`}
-                      disabled={
-                        tradingDisabled || sellShareLimit === null || calculatedAmount === 0
+                      type="button"
+                      data-testid="trade-sheet-refusal-retry"
+                      className="ml-2 underline"
+                      onClick={tradePreview.refresh}
+                    >
+                      {t("trade.refreshQuote")}
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="mt-2">
+                <NumberPad value={spendText} onChange={typeSpend} disabled={tradingDisabled} />
+              </div>
+            </div>
+          ) : shareSheet ? (
+            <div className="mb-3">
+              <p className="text-center text-sm text-slate-500 dark:text-slate-400">
+                {t("trade.shares")}
+              </p>
+              <label className="mt-1 flex items-baseline justify-center gap-2">
+                <input
+                  data-testid="trade-amount-input"
+                  aria-label={t("trade.shares")}
+                  type="text"
+                  inputMode="none"
+                  disabled={tradingDisabled}
+                  value={sharesShown}
+                  onChange={(e) => typeShares(e.target.value)}
+                  placeholder="0"
+                  style={{ width: sharesWidth }}
+                  className="min-w-0 bg-transparent p-0 text-center text-5xl font-bold tabular-nums [@media(max-height:780px)]:text-4xl tracking-tight text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-slate-600"
+                />
+                <span className="text-xl font-medium text-slate-500 dark:text-slate-400">
+                  {t("trade.shareUnit")}
+                </span>
+              </label>
+              <p className="mt-2 text-center text-xs text-slate-400 dark:text-slate-500">
+                {t("trade.wholeShareValue", { amount: wholeShareLabel })}
+              </p>
+              <div className="mt-2">
+                <NumberPad
+                  value={tradeAmount > 0 ? String(tradeAmount) : ""}
+                  onChange={typeShares}
+                  disabled={tradingDisabled}
+                />
+              </div>
+            </div>
+          ) : sellSheet ? (
+            <div className="mb-4">
+              <p className="text-center text-sm text-slate-500 dark:text-slate-400">
+                {t(market.type === "numeric" ? "trade.receive" : "trade.shares")}
+              </p>
+              <p className="mt-1 text-center text-5xl font-bold tabular-nums [@media(max-height:780px)]:text-4xl tracking-tight text-slate-900 dark:text-white">
+                {/* The reviewed sale states what it brings at least. Before, an estimate. */}
+                <span
+                  data-testid="trade-sell-value"
+                  className={
+                    market.type === "numeric" && tradeAmount > 0 && reviewedCash === null
+                      ? "text-slate-400 dark:text-slate-500"
+                      : ""
+                  }
+                >
+                  {market.type !== "numeric"
+                    ? tradeAmount.toLocaleString()
+                    : reviewedCash !== null
+                      ? saleSats.toLocaleString()
+                      : sidePrice === null
+                        ? "—"
+                        : Math.floor((tradeAmount * sidePrice) / 1_000).toLocaleString()}
+                </span>
+                <span className="ml-2 text-xl font-medium tracking-normal text-slate-500 dark:text-slate-400">
+                  {market.type === "numeric" ? "sats" : t("trade.shareUnit")}
+                </span>
+              </p>
+              {sellShareLimit !== null && sellShareLimit > 0 && (
+                <p
+                  data-testid="trade-sell-part"
+                  className="mt-2 text-center text-sm text-slate-500 dark:text-slate-400"
+                >
+                  {t("trade.positionPart", {
+                    part: Math.min(100, Math.round((tradeAmount / sellShareLimit) * 100)),
+                  })}
+                  {" · "}
+                  <span className="font-mono">
+                    {tradeAmount.toLocaleString()} / {sellShareLimit.toLocaleString()}
+                  </span>{" "}
+                  {t("trade.shares")}
+                </p>
+              )}
+              {selectedSellStatusMessage !== null && (
+                <p
+                  role="status"
+                  data-testid="sell-holding-status"
+                  className={`mt-2 text-center text-xs ${
+                    selectedSellAmountUnavailable
+                      ? "text-amber-700 dark:text-amber-300"
+                      : "text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  {selectedSellStatusMessage}
+                </p>
+              )}
+              <div className="mt-4">
+                <PartSlider
+                  part={
+                    sellShareLimit !== null && sellShareLimit > 0
+                      ? Math.min(100, (tradeAmount / sellShareLimit) * 100)
+                      : 0
+                  }
+                  steps={Math.min(sellShareLimit || 100, 100)}
+                  tone={
+                    tradeSelection?.side === "lo" || tradeSelection?.side === "no"
+                      ? "rgb(239 68 68)"
+                      : "rgb(16 185 129)"
+                  }
+                  label={t("trade.sellPart")}
+                  testId="trade-sell-slider"
+                  disabled={tradingDisabled || sellShareLimit === null || sellShareLimit === 0}
+                  onChange={(part) =>
+                    onAmountChange?.(Math.round(((sellShareLimit ?? 0) * part) / 100))
+                  }
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center justify-between mb-1">
+                <span className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                  {t(spendMode ? "trade.spend" : "trade.shares")}
+                </span>
+                <button
+                  onClick={onTradeClear}
+                  aria-label={t("common.cancel")}
+                  disabled={tradingDisabled}
+                  className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Sell-side balance shows outcome shares held. Buy-side wallet
+                  balance is intentionally omitted from this panel. */}
+              {isSell && userHoldingShares != null && userHoldingShares !== sellShareLimit && (
+                <p className="text-xs text-slate-400 dark:text-slate-500 mb-2">
+                  {t("trade.balanceShares", { count: userHoldingShares.toLocaleString() })}
+                </p>
+              )}
+              {isSell && selectedSellStatusMessage !== null && (
+                <p
+                  role="status"
+                  data-testid="sell-holding-status"
+                  className={`mb-2 text-xs ${
+                    selectedSellAmountUnavailable
+                      ? "text-amber-700 dark:text-amber-300"
+                      : "text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  {selectedSellStatusMessage}
+                </p>
+              )}
+              {!spendMode && (
+                <p className="text-xs text-slate-400 dark:text-slate-500 mb-2">
+                  {t(
+                    fullPayoutIndex === null ? "trade.wholeShareValue" : "trade.numericShareValue",
+                    {
+                      amount: wholeShareLabel,
+                    },
+                  )}
+                </p>
+              )}
+
+              {/* Shares Input — one displayed share maps to a market-divisibility
+                  conditional-token face lot at the protocol boundary. No ₿ prefix:
+                  this is a share count, not a sats amount. */}
+              {spendMode ? (
+                <div className="relative mb-3">
+                  <input
+                    data-testid="trade-spend-input"
+                    aria-label={t("trade.spend")}
+                    type="text"
+                    inputMode="numeric"
+                    disabled={tradingDisabled}
+                    value={spendText}
+                    onChange={(e) => typeSpend(e.target.value)}
+                    onFocus={() => setIsTradeAmountFocused(true)}
+                    onBlur={() => setIsTradeAmountFocused(false)}
+                    placeholder="0"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-4 pr-16 font-mono text-2xl font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                  <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500 dark:text-slate-400">
+                    sats
+                  </span>
+                </div>
+              ) : (
+                <div className="relative mb-3">
+                  <input
+                    data-testid="trade-amount-input"
+                    aria-label={t("trade.shares")}
+                    type="number"
+                    disabled={tradingDisabled}
+                    value={tradeAmountText}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setTradeAmountText(next);
+                      const parsed = Number(next);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        onAmountChange?.(Math.max(1, Math.round(parsed)));
+                      } else if (next.trim() === "") {
+                        onAmountChange?.(0);
                       }
-                      onClick={() => onAmountChange?.(calculatedAmount)}
-                      className={`flex-1 py-2 rounded-lg text-xs font-medium transition-colors ${
-                        tradeAmount === calculatedAmount && calculatedAmount > 0
-                          ? "bg-blue-500 text-white"
-                          : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600"
-                      }`}
-                    >
-                      {pct}%
-                    </button>
-                  );
-                })
-              : (market.type === "numeric" ? NUMERIC_SHARE_PRESETS : QUICK_SHARE_PRESETS).map(
-                  (shares) => (
-                    <button
-                      key={shares}
-                      disabled={tradingDisabled}
-                      onClick={() => onAmountChange?.(Math.round(tradeAmount || 0) + shares)}
-                      className="flex-1 py-2 rounded-lg text-xs font-medium transition-colors bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600"
-                    >
-                      +{shares}
-                    </button>
-                  ),
-                )}
-          </div>
+                    }}
+                    onFocus={() => setIsTradeAmountFocused(true)}
+                    onBlur={() => {
+                      setIsTradeAmountFocused(false);
+                      handleShareAmountBlur();
+                    }}
+                    step={1}
+                    min={1}
+                    placeholder="1"
+                    className="w-full pl-4 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              )}
+
+              {/* Quick Amount / Percentage Buttons */}
+              <div className="flex gap-2 mb-4">
+                {isSell
+                  ? QUICK_SELL_PERCENTAGES.map((pct) => {
+                      const calculatedAmount =
+                        sellShareLimit === null ? 0 : Math.floor((sellShareLimit * pct) / 100);
+                      return (
+                        <button
+                          key={pct}
+                          data-testid={`trade-sell-percentage-${pct}`}
+                          disabled={
+                            tradingDisabled || sellShareLimit === null || calculatedAmount === 0
+                          }
+                          onClick={() => onAmountChange?.(calculatedAmount)}
+                          className={`flex-1 py-2 rounded-lg text-xs font-medium transition-colors ${
+                            tradeAmount === calculatedAmount && calculatedAmount > 0
+                              ? "bg-blue-500 text-white"
+                              : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600"
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      );
+                    })
+                  : spendMode
+                    ? NUMERIC_SPEND_PRESETS.map((sats) => (
+                        <button
+                          key={sats}
+                          type="button"
+                          disabled={tradingDisabled}
+                          onClick={() =>
+                            typeSpend(String((Number.isFinite(spendSats) ? spendSats : 0) + sats))
+                          }
+                          className="flex-1 py-2 rounded-lg text-xs font-medium transition-colors bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600"
+                        >
+                          +{sats.toLocaleString()}
+                        </button>
+                      ))
+                    : (market.type === "numeric" ? NUMERIC_SHARE_PRESETS : QUICK_SHARE_PRESETS).map(
+                        (shares) => (
+                          <button
+                            key={shares}
+                            disabled={tradingDisabled}
+                            onClick={() => onAmountChange?.(Math.round(tradeAmount || 0) + shares)}
+                            className="flex-1 py-2 rounded-lg text-xs font-medium transition-colors bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600"
+                          >
+                            +{shares}
+                          </button>
+                        ),
+                      )}
+              </div>
+
+              {spendMode && sidePrice !== null && spendText !== "" && tradeAmount === 0 && (
+                <p data-testid="trade-spend-minimum" className="mb-4 text-sm text-slate-500">
+                  {t("trade.spendMinimum", {
+                    amount: smallestSpend.toLocaleString(),
+                  })}
+                </p>
+              )}
+              {spendMode && sideLeverage !== null && spendCostSats !== null && tradeAmount > 0 && (
+                <dl data-testid="trade-position" className="mb-3 space-y-1.5 px-1 text-sm">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400">{t("trade.position")}</dt>
+                    <dd className="font-mono font-semibold text-slate-900 dark:text-white">
+                      {Math.round(spendCostSats * sideLeverage).toLocaleString()} sats
+                      <span className="ml-2 text-slate-500 dark:text-slate-400">
+                        {sideLeverage.toFixed(2)}x
+                      </span>
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400">{t("trade.shares")}</dt>
+                    <dd className="font-mono text-slate-700 dark:text-slate-300">
+                      {t("trade.shareCount", {
+                        count: tradeAmount,
+                        formattedCount: tradeAmount.toLocaleString(),
+                      })}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+            </>
+          )}
 
           {/* The engine preview is authoritative for both market and limit FOK. */}
-          {tradeAmount > 0 && (
-            <FokOrderPreviewSection
-              key={JSON.stringify([
-                market.id,
-                activeTradeSide,
-                tradeSelection?.outcomeId,
-                tradeSelection?.side,
-              ])}
-              preview={tradePreview}
-              capacityPreview={tradeCapacityPreview}
-              divisibility={divisibility}
-              baseAsset={baseAsset}
-              deliveredFaceAmountSubunits={tradeAmount * divisibility}
-              feeFacts={tradeFeeFacts}
-              participationScore={participationScore}
-              feeConsentCurrent={feeConsentCurrent}
-              // The cost check needs the Nostr signer. Without it no check runs, and the
-              // "Start trading" action sets up the identity first.
-              feeCheckFailed={!walletReady || tradeFeasibility?.canBack === false}
-              suppressFundingHint={suppressFundingHint || isTradeSubmitting}
-              isSell={isSell}
-              isComplement={selectedTokenIsComplement}
-              fullPayoutIndex={fullPayoutIndex}
-              refusal={tradeRefusal}
-            />
-          )}
+          {sheetRefusal === null &&
+            (tradeAmount > 0 || (spendText !== "" && tradePreview?.status === "error")) && (
+              <FokOrderPreviewSection
+                key={JSON.stringify([
+                  market.id,
+                  activeTradeSide,
+                  tradeSelection?.outcomeId,
+                  tradeSelection?.side,
+                ])}
+                preview={tradePreview}
+                capacityPreview={tradeCapacityPreview}
+                divisibility={divisibility}
+                baseAsset={baseAsset}
+                deliveredFaceAmountSubunits={tradeAmount * divisibility}
+                feeFacts={tradeFeeFacts}
+                participationScore={participationScore}
+                feeConsentCurrent={feeConsentCurrent}
+                // The cost check needs the Nostr signer. Without it no check runs, and the
+                // "Start trading" action sets up the identity first.
+                feeCheckFailed={!walletReady || tradeFeasibility?.canBack === false}
+                suppressFundingHint={suppressFundingHint || isTradeSubmitting}
+                isSell={isSell}
+                isComplement={selectedTokenIsComplement}
+                fullPayoutIndex={fullPayoutIndex}
+                refusal={tradeRefusal}
+              />
+            )}
 
           {quoteRefreshWait && (
             <div
@@ -1752,10 +2349,15 @@ export function TradingPanel({
           )}
 
           {/* The desktop column scrolls in a short window, so the button stays in view. */}
-          <div className="lg:sticky lg:bottom-0 lg:-mx-5 lg:-mb-5 lg:rounded-b-2xl lg:bg-white lg:px-5 lg:pb-5 lg:pt-3 lg:dark:bg-slate-800">
-            <button
-              data-testid="trade-confirm"
-              onClick={() => {
+          <div
+            className={`lg:sticky lg:bottom-0 lg:-mx-5 lg:-mb-5 lg:rounded-b-2xl lg:bg-white lg:px-5 lg:pb-5 lg:pt-3 lg:dark:bg-slate-800 ${
+              sheet
+                ? "max-lg:sticky max-lg:bottom-0 max-lg:-mx-5 max-lg:-mb-5 max-lg:bg-white max-lg:px-5 max-lg:pb-5 max-lg:pt-3 max-lg:dark:bg-slate-900"
+                : ""
+            }`}
+          >
+            {(() => {
+              const confirm = () => {
                 if (tradingDisabled || commentTooLong) return;
                 if (!walletReady) {
                   onWalletRequired?.(tradeComment.trim() || undefined);
@@ -1766,10 +2368,11 @@ export function TradingPanel({
                   onTopUpRequired?.(comment || undefined);
                   return;
                 }
+                if (aboveSpend || saleBringsNothing) return;
                 const comment = tradeComment.trim();
                 onTradeConfirm?.(comment || undefined);
-              }}
-              disabled={
+              };
+              const blocked =
                 isTradeSubmitting ||
                 signerConnecting ||
                 tradingDisabled ||
@@ -1777,20 +2380,45 @@ export function TradingPanel({
                 selectedSellAmountUnavailable ||
                 (buyNeedsTopUp ? !onTopUpRequired : backingBlocked) ||
                 (walletReady && !buyNeedsTopUp && previewNeedsAttention) ||
-                (walletReady && (!tradeAmount || tradeAmount <= 0))
-              }
-              title={backingBlocked && !buyNeedsTopUp ? backingBlockMessage : undefined}
-              className={`w-full py-3 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed ${
-                !walletReady
-                  ? "bg-[#f7931a] hover:bg-[#e8850f] text-white"
-                  : "bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 text-white"
-              }`}
-            >
-              <span className="inline-flex items-center justify-center gap-2">
-                {isTradeSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                {getConfirmText()}
-              </span>
-            </button>
+                (walletReady && !buyNeedsTopUp && (priceMissing || aboveSpend)) ||
+                saleBringsNothing ||
+                (walletReady && (!tradeAmount || tradeAmount <= 0));
+              // The handle is the last step of an order. Set-up and top-up are ordinary buttons.
+              if (coarsePointer && walletReady && !buyNeedsTopUp)
+                return (
+                  <SlideToConfirm
+                    testId="trade-confirm"
+                    label={getConfirmText()}
+                    tone={
+                      tradeSelection?.side === "lo" || tradeSelection?.side === "no"
+                        ? "bg-red-500"
+                        : "bg-emerald-500"
+                    }
+                    disabled={blocked}
+                    busy={isTradeSubmitting}
+                    title={backingBlocked && !buyNeedsTopUp ? backingBlockMessage : undefined}
+                    onConfirm={confirm}
+                  />
+                );
+              return (
+                <button
+                  data-testid="trade-confirm"
+                  onClick={confirm}
+                  disabled={blocked}
+                  title={backingBlocked && !buyNeedsTopUp ? backingBlockMessage : undefined}
+                  className={`w-full py-3 rounded-xl font-semibold transition-colors disabled:cursor-not-allowed ${
+                    !walletReady
+                      ? "bg-[#f7931a] hover:bg-[#e8850f] text-white"
+                      : "bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 text-white"
+                  }`}
+                >
+                  <span className="inline-flex items-center justify-center gap-2">
+                    {isTradeSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {getConfirmText()}
+                  </span>
+                </button>
+              );
+            })()}
           </div>
         </div>
       )}

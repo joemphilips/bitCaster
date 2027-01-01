@@ -13,6 +13,7 @@ import {
   indexStepsPerSat,
   marketsOfAsset,
   numericMarketNow,
+  payoutNow,
   positionLeverage,
   rangeLeverage,
 } from "../numericMarket";
@@ -120,6 +121,46 @@ describe("the values of the index", () => {
     expect(positionLeverage(market, 0)).toBeNull();
   });
 
+  it("calculates what one share of each side would pay at the present index", () => {
+    const share = 1_000_000;
+    // The index is in the middle of the range.
+    expect(payoutNow(market, "hi", share)).toBe(500_000);
+    expect(payoutNow(market, "lo", share)).toBe(500_000);
+    // One quarter above the lower bound.
+    expect(payoutNow({ ...market, index: 950_000 }, "hi", share)).toBe(250_000);
+    expect(payoutNow({ ...market, index: 950_000 }, "lo", share)).toBe(750_000);
+    // Each side is rounded down, so the two sides pay one share or one unit less.
+    for (const index of [900_001, 933_333, 1_000_000, 1_099_999]) {
+      const hi = payoutNow({ ...market, index }, "hi", share)!;
+      const lo = payoutNow({ ...market, index }, "lo", share)!;
+      expect(hi).toBeGreaterThan(0);
+      expect(hi).toBeLessThan(share);
+      expect([share - 1, share]).toContain(hi + lo);
+    }
+  });
+
+  it("calculates the payout with the whole numbers of the mint", () => {
+    // A calculation with fractions gives 199,999 here, and the position would show 199 sats.
+    const range = { index: 800, loBound: 0, hiBound: 1_000 };
+    expect(payoutNow(range, "lo", 1_000_000)).toBe(200_000);
+    expect(payoutNow(range, "hi", 3_000_000)).toBe(2_400_000);
+  });
+
+  it.each([
+    ["at the lower bound", 900_000, 0, 1_000_000],
+    ["below the lower bound", 100_000, 0, 1_000_000],
+    ["at the upper bound", 1_100_000, 1_000_000, 0],
+    ["above the upper bound", 9_000_000, 1_000_000, 0],
+  ])("keeps the payout of a side inside one share %s", (_, index, hi, lo) => {
+    expect(payoutNow({ ...market, index }, "hi", 1_000_000)).toBe(hi);
+    expect(payoutNow({ ...market, index }, "lo", 1_000_000)).toBe(lo);
+  });
+
+  it("has no payout of a side without an index", () => {
+    expect(payoutNow({ ...market, index: null }, "hi", 1_000_000)).toBeNull();
+    expect(payoutNow({ ...market, index: null }, "lo", 1_000_000)).toBeNull();
+  });
+
   it("calculates the change of a day only from points that cover the day", () => {
     const day = 86_400_000;
     const last = { time: 10 * day, value: 1_100 };
@@ -148,6 +189,8 @@ describe("the values of the index", () => {
     const { data } = indexChartHistory(points, range, "7d");
     expect(data.map(({ price }) => price)).toEqual([0, 75, 100]);
     expect(indexAtPosition(75, range)).toBe(1_050_000);
+    // A point above the edge stands at the edge. Its value stays for the change of the range.
+    expect(data.map(({ value }) => value)).toEqual([900_000, 1_050_000, 1_200_000]);
   });
 
   it("fits the edges of a wide range to its points", () => {

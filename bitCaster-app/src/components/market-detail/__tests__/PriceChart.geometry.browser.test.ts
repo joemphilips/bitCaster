@@ -28,6 +28,8 @@ let observer: CanvasObserver | undefined;
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+// The line of one price: blue without a change in its range, green while it rises, red while it falls.
+const ONE_LINE_COLORS = ["#3b82f6", "#10b981", "#ef4444"];
 function RenderFixture({ fixture, committed }: { fixture: Fixture; committed: () => void }) {
   useEffect(committed, [fixture, committed]);
   // An opened comment with a valid author key renders a profile link, which needs a router.
@@ -39,7 +41,7 @@ async function renderFixture(fixture: Fixture, expectedMarkers = 10) {
     host.style.width = "1000px";
     document.body.append(host);
     observer = installCanvasObserver(host, {
-      colors: fixture.props.outcomes?.map((outcome) => outcome.color!) ?? ["#3b82f6"],
+      colors: fixture.props.outcomes?.map((outcome) => outcome.color!) ?? ONE_LINE_COLORS,
     });
     root = createRoot(host);
   }
@@ -204,7 +206,8 @@ function lineVertices(line: CanvasDraw) {
   expect(line.commands.every((command) => command.type === "M" || command.type === "L")).toBe(true);
   return line.commands;
 }
-function expectBlueInkAt(point: { x: number; y: number }) {
+/** Ink of a line at the point: a clear colour, which the grey of the axes is not. */
+function expectLineInkAt(point: { x: number; y: number }) {
   const canvas = host!.querySelector<HTMLCanvasElement>('[data-testid="price-chart-canvas"]')!;
   const rect = canvas.getBoundingClientRect();
   const sx = canvas.width / rect.width,
@@ -216,12 +219,8 @@ function expectBlueInkAt(point: { x: number; y: number }) {
     .getImageData(left, top, Math.ceil(4 * sx), Math.ceil(4 * sy)).data;
   let hasInk = false;
   for (let index = 0; index < pixels.length; index += 4) {
-    if (
-      pixels[index + 3] > 0 &&
-      pixels[index + 2] - pixels[index + 1] > 50 &&
-      pixels[index + 2] - pixels[index] > 80
-    )
-      hasInk = true;
+    const channels = [pixels[index], pixels[index + 1], pixels[index + 2]];
+    if (pixels[index + 3] > 0 && Math.max(...channels) - Math.min(...channels) > 80) hasInk = true;
   }
   expect(hasInk).toBe(true);
 }
@@ -247,11 +246,14 @@ function stepLineDistance(expected: { x: number; y: number }, line: CanvasDraw) 
 async function assertPointerAndStep(fixture: Fixture, lineIndex = 0) {
   await expect.poll(() => pointerError(fixture)).toBeLessThanOrEqual(1);
   const lines = currentLines();
-  const expectedColors = fixture.props.outcomes?.map((outcome) => outcome.color!.toLowerCase()) ?? [
-    "#3b82f6",
-  ];
-  expect([...new Set(lines.map((line) => line.color))].sort()).toEqual(expectedColors.sort());
-  const color = fixture.props.outcomes?.[lineIndex].color?.toLowerCase() ?? "#3b82f6";
+  const drawn = [...new Set(lines.map((line) => line.color))].sort();
+  const expectedColors = fixture.props.outcomes?.map((outcome) => outcome.color!.toLowerCase());
+  if (expectedColors) expect(drawn).toEqual(expectedColors.sort());
+  else {
+    expect(drawn).toHaveLength(1);
+    expect(ONE_LINE_COLORS).toContain(drawn[0]);
+  }
+  const color = fixture.props.outcomes?.[lineIndex].color?.toLowerCase() ?? drawn[0];
   const matching = lines.filter((line) => line.color === color);
   expect(matching.length).toBeGreaterThan(0);
   expect(
@@ -489,8 +491,8 @@ it.each(["rise", "fall", "duplicate-run"] as const)(
         ),
       ).toBe(true);
     }
-    expectBlueInkAt(projected[255]);
-    expectBlueInkAt(projected[256]);
+    expectLineInkAt(projected[255]);
+    expectLineInkAt(projected[256]);
     const vertices = lines.flatMap(lineVertices);
     expect(vertices.length).toBeGreaterThanOrEqual(expected.length);
     for (const point of expected) expect(vertices.some((vertex) => same(vertex, point))).toBe(true);
@@ -528,7 +530,7 @@ it("paints one native marker for a coincident run and clears it on replacement",
   const expected = expectedPointer(fixture);
   expect(Math.hypot(points[0].x - expected.x, points[0].y - expected.y)).toBeLessThanOrEqual(0.01);
   expect(points[0].r).toBeGreaterThan(0);
-  expectBlueInkAt(expected);
+  expectLineInkAt(expected);
   fixture.props.priceHistory = { timeframe: "all", data: [] };
   await renderFixture(fixture, 0);
   expect(observer!.snapshot().draws).toHaveLength(0);
@@ -1084,7 +1086,7 @@ it.each(["en", "ja"])(
     await renderFixture(fixture, 1);
     // A 320px page also needs its outer content gutters. Exercise the actual smaller plot.
     host!.style.width = "280px";
-    await expect.poll(() => plotRectangle().width).toBeLessThan(200);
+    await expect.poll(() => plotRectangle().width).toBeLessThan(220);
     await frame();
     await frame();
     host!.querySelector<HTMLButtonElement>('[data-testid="price-chart-comment-marker"]')!.click();

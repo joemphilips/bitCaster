@@ -82,6 +82,8 @@ export interface PricePoint {
   eventOrder: string;
   timestamp: string;
   price: number; // 0-100
+  /** The value that the chart shows at `price`, where the chart is no price from 0 to 100. */
+  value?: number;
   volume?: number;
   source?: "fill";
 }
@@ -312,10 +314,16 @@ export type SellHoldingsState =
 // =============================================================================
 
 export interface MarketDetailProps {
+  /** The mark at the left of the name. */
+  headerIcon?: ReactNode;
   /** The choice of the range on the page of an asset. */
   headerExtra?: ReactNode;
   /** The way to the market that took the place of an ended numeric market. */
   successorAction?: ReactNode;
+  /** More choices in the order form of a phone. It receives the stated sats. */
+  orderExtra?: (spendSats: number) => ReactNode;
+  /** The order form of a phone starts open, with the sats of another market's form. */
+  orderStart?: { sats: number } | null;
   /** The reason why a numeric market refuses this order now. */
   tradeRefusal?: string | null;
   /** The market data to display */

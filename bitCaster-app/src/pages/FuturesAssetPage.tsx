@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { FuturesListState } from "@/components/futures/FuturesListState";
+import { PageTopBar } from "@/components/shell/PageTopBar";
 import { RangePicker } from "@/components/futures/RangePicker";
 import { MarketDetail } from "@/components/market-detail";
 import { TopUpOverlay } from "@/components/market-detail/TopUpOverlay";
@@ -25,6 +26,15 @@ import { useFuturesStore } from "@/stores/futures";
 import { DEFAULT_MINT_URL } from "@/stores/wallet";
 import type { ChartTimeframe, NumericMarketDetail } from "@/types/market-detail";
 
+const MARKS: Record<FuturesAsset, { mark: string; tone: string }> = {
+  usd: { mark: "$", tone: "bg-emerald-600" },
+  eth: { mark: "Ξ", tone: "bg-indigo-600" },
+  gold: { mark: "Au", tone: "bg-amber-600" },
+};
+
+/** The order form of one range, carried to another range of the asset. */
+type CarriedOrder = { to: string; side: "hi" | "lo"; sats: number };
+
 /** One range of the asset, with its chart and its order form. */
 function FuturesMarket({
   asset,
@@ -32,12 +42,14 @@ function FuturesMarket({
   open,
   timeframe,
   onTimeframeChange,
+  carried,
 }: {
   asset: FuturesAsset;
   market: NumericMarketDetail;
   open: readonly NumericMarketDetail[];
   timeframe: ChartTimeframe;
   onTimeframeChange: (timeframe: ChartTimeframe) => void;
+  carried: RefObject<CarriedOrder | null>;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -47,11 +59,17 @@ function FuturesMarket({
   const { live } = verified;
   const terms = verified.market?.numeric;
   const history = useIndexHistory(asset, market.id, timeframe, live?.tick);
+  // A change of the leverage in the order form opens this range with the same form.
+  const [start] = useState(() => (carried.current?.to === market.id ? carried.current : null));
+  useEffect(() => {
+    carried.current = null;
+  }, [carried]);
   const trade = useNumericTrade({
     conditionId: market.id,
     title: futuresTitle(market.facts, t) ?? name,
     verified,
     mintUrl: DEFAULT_MINT_URL,
+    initialOutcome: start && (start.side === "hi" ? "HI" : "LO"),
   });
   const now = useMemo(
     () => ({
@@ -75,8 +93,11 @@ function FuturesMarket({
   const ended = end !== null;
   useEffect(() => void load(), [currentConditionId, ended, load]);
 
-  const show = (conditionId: string) =>
-    navigate(futuresPath(asset, conditionId), { replace: true });
+  // An order on its way keeps its form: another market would take its progress away.
+  const sending = trade.view.isTradeSubmitting === true;
+  const show = (conditionId: string) => {
+    if (!sending) navigate(futuresPath(asset, conditionId), { replace: true });
+  };
   return (
     <>
       <MarketDetail
@@ -85,8 +106,36 @@ function FuturesMarket({
         chartTimeframe={timeframe}
         onTimeframeChange={onTimeframeChange}
         onShare={onShare}
+        headerIcon={
+          <span
+            aria-hidden="true"
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-lg font-bold text-white ${MARKS[asset].tone}`}
+          >
+            {MARKS[asset].mark}
+          </span>
+        }
         headerExtra={
-          open.length > 0 && <RangePicker markets={open} selectedId={market.id} onSelect={show} />
+          open.length > 0 && (
+            <RangePicker markets={open} selectedId={market.id} disabled={sending} onSelect={show} />
+          )
+        }
+        orderStart={start}
+        orderExtra={(sats) =>
+          open.length > 1 && (
+            <RangePicker
+              markets={open}
+              selectedId={market.id}
+              idPrefix="order-range"
+              disabled={sending}
+              onSelect={(conditionId) => {
+                if (conditionId === market.id || sending) return;
+                const side = trade.view.tradeSelection?.side;
+                if (side === "hi" || side === "lo")
+                  carried.current = { to: conditionId, side, sats };
+                show(conditionId);
+              }}
+            />
+          )
         }
         successorAction={
           currentConditionId !== null &&
@@ -128,6 +177,7 @@ export function FuturesAssetPage() {
   // An older list can name a market that is no longer the current one of its range.
   const [fresh, setFresh] = useState(false);
   useEffect(() => void load().then(() => setFresh(true)), [load]);
+  const carried = useRef<CarriedOrder | null>(null);
 
   const open = useMemo(
     () => (markets && asset ? marketsOfAsset(markets, asset) : null),
@@ -168,13 +218,19 @@ export function FuturesAssetPage() {
         open={open ?? []}
         timeframe={timeframe}
         onTimeframeChange={setTimeframe}
+        carried={carried}
       />
     );
-  return market !== undefined ? (
-    <p role="status" className="p-12 text-center text-slate-500 dark:text-slate-400">
-      {t("futures.notFound")}
-    </p>
-  ) : (
-    <FuturesListState loading={requested !== null || !fresh} />
+  return (
+    <>
+      <PageTopBar fallback="/futures" />
+      {market !== undefined ? (
+        <p role="status" className="p-12 text-center text-slate-500 dark:text-slate-400">
+          {t("futures.notFound")}
+        </p>
+      ) : (
+        <FuturesListState loading={requested !== null || !fresh} />
+      )}
+    </>
   );
 }

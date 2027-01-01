@@ -145,9 +145,9 @@ export function CommentSection({
   };
 
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
+    <div>
       {/* Header */}
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700">
+      <div className="pb-2">
         <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
           {t("comment.title")}
           {!showUnavailable && (
@@ -162,6 +162,7 @@ export function CommentSection({
       <div className="relative group/comments">
         {canScrollUp && (
           <button
+            aria-label={t("common.scrollUp")}
             onClick={() => scroll("up")}
             className="absolute left-1/2 -translate-x-1/2 top-1 z-10 w-7 h-7 bg-white dark:bg-slate-800 shadow-lg rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 opacity-0 group-hover/comments:opacity-100 transition-opacity border border-slate-200 dark:border-slate-700"
           >
@@ -172,7 +173,7 @@ export function CommentSection({
         <div
           ref={scrollRef}
           onScroll={checkScroll}
-          className="p-4 max-h-96 space-y-2 overflow-y-auto scrollbar-hide"
+          className="max-h-96 space-y-2 overflow-y-auto scrollbar-hide"
           style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
         >
           {comments.length === 0 ? (
@@ -188,6 +189,7 @@ export function CommentSection({
 
         {canScrollDown && (
           <button
+            aria-label={t("common.scrollDown")}
             onClick={() => scroll("down")}
             className="absolute left-1/2 -translate-x-1/2 bottom-1 z-10 w-7 h-7 bg-white dark:bg-slate-800 shadow-lg rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 opacity-0 group-hover/comments:opacity-100 transition-opacity border border-slate-200 dark:border-slate-700"
           >

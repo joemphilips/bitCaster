@@ -83,7 +83,7 @@ export function RelatedMarkets({ markets, onMarketClick }: RelatedMarketsProps) 
   if (markets.length === 0) return null;
 
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5">
+    <div>
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
           {t("market.relatedMarkets")}
@@ -92,7 +92,7 @@ export function RelatedMarkets({ markets, onMarketClick }: RelatedMarketsProps) 
       </div>
 
       {/* Horizontal Scrollable List */}
-      <div className="flex gap-3 overflow-x-auto pb-2 -mx-5 px-5">
+      <div className="-mx-4 flex gap-3 overflow-x-auto px-4 pb-2 lg:mx-0 lg:px-0">
         {markets.map((market) => (
           <RelatedMarketCard
             key={market.id}

@@ -1,10 +1,17 @@
-import { outcomeDisplayName } from "@/lib/outcomeTerms";
+import { FUTURES_SIDE_TERM, OUTCOME_TERM, outcomeDisplayName } from "@/lib/outcomeTerms";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { MarketDetailProps, TradeTab } from "@/types/market-detail";
+import type {
+  MarketDetailProps,
+  SellHoldingsState,
+  TradeSelection,
+  TradeTab,
+} from "@/types/market-detail";
 import { useMarketState } from "@/hooks/useMarketState";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { MarketFacts } from "./MarketFacts";
 import { MarketHeader } from "./MarketHeader";
-import { TradingPanel } from "./TradingPanel";
+import { sellOutcomeAvailability, TradingPanel } from "./TradingPanel";
 import { PriceChart } from "./PriceChart";
 import { OrderBookSection } from "./OrderBookSection";
 import { ResolutionInfo } from "./ResolutionInfo";
@@ -14,8 +21,14 @@ import { superChatOutcomes } from "./commentTradePresentation";
 import { canonicalizeOutcomeSet } from "@/lib/outcomeSets";
 import { marketDetailResolutionState } from "@/lib/marketResolution";
 import { deriveExecutableOrderBook } from "./orderBookViewModel";
-import { formatIndex, formatIndexValue, indexAtPosition } from "@/lib/numericMarket";
-import { formatPricePercentage } from "@bitcaster/client-sdk/marketUnits";
+import {
+  formatIndex,
+  formatIndexValue,
+  indexAtPosition,
+  payoutNow,
+  positionLeverage,
+} from "@/lib/numericMarket";
+import { formatPricePercentage, parseMarketDivisibility } from "@bitcaster/client-sdk/marketUnits";
 
 function computeCurrentDisplay(
   market: MarketDetailProps["market"],
@@ -65,10 +78,128 @@ function yesNoOutcomes(market: MarketDetailProps["market"]) {
       ];
 }
 
+type PageTab = "overview" | "chat" | "comments" | "book";
+
+/** The actions of a phone, fixed at the bottom. Each opens the order form. */
+function MarketActions({
+  market,
+  sellHoldings,
+  onPick,
+  onSell,
+}: {
+  market: MarketDetailProps["market"];
+  sellHoldings?: SellHoldingsState;
+  onPick: (selection: TradeSelection | null) => void;
+  onSell: (selection: TradeSelection) => void;
+}) {
+  const { t } = useTranslation();
+  const face = parseMarketDivisibility(market.divisibility);
+  /** The shares of one side that the wallet can sell, as the value of the position. */
+  const held = (side: "hi" | "lo" | "yes" | "no") => {
+    const availability = sellOutcomeAvailability(market, sellHoldings, { side }, false);
+    if (availability.status !== "available") return null;
+    const payout =
+      market.type === "numeric" && (side === "hi" || side === "lo") && face !== null
+        ? payoutNow(market, side, availability.shares * face)
+        : null;
+    // Without an index the position has no value in sats. Its shares name it.
+    if (payout === null)
+      return t("trade.shareCount", {
+        count: availability.shares,
+        formattedCount: availability.shares.toLocaleString(),
+      });
+    return `${Math.floor(payout / 1_000).toLocaleString()} sats`;
+  };
+  const percent = (price: number | null) =>
+    market.latestConfirmedTradesValid === true && price != null
+      ? formatPricePercentage(price, market.divisibility)
+      : null;
+  // A Futures side shows its leverage: the person buys a position, not a count of shares.
+  const leverage = (price: number | null) => {
+    const value =
+      market.type === "numeric" && price !== null ? positionLeverage(market, price) : null;
+    return value === null ? null : `${value.toFixed(1)}x`;
+  };
+  const sides =
+    market.type === "numeric"
+      ? ([
+          { side: "hi", name: FUTURES_SIDE_TERM.hi, price: leverage(market.quote.hi) },
+          { side: "lo", name: FUTURES_SIDE_TERM.lo, price: leverage(market.quote.lo) },
+        ] as const)
+      : market.type === "yesno"
+        ? ([
+            { side: "yes", name: OUTCOME_TERM.yes, price: percent(market.currentOdds.yes) },
+            { side: "no", name: OUTCOME_TERM.no, price: percent(market.currentOdds.no) },
+          ] as const)
+        : null;
+  return (
+    <div
+      data-testid="market-actions"
+      className="fixed inset-x-0 bottom-0 z-30 bg-gradient-to-t from-slate-50 via-slate-50 to-transparent px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-6 dark:from-slate-950 dark:via-slate-950 lg:hidden"
+    >
+      {sides?.some(({ side }) => held(side) !== null) && (
+        <div className="mx-auto mb-2 flex max-w-md flex-wrap items-center gap-2 text-xs">
+          <span className="text-slate-500 dark:text-slate-400">{t("trade.position")}</span>
+          {sides.map(({ side, name }, index) => {
+            const value = held(side);
+            return (
+              value !== null && (
+                <button
+                  key={side}
+                  type="button"
+                  data-testid={`market-position-${side}`}
+                  onClick={() => onSell({ side })}
+                  className="flex h-8 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 font-semibold text-slate-900 dark:border-slate-600 dark:bg-slate-900 dark:text-white"
+                >
+                  <span className={index === 0 ? "text-emerald-500" : "text-red-500"}>{name}</span>
+                  <span className="font-mono">{value}</span>
+                  <span className="text-slate-500 dark:text-slate-400">{t("trade.sell")}</span>
+                </button>
+              )
+            );
+          })}
+        </div>
+      )}
+      <div className="mx-auto flex max-w-md gap-3">
+        {sides === null ? (
+          <button
+            type="button"
+            data-testid="market-action-trade"
+            onClick={() => onPick(null)}
+            className="h-12 flex-1 rounded-2xl bg-blue-600 text-base font-bold text-white active:bg-blue-700"
+          >
+            {t("trade.title")}
+          </button>
+        ) : (
+          sides.map(({ side, name, price }, index) => (
+            <button
+              key={side}
+              type="button"
+              data-testid={`market-action-${side}`}
+              onClick={() => onPick({ side })}
+              className={`flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl text-base font-bold text-white ${
+                index === 0
+                  ? "bg-emerald-500 active:bg-emerald-600"
+                  : "bg-red-500 active:bg-red-600"
+              }`}
+            >
+              {name}
+              {price !== null && <span className="text-sm font-medium opacity-90">{price}</span>}
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function MarketDetail({
   market,
+  headerIcon,
   headerExtra,
   successorAction,
+  orderExtra,
+  orderStart = null,
   tradeRefusal,
   chartTimeframe,
   tradeSelection,
@@ -119,6 +250,7 @@ export function MarketDetail({
   const { t, i18n } = useTranslation();
   const [localTradeTab, setLocalTradeTab] = useState<TradeTab>(tradeSide);
   const activeTradeTab = controlledTradeTab ?? localTradeTab;
+  const [sheetOpen, setSheetOpen] = useState(orderStart !== null);
   const previousMarketIdRef = useRef(market.id);
   useEffect(() => {
     if (previousMarketIdRef.current === market.id) return;
@@ -137,6 +269,7 @@ export function MarketDetail({
     setLocalTradeTab(tradeTabRequest.side);
     onTradeTabChange?.(tradeTabRequest.side);
     onTradeTabRequestApplied?.(tradeTabRequest);
+    setSheetOpen(true);
   }, [tradeTabRequest, onTradeTabChange, onTradeTabRequestApplied]);
   const outcomes =
     market.type === "categorical"
@@ -169,6 +302,55 @@ export function MarketDetail({
     setLocalTradeTab(tab);
     onTradeTabChange?.(tab);
   };
+
+  // A wide window shows the order form and the chat in a column at the right.
+  // A phone shows the form in a sheet and the chat as one part of the page.
+  const desktop = useMediaQuery("(min-width: 1024px)");
+  const pageTabs: PageTab[] = [
+    "overview",
+    ...(chatPanel && !desktop ? (["chat"] as const) : []),
+    ...(market.type !== "numeric" ? (["comments", "book"] as const) : []),
+  ];
+  const [pageTab, setPageTab] = useState<PageTab>("overview");
+  const activePageTab = pageTabs.includes(pageTab) ? pageTab : "overview";
+  const pageTabNames: Record<PageTab, string> = {
+    overview: t("market.tabs.overview"),
+    chat: t("market.tabs.chat"),
+    comments: t("market.tabs.comments"),
+    book: t("orderBook.title"),
+  };
+  // A wide window shows each part. A phone shows the part of the selected tab.
+  const part = (name: PageTab) => (activePageTab === name ? "" : "max-lg:hidden");
+  // A market that ended has no order form. Its page shows the end and the next market.
+  const sheetShown = sheetOpen && !desktop && !isTradingDisabled;
+  const direction = (side: "Buy" | "Sell") => {
+    // The shares of a purchase are not the shares of a sale.
+    if (activeTradeTab !== side) onAmountChange?.(0);
+    handleTradeTabChange(side);
+    if (tradeSide !== side) onTradeSideChange?.(side);
+  };
+  const openSheet = (selection: TradeSelection | null, side: "Buy" | "Sell" = "Buy") => {
+    direction(side);
+    if (selection) onTradeSelect?.(selection);
+    setSheetOpen(true);
+  };
+  const closeSheet = () => {
+    // An order on its way shows its progress, its stop and its result in the form.
+    if (isTradeSubmitting) return;
+    setSheetOpen(false);
+    // The buttons of the page show the prices of a purchase.
+    if (activeTradeTab === "Sell") direction("Buy");
+  };
+  const closeSheetNow = useRef(closeSheet);
+  closeSheetNow.current = closeSheet;
+  useEffect(() => {
+    if (!sheetShown) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeSheetNow.current();
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [sheetShown]);
 
   const tradingPanel = (
     <TradingPanel
@@ -210,91 +392,64 @@ export function MarketDetail({
       onFundingCredited={onFundingCredited}
       onTradeMarketRefresh={onTradeMarketRefresh}
       disabled={isTradingDisabled}
+      sheet={!desktop}
+      sheetIcon={headerIcon}
+      sheetExtra={orderExtra}
+      initialSpend={orderStart?.sats}
     />
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-900">
-      {/* Desktop Layout: keep the panel out of the main content flow so its
-          height does not stretch the gap between the header and chart. */}
-      <div className="max-w-7xl mx-auto">
-        <div className="relative p-4 lg:p-6">
-          {/* Header stays before the panel on mobile and occupies the first
-              column above the content on desktop. */}
-          <div className="order-1 space-y-6 lg:mr-[404px]">
-            <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-              <MarketHeader market={market} onShare={onShare} extra={headerExtra} />
-            </div>
+    // Between the phone and the wide window, the shell keeps no room for the fixed actions.
+    <div className={`mx-auto max-w-7xl ${isTradingDisabled ? "" : "md:max-lg:pb-28"}`}>
+      <div className="relative lg:p-6">
+        <div className="lg:mr-[404px]">
+          <MarketHeader market={market} onShare={onShare} icon={headerIcon} extra={headerExtra} />
 
-            {isResolved && (
+          {isResolved && (
+            <div className="mt-5 px-4 lg:px-0">
               <ResolutionInfo
                 resolution={market.resolution}
                 outcomes={market.type === "categorical" ? market.outcomes : undefined}
                 numeric={market.type === "numeric" ? market : undefined}
               />
-            )}
-
-            {isEffectivelyClosed && (
-              <div
-                role="status"
-                data-testid="market-closed-banner"
-                className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-200"
-              >
-                {market.type === "numeric" ? (
-                  <>
-                    <p className="font-semibold">
-                      {t(market.end?.early ? "market.earlyEndTitle" : "market.endTitle")}
-                    </p>
-                    {market.end && (
-                      <p>
-                        {t("market.endIndex", {
-                          index: formatIndex(market.end.index, market),
-                          time: new Date(market.end.indexTime).toLocaleString(i18n.language, {
-                            dateStyle: "medium",
-                            timeStyle: "short",
-                          }),
-                        })}
-                      </p>
-                    )}
-                    {successorAction}
-                  </>
-                ) : (
-                  <>
-                    <p className="font-semibold">{t("market.closedBannerTitle")}</p>
-                    <p>{t("market.closedBannerDescription")}</p>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div
-            className="order-2 mt-6 lg:absolute lg:top-6 lg:right-6 lg:bottom-6 lg:mt-0 lg:w-[380px]"
-            data-testid="trading-panel-responsive"
-          >
-            {/* On desktop, Trade and the chat share one sticky column of the
-                viewport height. Trade keeps its natural height and the chat
-                fills the rest. A short viewport scrolls the column. */}
-            <div
-              data-testid="market-side-column"
-              className="space-y-6 lg:sticky lg:top-[calc(var(--shell-header-height,4rem)+1.5rem)] lg:flex lg:h-[calc(100dvh-var(--shell-header-height,4rem)-3rem)] lg:flex-col lg:overflow-y-auto lg:overscroll-y-contain"
-            >
-              {/* The focusable region lets a keyboard scroll the desktop
-                  column. The column clips an outer outline, so the outline is
-                  inset. */}
-              <div
-                role="region"
-                aria-label={t("trade.title")}
-                tabIndex={0}
-                className="lg:shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-500"
-              >
-                {tradingPanel}
-              </div>
-              {chatPanel}
             </div>
-          </div>
+          )}
 
-          <div className="order-3 mt-6 space-y-6 lg:mr-[404px]">
+          {isEffectivelyClosed && (
+            <div
+              role="status"
+              data-testid="market-closed-banner"
+              className="mx-4 mt-4 rounded-xl bg-rose-500/10 px-4 py-3 text-sm text-rose-800 dark:text-rose-200 lg:mx-0"
+            >
+              {market.type === "numeric" ? (
+                <>
+                  <p className="font-semibold">
+                    {t(market.end?.early ? "market.earlyEndTitle" : "market.endTitle")}
+                  </p>
+                  {market.end && (
+                    <p>
+                      {t("market.endIndex", {
+                        index: formatIndex(market.end.index, market),
+                        time: new Date(market.end.indexTime).toLocaleString(i18n.language, {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        }),
+                      })}
+                    </p>
+                  )}
+                  {successorAction}
+                </>
+              ) : (
+                <>
+                  <p className="font-semibold">{t("market.closedBannerTitle")}</p>
+                  <p>{t("market.closedBannerDescription")}</p>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="mt-5">
             <PriceChart
               priceHistory={market.type === "numeric" ? market.indexHistory : market.priceHistory}
               chartTimeframe={chartTimeframe}
@@ -326,21 +481,60 @@ export function MarketDetail({
                       formatIndexValue(indexAtPosition(position, market.chartRange), market)
                   : undefined
               }
+              formatChange={
+                market.type === "numeric"
+                  ? (start, end) =>
+                      start > 0 ? `${Math.abs((end / start - 1) * 100).toFixed(2)}%` : null
+                  : undefined
+              }
             />
+          </div>
+
+          {pageTabs.length > 1 && (
+            <div
+              role="tablist"
+              aria-label={t("market.tabs.label")}
+              className="mt-2 flex border-b border-slate-200 px-2 dark:border-white/10 lg:hidden"
+            >
+              {pageTabs.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  role="tab"
+                  aria-selected={activePageTab === name}
+                  data-testid={`market-tab-${name}`}
+                  onClick={() => setPageTab(name)}
+                  className={`-mb-px flex-1 border-b-2 px-1 py-3 text-sm font-semibold transition-colors ${
+                    activePageTab === name
+                      ? "border-slate-900 text-slate-900 dark:border-white dark:text-white"
+                      : "border-transparent text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  {pageTabNames[name]}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-5 space-y-8 px-4 lg:px-0">
+            {/* The chat measures its own height, so a phone mounts it only while it shows. */}
+            {!desktop && chatPanel && activePageTab === "chat" && chatPanel}
 
             {market.type !== "numeric" && (
-              <CommentSection
-                conditionId={market.id}
-                comments={topComments}
-                unavailable={topCommentsUnavailable}
-                outcomes={superChatOutcomes(market)}
-              />
+              <div className={part("comments")}>
+                <CommentSection
+                  conditionId={market.id}
+                  comments={topComments}
+                  unavailable={topCommentsUnavailable}
+                  outcomes={superChatOutcomes(market)}
+                />
+              </div>
             )}
 
             {/* Order Book. Live state is display-only; the engine preview owns
                 FOK execution authority. Closed markets render the last book. */}
             {market.type === "yesno" && (
-              <div className="relative" data-testid="order-book-section">
+              <div className={`relative ${part("book")}`} data-testid="order-book-section">
                 {isEffectivelyClosed && (
                   <span
                     data-testid="market-closed-badge"
@@ -375,7 +569,7 @@ export function MarketDetail({
             )}
 
             {market.type === "categorical" && (
-              <div className="space-y-4" data-testid="categorical-order-books">
+              <div className={`space-y-4 ${part("book")}`} data-testid="categorical-order-books">
                 {market.outcomes.slice(0, 8).map((outcome) => (
                   <OrderBookSection
                     key={outcome.id}
@@ -404,16 +598,77 @@ export function MarketDetail({
               </div>
             )}
 
-            {!isResolved && (
-              <ResolutionInfo
-                resolution={market.resolution}
-                outcomes={market.type === "categorical" ? market.outcomes : undefined}
-                numeric={market.type === "numeric" ? market : undefined}
+            <div className={`space-y-8 ${part("overview")}`}>
+              {!isResolved && (
+                <ResolutionInfo
+                  resolution={market.resolution}
+                  outcomes={market.type === "categorical" ? market.outcomes : undefined}
+                  numeric={market.type === "numeric" ? market : undefined}
+                />
+              )}
+              <MarketFacts market={market} />
+              <RelatedMarkets
+                markets={market.relatedMarkets}
+                onMarketClick={onRelatedMarketClick}
               />
-            )}
-            <RelatedMarkets markets={market.relatedMarkets} onMarketClick={onRelatedMarketClick} />
+            </div>
           </div>
         </div>
+
+        {sheetShown && (
+          <div
+            aria-hidden="true"
+            data-testid="trade-sheet-backdrop"
+            className="fixed inset-0 z-[44] bg-black/60"
+            onClick={closeSheet}
+          />
+        )}
+        {/* A wide window: a column at the right, out of the flow, so that its height
+            does not move the chart. A phone: a sheet that comes up from the bottom. */}
+        <div
+          className={`max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:z-[45] max-lg:max-h-[94dvh] max-lg:overflow-y-auto max-lg:overscroll-contain max-lg:rounded-t-3xl max-lg:bg-white max-lg:pb-[env(safe-area-inset-bottom)] max-lg:shadow-2xl max-lg:transition-[transform,visibility] max-lg:duration-200 max-lg:motion-reduce:transition-none max-lg:dark:bg-slate-900 lg:absolute lg:bottom-6 lg:right-6 lg:top-6 lg:w-[380px] ${
+            sheetShown ? "" : "max-lg:invisible max-lg:translate-y-full"
+          }`}
+          data-testid="trading-panel-responsive"
+        >
+          <button
+            type="button"
+            aria-label={t("common.close")}
+            onClick={closeSheet}
+            className="sticky top-0 z-10 flex h-7 w-full items-center justify-center bg-inherit lg:hidden"
+          >
+            <span className="h-1 w-10 rounded-full bg-slate-300 dark:bg-white/20" />
+          </button>
+          {/* On desktop, Trade and the chat share one sticky column of the
+              viewport height. Trade keeps its natural height and the chat
+              fills the rest. A short viewport scrolls the column. */}
+          <div
+            data-testid="market-side-column"
+            className="space-y-6 lg:sticky lg:top-[calc(var(--shell-header-height,4rem)+1.5rem)] lg:flex lg:h-[calc(100dvh-var(--shell-header-height,4rem)-3rem)] lg:flex-col lg:overflow-y-auto lg:overscroll-y-contain"
+          >
+            {/* The focusable region lets a keyboard scroll the desktop
+                column. The column clips an outer outline, so the outline is
+                inset. */}
+            <div
+              role="region"
+              aria-label={t("trade.title")}
+              tabIndex={0}
+              className="lg:shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-500"
+            >
+              {tradingPanel}
+            </div>
+            {desktop && chatPanel}
+          </div>
+        </div>
+
+        {!isTradingDisabled && !sheetShown && (
+          <MarketActions
+            market={market}
+            sellHoldings={sellHoldings}
+            onPick={openSheet}
+            onSell={(selection) => openSheet(selection, "Sell")}
+          />
+        )}
       </div>
     </div>
   );

@@ -148,3 +148,43 @@
     }
   }
 }
+
+/* The amount slider of an order form: a wide track with a round handle. */
+.trade-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 2.25rem;
+  border-radius: 9999px;
+  box-shadow: inset 0 0 0 1px rgb(148 163 184 / 0.35);
+  background-color: rgb(148 163 184 / 0.12);
+  touch-action: pan-y;
+}
+.trade-slider:disabled {
+  opacity: 0.5;
+}
+.trade-slider::-webkit-slider-runnable-track {
+  height: 2.25rem;
+  background: transparent;
+}
+.trade-slider::-moz-range-track {
+  height: 2.25rem;
+  background: transparent;
+}
+.trade-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 9999px;
+  border: 3px solid rgb(148 163 184 / 0.5);
+  background: rgb(241 245 249);
+}
+.trade-slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 9999px;
+  border: 3px solid rgb(148 163 184 / 0.5);
+  background: rgb(241 245 249);
+}

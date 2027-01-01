@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import "@/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requestTradeRetry, useTradeRetryRequest } from "@/stores/tradeRetryRequest";
 import {
   numericPreviewRequest,
@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   registration: vi.fn(),
   holdings: vi.fn(),
   balance: vi.fn(),
+  available: vi.fn(() => 100_000_000),
 }));
 vi.mock("@/lib/markets", async (original) => ({
   ...(await original<object>()),
@@ -99,6 +100,8 @@ vi.mock("@/stores/loginDialog", async (original) => {
 vi.mock("@/stores/wallet", async (original) => ({
   ...(await original<object>()),
   getExactUnitBalance: mocks.balance,
+  // The sats of the wallet in the order sheet, in msat.
+  useBalance: () => mocks.available(),
 }));
 vi.mock("@/components/market-detail/PriceChart", () => ({
   PriceChart: ({ currentDisplay }: { currentDisplay: string }) => <p>{currentDisplay}</p>,
@@ -181,6 +184,7 @@ beforeEach(() => {
     byOutcomeSetId: new Map([["HI", { selectableSubunits: 3 * NUMERIC_D, reservedSubunits: 0 }]]),
   }));
   mocks.balance.mockResolvedValue(100_000_000);
+  mocks.available.mockReturnValue(100_000_000);
   mocks.fees.mockResolvedValue({
     settlementInputFeeSubunits: "10",
     sourcePreparationFeeSubunits: "2",
@@ -240,17 +244,75 @@ function show(path: string) {
   );
 }
 
-async function draft(shares: number, side: "Buy" | "Sell" = "Buy", outcome = "hi") {
+/**
+ * The test window matches no query, so a page has the layout of a phone: the order
+ * form is a sheet. This window is as wide as a desktop, with the form in the page.
+ */
+function wideWindow() {
+  vi.spyOn(window, "matchMedia").mockImplementation(
+    (query) =>
+      ({
+        matches: query === "(min-width: 1024px)",
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+      }) as unknown as MediaQueryList,
+  );
+}
+const isWide = () => window.matchMedia("(min-width: 1024px)").matches;
+afterEach(() => {
+  vi.mocked(window.matchMedia).mockRestore?.();
+});
+
+/** The buy price of one share in the first tick, in sats. */
+const PRICE = { hi: 508, lo: 504 } as const;
+/** The Long shares of the wallet. */
+const HELD = 3;
+const spend = () => screen.getByTestId("trade-spend-input");
+const typeSats = (sats: number) => fireEvent.change(spend(), { target: { value: String(sats) } });
+const sheet = () => screen.getByTestId("trading-panel-responsive");
+const sheetIsOpen = () => !sheet().classList.contains("max-lg:invisible");
+
+/**
+ * An order of whole shares at the first tick. A purchase states the sats that pay
+ * them at most: the price limit of each share, 5 sats above its price, and one sat
+ * for the fees of 12 msat. On a phone an action at the bottom opens the order sheet,
+ * and a sale states a part of the position.
+ */
+async function draft(
+  shares: number,
+  side: "Buy" | "Sell" = "Buy",
+  outcome: "hi" | "lo" = "hi",
+  sats = shares * (PRICE[outcome] + 5) + 1,
+) {
   show("/futures/usd");
   await screen.findByTestId("trade-outcome-hi");
   await waitFor(() => expect(mocks.tick.getMockImplementation()).toBeDefined());
   tick();
-  if (side === "Sell") fireEvent.click(screen.getByTestId("trade-tab-sell"));
-  await waitFor(() => expect(screen.getByTestId(`trade-outcome-${outcome}`)).toBeEnabled());
-  fireEvent.click(screen.getByTestId(`trade-outcome-${outcome}`));
-  fireEvent.change(screen.getByTestId("trade-amount-input"), {
-    target: { value: String(shares) },
-  });
+  if (isWide()) {
+    if (side === "Sell") fireEvent.click(screen.getByTestId("trade-tab-sell"));
+    await waitFor(() => expect(screen.getByTestId(`trade-outcome-${outcome}`)).toBeEnabled());
+    fireEvent.click(screen.getByTestId(`trade-outcome-${outcome}`));
+    if (side === "Sell")
+      fireEvent.change(screen.getByTestId("trade-amount-input"), {
+        target: { value: String(shares) },
+      });
+    else typeSats(sats);
+    return;
+  }
+  expect(sheetIsOpen()).toBe(false);
+  if (side === "Buy") {
+    fireEvent.click(await screen.findByTestId(`market-action-${outcome}`));
+    typeSats(sats);
+  } else {
+    // The position above the actions opens the Sell tab on its side.
+    fireEvent.click(await screen.findByTestId(`market-position-${outcome}`));
+    const slider = await screen.findByTestId("trade-sell-slider");
+    await waitFor(() => expect(slider).toBeEnabled());
+    // The slider has one place for each share of the position.
+    fireEvent.change(slider, { target: { value: String(shares) } });
+  }
+  expect(sheetIsOpen()).toBe(true);
 }
 const confirm = () => screen.getByTestId("trade-confirm");
 
@@ -338,23 +400,43 @@ it("leads an unknown asset to the list and says when a market does not exist", a
   expect(await screen.findByText("This market does not exist.")).toBeInTheDocument();
 });
 
-it("shows no price and no index when the stream stops", async () => {
-  await draft(2);
-  const long = screen.getByTestId("trade-outcome-hi");
-  expect(screen.getAllByText("2,200.00 sats").length).toBeGreaterThan(0);
+/** The price stream is silent for longer than a price is valid. */
+function silence() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   tick({ readingNumber: 2 });
   act(() => vi.advanceTimersByTime(10_000));
   vi.useRealTimers();
+}
+
+it("shows no price and no index when the stream stops", async () => {
+  await draft(2);
+  const long = screen.getByTestId("trade-outcome-hi");
+  expect(long).toHaveTextContent(/\d+\.\d{2}x/);
+  expect(screen.getAllByText("2,200.00 sats").length).toBeGreaterThan(0);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  silence();
   const quotes = mocks.quote.mock.calls.length;
-  expect(confirm()).toHaveTextContent("Price unavailable");
+  // The sheet shows each side with its leverage, which needs a price.
+  expect(long).not.toHaveTextContent(/\d+\.\d{2}x/);
   expect(within(long).getByLabelText("Price unavailable")).toBeInTheDocument();
   expect(screen.queryByText("2,200.00 sats")).not.toBeInTheDocument();
+  expect(screen.getByTestId("trade-position")).not.toHaveTextContent(/\d+\.\d{2}x/);
   await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
   expect(confirm()).toBeDisabled();
   expect(mocks.quote).toHaveBeenCalledTimes(quotes);
-  tick({ readingNumber: 3 });
+  // The person did not change the stated sats.
+  expect(spend()).toHaveValue("1,027");
+});
+
+it("keeps the order of the stated sats over a pause of the price stream", async () => {
+  await draft(2);
   await waitFor(() => expect(confirm()).toBeEnabled());
+  silence();
+  expect(confirm()).toHaveTextContent("Price unavailable");
+  tick({ readingNumber: 3 });
+  expect(spend()).toHaveValue("1,027");
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  expect(confirm()).toHaveTextContent("Buy 1,027 sats of Long");
 });
 
 it("shows the terms that the mint confirms and not the terms of the list", async () => {
@@ -367,6 +449,7 @@ it("shows the terms that the mint confirms and not the terms of the list", async
 });
 
 it("shows the live prices of the selected side and no price without a reading", async () => {
+  wideWindow();
   await draft(2);
   const long = screen.getByTestId("trade-outcome-hi");
   expect(long).toHaveTextContent("508sats");
@@ -379,6 +462,43 @@ it("shows the live prices of the selected side and no price without a reading", 
   expect(within(long).getByLabelText(/unavailable/i)).toBeInTheDocument();
 });
 
+it("shows the leverage of each side from the live price on a phone, and none without a reading", async () => {
+  show("/futures/usd");
+  await screen.findByTestId("trade-outcome-hi");
+  await waitFor(() => expect(mocks.tick.getMockImplementation()).toBeDefined());
+  // No reading: the actions name the sides only.
+  expect(await screen.findByTestId("market-action-hi")).toHaveTextContent(/^Long$/);
+  expect(screen.getByTestId("market-action-lo")).toHaveTextContent(/^Short$/);
+  tick();
+  // The change of a position for a change of the index of one percent.
+  const leverage = (priceMsat: number) =>
+    (INDEX / (facts.upper - facts.lower)) * (NUMERIC_D / priceMsat);
+  expect(screen.getByTestId("market-action-hi")).toHaveTextContent(
+    `Long${leverage(508_000).toFixed(1)}x`,
+  );
+  expect(screen.getByTestId("market-action-lo")).toHaveTextContent(
+    `Short${leverage(504_000).toFixed(1)}x`,
+  );
+
+  fireEvent.click(screen.getByTestId("market-action-lo"));
+
+  expect(sheetIsOpen()).toBe(true);
+  const short = screen.getByTestId("trade-outcome-lo");
+  expect(short).toHaveAttribute("aria-pressed", "true");
+  expect(short).toHaveTextContent(`Short${leverage(504_000).toFixed(2)}x`);
+  expect(screen.getByTestId("trade-outcome-hi")).toHaveTextContent(
+    `Long${leverage(508_000).toFixed(2)}x`,
+  );
+  // The position is worth nothing at the upper bound of the range.
+  expect(screen.getByTestId("trade-zero-at")).toHaveTextContent(
+    formatIndexValue(facts.upper, { stepsPerSat: 1_000 }),
+  );
+  tick({ readingNumber: 2, hiBuy: null, hiSell: null, loBuy: null, loSell: null, index: null });
+  expect(short).not.toHaveTextContent(/\d+\.\d{2}x/);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.getByTestId("market-action-hi")).toHaveTextContent(/^Long$/);
+});
+
 it("buys with the accepted limit and the shown fees, then waits for the settlement", async () => {
   await draft(2);
   // The bound of two shares is 2 × (508,000 + 5,000) msat.
@@ -389,8 +509,12 @@ it("buys with the accepted limit and the shown fees, then waits for the settleme
     ),
   );
   await waitFor(() => expect(confirm()).toBeEnabled());
+  // The button names the most that the order pays: its bound and its fees of 12 msat.
+  expect(confirm()).toHaveTextContent("Buy 1,027 sats of Long");
   expect(screen.getByTestId("trade-share-price")).toHaveTextContent("508.000 sats");
-  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  // The stated sats are the only text: a numeric order has no comment.
+  expect(screen.getAllByRole("textbox")).toEqual([spend()]);
+  expect(spend()).toHaveValue("1,027");
   mocks.place.mockResolvedValue({
     preview: pricedNumericPreview(numericPreviewRequest(), 508_000),
     order: { orderId: "order-1", status: "matched" },
@@ -413,7 +537,8 @@ it("buys with the accepted limit and the shown fees, then waits for the settleme
     }),
   );
   const notice = await screen.findByTestId("trade-submit-status");
-  expect(screen.getByTestId("trade-amount-input")).toHaveValue(null);
+  expect(spend()).toHaveValue("");
+  expect(confirm()).toHaveTextContent("Enter an amount");
   const settling = notice.textContent;
   act(() =>
     useOrderSettlementObservations.setState({
@@ -426,6 +551,7 @@ it("buys with the accepted limit and the shown fees, then waits for the settleme
 });
 
 it("sells what the wallet holds and shows the least that the user gets", async () => {
+  wideWindow();
   await draft(3, "Sell");
   await waitFor(() =>
     expect(screen.getByTestId("trade-quote-payment")).toHaveAttribute(
@@ -439,7 +565,53 @@ it("sells what the wallet holds and shows the least that the user gets", async (
   await waitFor(() => expect(confirm()).toBeDisabled());
 });
 
+it("sells a part of the position from the sheet of a phone", async () => {
+  show("/futures/usd");
+  await screen.findByTestId("trade-outcome-hi");
+  await waitFor(() => expect(mocks.tick.getMockImplementation()).toBeDefined());
+  tick();
+  // Three Long shares of 1,000 sats at the present index. The wallet holds no Short share.
+  const part = (INDEX - facts.lower) / (facts.upper - facts.lower);
+  const position = await screen.findByTestId("market-position-hi");
+  expect(position).toHaveTextContent(
+    `Long${Math.floor((HELD * NUMERIC_D * part) / 1_000).toLocaleString()} satsSell`,
+  );
+  expect(screen.queryByTestId("market-position-lo")).not.toBeInTheDocument();
+
+  fireEvent.click(position);
+
+  expect(sheetIsOpen()).toBe(true);
+  expect(screen.getByTestId("trade-tab-sell")).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByTestId("trade-outcome-hi")).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByTestId("trade-outcome-lo")).toBeDisabled();
+  expect(screen.queryByTestId("number-pad")).not.toBeInTheDocument();
+  const slider = await screen.findByTestId("trade-sell-slider");
+  await waitFor(() => expect(slider).toBeEnabled());
+  expect(screen.getByTestId("trade-sell-part")).toHaveTextContent("0 / 3");
+
+  fireEvent.change(slider, { target: { value: "3" } });
+
+  expect(screen.getByTestId("trade-sell-part")).toHaveTextContent("3 / 3");
+  await waitFor(() =>
+    expect(screen.getByTestId("trade-quote-payment")).toHaveAttribute(
+      "data-quote-payment-subunits",
+      String(3 * 491_000),
+    ),
+  );
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  // The least that the sale brings: 3 × 491 sats, less the fees of 12 msat.
+  expect(confirm()).toHaveTextContent("Sell Long for 1,472 sats");
+  expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^1,472$/);
+
+  fireEvent.change(slider, { target: { value: "2" } });
+
+  await waitFor(() =>
+    expect(mocks.quote.mock.calls.at(-1)!.slice(1, 4)).toEqual(["HI", "Sell", 2 * NUMERIC_D]),
+  );
+});
+
 it("fills the form again with a failed order", async () => {
+  wideWindow();
   show("/futures/usd");
   await screen.findByTestId("trade-outcome-hi");
   const orderRouteId = `${ID}-LO`;
@@ -460,9 +632,23 @@ it("fills the form again with a failed order", async () => {
 it("reads the terms of the market again after a failed read", async () => {
   mocks.registration.mockRejectedValueOnce(new Error("offline"));
   show("/futures/usd");
-  fireEvent.click(await screen.findByTestId("trade-outcome-hi"));
-  fireEvent.change(screen.getByTestId("trade-amount-input"), { target: { value: "2" } });
+  // A sale counts shares, so its draft needs no price.
+  fireEvent.click(await screen.findByTestId("market-position-hi"));
+  const slider = await screen.findByTestId("trade-sell-slider");
+  await waitFor(() => expect(slider).toBeEnabled());
+  fireEvent.change(slider, { target: { value: "100" } });
   fireEvent.click(await screen.findByTestId("fok-preview-retry"));
+  await waitFor(() => expect(mocks.quote).toHaveBeenCalledOnce());
+});
+
+it("offers a purchase the new read of the terms too", async () => {
+  mocks.registration.mockRejectedValueOnce(new Error("offline"));
+  show("/futures/usd");
+  fireEvent.click(await screen.findByTestId("market-action-hi"));
+  typeSats(2 * PRICE.hi);
+  fireEvent.click(await screen.findByTestId("fok-preview-retry", undefined, { timeout: 500 }));
+  await waitFor(() => expect(mocks.tick.getMockImplementation()).toBeDefined());
+  tick();
   await waitFor(() => expect(mocks.quote).toHaveBeenCalledOnce());
 });
 
@@ -476,13 +662,15 @@ it("places nothing when the price moved out of the accepted limit", async () => 
   fireEvent.click(confirm());
   expect(await screen.findByTestId("trade-submit-status")).toHaveTextContent("The price moved");
   expect(usePendingTradesStore.getState().byOrderId).toEqual({});
-  expect(screen.getByTestId("trade-amount-input")).toHaveValue(2);
-  // The next quote starts by itself.
+  expect(spend()).toHaveValue("1,027");
+  // The next quote starts by itself, for the same two shares.
   await waitFor(() => expect(mocks.quote).toHaveBeenCalledTimes(2));
+  expect(mocks.quote.mock.calls.at(-1)!.slice(1, 4)).toEqual(["HI", "Buy", 2 * NUMERIC_D]);
 });
 
 it("asks for a new quote only after a move that the limit does not cover", async () => {
-  await draft(2);
+  // 1,100 sats buy two shares at each price of this test, so only the price asks for a quote.
+  await draft(2, "Buy", "hi", 1_100);
   await waitFor(() => expect(mocks.quote).toHaveBeenCalledOnce());
   await waitFor(() => expect(confirm()).toBeEnabled());
   tick({ readingNumber: 2, hiBuy: 513_000 });
@@ -498,10 +686,22 @@ it("asks for a new quote only after a move that the limit does not cover", async
 });
 
 it.each([
-  ["insufficient_liquidity", "numeric-position-limit", 7 * NUMERIC_D, "At most 7 shares"],
+  // A purchase states sats, so its largest order is in sats: 7 shares at the price
+  // limit of 513 sats, which is what the form turns into 7 shares.
+  [
+    "insufficient_liquidity",
+    "numeric-position-limit",
+    7 * NUMERIC_D,
+    "At most 3,591 sats can be ordered now (beta limit).",
+  ],
   ["insufficient_liquidity", "numeric-position-limit", 0, "No new orders on this side"],
   ["insufficient_liquidity", "numeric-flow-limit", 0, "Too many orders right now"],
-  ["insufficient_liquidity", "numeric-flow-limit", 1 * NUMERIC_D, "At most 1 share can"],
+  [
+    "insufficient_liquidity",
+    "numeric-flow-limit",
+    1 * NUMERIC_D,
+    "At most 513 sats can be ordered now (beta limit).",
+  ],
   ["market_unavailable", "numeric-near-bound", 0, "close to the end of this range"],
   ["market_unavailable", "numeric-near-bound", 30 * NUMERIC_D, "close to the end of this range"],
   ["market_unavailable", "numeric-market-ended", 0, "Trading in this market has ended."],
@@ -511,12 +711,34 @@ it.each([
   preview.numeric.maxFaceAmountSubunits = max;
   mocks.quote.mockResolvedValue({ preview, ticket: null, place: null });
   await draft(20);
-  const box = await screen.findByTestId("fok-preview-nonfillable");
+  // The sheet of a phone says the reason next to the amount, above the keypad.
+  const box = await screen.findByTestId("trade-sheet-refusal");
   expect(box).toHaveTextContent(text);
+  expect(
+    box.compareDocumentPosition(screen.getByTestId("number-pad")) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   // The reason is complete, so the general text about a snapshot is not there.
-  expect(box).not.toHaveTextContent("snapshot");
+  expect(screen.queryByTestId("fok-preview-nonfillable")).not.toBeInTheDocument();
+  expect(screen.queryByText(/snapshot/)).not.toBeInTheDocument();
+  expect(box).not.toHaveTextContent(/\d shares?\b/);
   expect(confirm()).toBeDisabled();
   expect(mocks.fees).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["numeric-position-limit", 2 * NUMERIC_D, "At most 2 shares can be ordered now (beta limit)."],
+  ["numeric-flow-limit", 1 * NUMERIC_D, "At most 1 share can be ordered now (beta limit)."],
+  ["numeric-position-limit", 0, "No new orders on this side"],
+])("states the largest sale in shares (%s, %s)", async (refusal, max, text) => {
+  const preview = refusedNumericPreview("insufficient_liquidity", refusal);
+  preview.numeric.maxFaceAmountSubunits = max;
+  mocks.quote.mockResolvedValue({ preview, ticket: null, place: null });
+  await draft(3, "Sell");
+  const box = await screen.findByTestId("fok-preview-nonfillable");
+  expect(box).toHaveTextContent(text);
+  expect(box).not.toHaveTextContent("sats can be ordered");
+  expect(confirm()).toBeDisabled();
 });
 
 it("asks for the missing sats and checks the cost again after a deposit", async () => {
@@ -539,7 +761,7 @@ it("asks for the missing sats and checks the cost again after a deposit", async 
     } as never),
   );
   await waitFor(() => expect(confirm()).toBeEnabled());
-  expect(confirm()).toHaveTextContent("Buy 2 Long shares");
+  expect(confirm()).toHaveTextContent("Buy 1,027 sats of Long");
   expect(mocks.place).not.toHaveBeenCalled();
 });
 
@@ -667,7 +889,12 @@ it("keeps the next draft when the engine accepts the order before it", async () 
     }),
   );
   expect(await screen.findByTestId("trade-submit-status")).toBeInTheDocument();
-  expect(screen.getByTestId("trade-amount-input")).toHaveValue(2);
+  // The same sats on the other side: two Short shares of 504 sats.
+  expect(spend()).toHaveValue("1,027");
+  expect(screen.getByTestId("trade-outcome-lo")).toHaveAttribute("aria-pressed", "true");
+  await waitFor(() =>
+    expect(mocks.quote.mock.calls.at(-1)!.slice(1, 4)).toEqual(["LO", "Buy", 2 * NUMERIC_D]),
+  );
 });
 
 it("shows that an order waits for a new price, and stops it on request", async () => {
@@ -697,6 +924,202 @@ it("shows that an order waits for a new price, and stops it on request", async (
   expect(screen.queryByTestId("trade-submit-status")).toBeNull();
 });
 
+it("keeps the sheet of a phone open while an order waits for a new price", async () => {
+  await draft(2);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  mocks.place.mockReturnValue(new Promise(() => undefined));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(mocks.place).toHaveBeenCalledOnce());
+  const input = mocks.place.mock.calls[0]![0];
+  act(() => {
+    input.onQuoted();
+    input.onQuotesRefreshing();
+  });
+
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(screen.getByTestId("trade-sheet-backdrop"));
+
+  // The sheet shows the wait and its stop, so it stays until the order ends.
+  expect(sheetIsOpen()).toBe(true);
+  expect(input.signal.aborted).toBe(false);
+  fireEvent.click(
+    within(screen.getByTestId("trade-quotes-refreshing")).getByRole("button", {
+      name: "Stop waiting",
+    }),
+  );
+  expect(input.signal.aborted).toBe(true);
+});
+
+it("states the largest purchase in sats after the engine refused the sent order", async () => {
+  await draft(20);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  const refused = refusedNumericPreview("insufficient_liquidity", "numeric-position-limit");
+  refused.numeric.maxFaceAmountSubunits = 7 * NUMERIC_D;
+  mocks.place.mockResolvedValue({ preview: refused, order: null });
+  fireEvent.click(confirm());
+  const notice = await screen.findByTestId("trade-submit-status");
+  // Seven shares at the price limit of 513 sats, as the refusal of a preview says it.
+  expect(notice).toHaveTextContent("At most 3,591 sats can be ordered now (beta limit).");
+});
+
+it("orders a part of the wallet's sats with the slider of the sheet", async () => {
+  await draft(2);
+  expect(screen.getByTestId("trade-available")).toHaveTextContent("100,000 sats");
+
+  fireEvent.change(screen.getByTestId("trade-spend-slider"), { target: { value: "25" } });
+
+  expect(spend()).toHaveValue("25,000");
+  // floor(25,000 / 513) shares.
+  await waitFor(() =>
+    expect(mocks.quote.mock.calls.at(-1)!.slice(1, 4)).toEqual(["HI", "Buy", 48 * NUMERIC_D]),
+  );
+});
+
+it("opens another leverage from the order sheet with the same side and the same sats", async () => {
+  open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
+  show("/futures/usd");
+  await screen.findByTestId("trade-outcome-hi");
+  await waitFor(() => expect(mocks.join).toHaveBeenCalledWith(ID));
+  tick();
+  fireEvent.click(await screen.findByTestId("market-action-lo"));
+  typeSats(3_000);
+  // floor(3,000 / 509) Short shares of the 10x market.
+  await waitFor(() =>
+    expect(mocks.quote.mock.calls.at(-1)!.slice(1, 4)).toEqual(["LO", "Buy", 5 * NUMERIC_D]),
+  );
+  // The sheet has its own choice of the leverage. The choice of the page stays where it is.
+  const choice = screen.getByTestId("order-range-n10");
+  expect(sheet()).toContainElement(choice);
+  expect(choice).toHaveAttribute("aria-pressed", "true");
+  expect(sheet()).not.toContainElement(screen.getByTestId("futures-range-n10"));
+
+  // The other market reviews a Short share at its own price of 250 sats.
+  mocks.quote.mockImplementation(async (market, outcome, side, faceAmountSubunits) => {
+    const previewRequest = numericPreviewRequest({
+      marketId: `${market.id}-${outcome}`,
+      side,
+      faceAmountSubunits,
+      price: NUMERIC_D - 1,
+    });
+    const preview = pricedNumericPreview(previewRequest, market.id === NEXT_ID ? 250_000 : 509_000);
+    const ticket = buildNumericTradeTicket({ previewRequest, previewResponse: preview });
+    return { preview, ticket, place: mocks.place };
+  });
+  fireEvent.click(screen.getByTestId("order-range-w202703261500"));
+
+  await waitFor(() =>
+    expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${NEXT_ID}`),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("order-range-w202703261500")).toHaveAttribute("aria-pressed", "true"),
+  );
+  // The form of the other market starts open, on the same side, with the same sats.
+  expect(sheetIsOpen()).toBe(true);
+  expect(screen.getByTestId("trade-sheet-backdrop")).toBeInTheDocument();
+  expect(screen.getByTestId("trade-tab-buy")).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByTestId("trade-outcome-lo")).toHaveAttribute("aria-pressed", "true");
+  expect(spend()).toHaveValue("3,000");
+  // The sats wait for the first price of this market: 250 sats for one Short share.
+  const quotes = mocks.quote.mock.calls.length;
+  await waitFor(() => expect(mocks.join).toHaveBeenCalledWith(NEXT_ID));
+  tick({ conditionId: NEXT_ID, loBuy: 250_000 });
+  await waitFor(() => expect(mocks.quote.mock.calls.length).toBeGreaterThan(quotes));
+  expect(mocks.quote.mock.calls.at(-1)![0]).toMatchObject({ id: NEXT_ID });
+  // floor(3,000 / 255) shares.
+  expect(mocks.quote.mock.calls.at(-1)!.slice(1, 4)).toEqual(["LO", "Buy", 11 * NUMERIC_D]);
+  expect(spend()).toHaveValue("3,000");
+  // The review of these shares is below the sats, so the order keeps all of them:
+  // 11 shares at the price limit of 255 sats, and the fees.
+  await waitFor(() => expect(confirm()).toHaveTextContent("Buy 2,806 sats of Short"));
+  expect(confirm()).toBeEnabled();
+  expect(mocks.quote.mock.calls.at(-1)!.slice(1, 4)).toEqual(["LO", "Buy", 11 * NUMERIC_D]);
+
+  // The form is carried once. The choice of the page opens a market with a closed, empty form.
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(screen.getByTestId("futures-range-n10"));
+  await waitFor(() =>
+    expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${ID}`),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("futures-range-n10")).toHaveAttribute("aria-pressed", "true"),
+  );
+  expect(sheetIsOpen()).toBe(false);
+  expect(screen.queryByTestId("trade-spend-input")).not.toBeInTheDocument();
+});
+
+it("keeps the market of an order on its way: no other leverage opens", async () => {
+  open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
+  await draft(2);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  mocks.place.mockReturnValue(new Promise(() => undefined));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(mocks.place).toHaveBeenCalledOnce());
+
+  // Another market would take the progress of the order away.
+  for (const id of ["order-range-w202703261500", "futures-range-w202703261500"]) {
+    expect(screen.getByTestId(id)).toBeDisabled();
+    fireEvent.click(screen.getByTestId(id));
+  }
+
+  expect(screen.getByTestId("address")).not.toHaveTextContent(NEXT_ID);
+  expect(sheetIsOpen()).toBe(true);
+  expect(screen.getByTestId("order-range-n10")).toHaveAttribute("aria-pressed", "true");
+});
+
+it("carries no order when the person presses the leverage of the open market", async () => {
+  open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
+  show("/futures/usd");
+  await screen.findByTestId("trade-outcome-hi");
+  await waitFor(() => expect(mocks.join).toHaveBeenCalledWith(ID));
+  tick();
+  fireEvent.click(await screen.findByTestId("market-action-lo"));
+  typeSats(3_000);
+
+  // The market stays, so nothing waits for another market.
+  fireEvent.click(screen.getByTestId("order-range-n10"));
+  expect(spend()).toHaveValue("3,000");
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(screen.getByTestId("futures-range-w202703261500"));
+
+  await waitFor(() =>
+    expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${NEXT_ID}`),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("futures-range-w202703261500")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    ),
+  );
+  expect(sheetIsOpen()).toBe(false);
+  expect(screen.queryByTestId("trade-spend-input")).not.toBeInTheDocument();
+});
+
+it("carries the side alone when the sheet has no amount, and offers no choice for one market", async () => {
+  const { unmount } = show("/futures/usd");
+  await screen.findByTestId("trade-outcome-hi");
+  fireEvent.click(await screen.findByTestId("market-action-hi"));
+  // One open market: the sheet has no leverage to choose.
+  expect(screen.queryByTestId("order-range-n10")).not.toBeInTheDocument();
+  unmount();
+
+  useFuturesStore.setState({ markets: null, failed: false });
+  open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
+  show("/futures/usd");
+  await screen.findByTestId("trade-outcome-hi");
+  fireEvent.click(await screen.findByTestId("market-action-hi"));
+  fireEvent.click(await screen.findByTestId("order-range-w202703261500"));
+
+  await waitFor(() =>
+    expect(screen.getByTestId("address")).toHaveTextContent(`/futures/usd?market=${NEXT_ID}`),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("order-range-w202703261500")).toHaveAttribute("aria-pressed", "true"),
+  );
+  expect(sheetIsOpen()).toBe(true);
+  expect(screen.getByTestId("trade-outcome-hi")).toHaveAttribute("aria-pressed", "true");
+  expect(spend()).toHaveValue("");
+});
+
 it("shows a refusal of the engine that comes before the stop", async () => {
   await draft(2);
   await waitFor(() => expect(confirm()).toBeEnabled());
@@ -720,6 +1143,8 @@ it.each([
   ["closes the form", "during the request", ["onQuoted"], false],
   ["closes the form", "during the wait", ["onQuoted", "onQuotesRefreshing"], true],
 ] as const)("sends no other order when the user %s %s", async (action, _, steps, stops) => {
+  // Only the form of a wide window has the button that clears the order.
+  if (action === "closes the form") wideWindow();
   await draft(2);
   await waitFor(() => expect(confirm()).toBeEnabled());
   mocks.place.mockReturnValue(new Promise(() => undefined));

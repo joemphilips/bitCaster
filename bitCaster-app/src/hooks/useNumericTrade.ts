@@ -55,13 +55,21 @@ function tickPrice(tick: Tick, outcome: NumericOutcome, side: TradeSide) {
   return side === "Buy" ? tick.loBuy : tick.loSell;
 }
 
-function refusalText(facts: QuoteFacts, t: Translate): string | null {
+/** A purchase states sats, so its largest order is in sats too. */
+function refusalText(facts: QuoteFacts, t: Translate, buyPriceMsat?: number | null): string | null {
   switch (facts.refusal) {
     case null:
       return null;
     case "numeric-position-limit":
     case "numeric-flow-limit": {
       const count = Math.floor((facts.maxFaceAmountSubunits ?? 0) / NUMERIC_MARKET_DIVISIBILITY);
+      // The sats that the form turns into this count of shares.
+      if (count > 0 && buyPriceMsat)
+        return t("trade.numericRefusal.largestSpend", {
+          amount: Math.ceil(
+            (count * (buyPriceMsat + NUMERIC_PRICE_TOLERANCE_SUBUNITS)) / 1_000,
+          ).toLocaleString(),
+        });
       if (count > 0)
         return t("trade.numericRefusal.largest", { count, formattedCount: count.toLocaleString() });
       return t(`trade.numericRefusal.${facts.refusal === "numeric-flow-limit" ? "busy" : "full"}`);
@@ -81,11 +89,14 @@ export function useNumericTrade({
   title,
   verified: { market, preview, live, failed, retry },
   mintUrl,
+  initialOutcome = null,
 }: {
   conditionId: string;
   title: string;
   verified: Verified;
   mintUrl: string;
+  /** The side that the form of another market of the asset had. */
+  initialOutcome?: NumericOutcome | null;
 }) {
   const { t } = useTranslation();
   const account = useTradeAccount();
@@ -98,7 +109,7 @@ export function useNumericTrade({
     getNostrSignerRevision,
   );
 
-  const [outcome, setOutcome] = useState<NumericOutcome | null>(null);
+  const [outcome, setOutcome] = useState<NumericOutcome | null>(initialOutcome);
   const [side, setSide] = useState<TradeSide>("Buy");
   const [shares, setShares] = useState(0);
   const [notice, setNotice] = useState<
@@ -259,7 +270,9 @@ export function useNumericTrade({
         },
       });
       if (order === null) {
-        const message = refusalText(last.numeric, t) ?? t("trade.numericRefusal.moved");
+        const message =
+          refusalText(last.numeric, t, side === "Buy" ? price : null) ??
+          t("trade.numericRefusal.moved");
         setNotice({ kind: "info", message });
         return;
       }
@@ -334,6 +347,7 @@ export function useNumericTrade({
 
   // A Retry from a failure notice opens this form with the same order.
   const retryRequest = useTradeRetryRequest((s) => s.request);
+  const [tabRequest, setTabRequest] = useState<{ readonly side: TradeSide } | null>(null);
   useEffect(() => {
     if (retryRequest?.conditionId !== conditionId || submitting) return;
     takeTradeRetryRequest(retryRequest);
@@ -341,6 +355,7 @@ export function useNumericTrade({
     setOutcome(retryRequest.orderRouteId.endsWith("-HI") ? "HI" : "LO");
     setSide(retryRequest.side);
     setShares(retryRequest.amountSubunits / NUMERIC_MARKET_DIVISIBILITY);
+    setTabRequest({ side: retryRequest.side });
   }, [conditionId, retryRequest, submitting]);
 
   const change = () => setNotice((current) => (current?.settling ? current : null));
@@ -348,8 +363,12 @@ export function useNumericTrade({
     tradeSelection: outcome && { side: outcome === "HI" ? "hi" : "lo" },
     tradeAmount: shares,
     tradeSide: side,
+    tradeTabRequest: tabRequest,
+    onTradeTabRequestApplied: () => setTabRequest(null),
     tradePreview,
-    tradeRefusal: quote.response && refusalText(quote.response.preview.numeric, t),
+    tradeRefusal:
+      quote.response &&
+      refusalText(quote.response.preview.numeric, t, side === "Buy" ? price : null),
     tradeFeeFacts: currentCost?.feeFacts ?? null,
     participationScore: costView.scoreCost,
     feeConsentCurrent: costView.consentCurrent,

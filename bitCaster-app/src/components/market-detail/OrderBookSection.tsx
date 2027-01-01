@@ -58,11 +58,7 @@ export function OrderBookSection({
   const askRows = buildOrderBookDepthRows(visibleAsks, "ask", visibleBids);
 
   return (
-    <div
-      data-testid="order-book-panel"
-      data-outcome-id={outcomeId}
-      className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5"
-    >
+    <div data-testid="order-book-panel" data-outcome-id={outcomeId}>
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
           {outcome ? (

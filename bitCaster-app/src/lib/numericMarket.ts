@@ -1,3 +1,4 @@
+import { ctfNumericPayout } from "@bitcaster/client-sdk/ctfNumericPayout";
 import type { components } from "@/generated/api";
 import { FUTURES_SIDE_TERM } from "@/lib/outcomeTerms";
 import type { ChartTimeframe, NumericMarketDetail, PriceHistory } from "@/types/market-detail";
@@ -97,6 +98,17 @@ export function positionLeverage(
   return (index / (hiBound - loBound)) * (1_000_000 / priceMsat);
 }
 
+/** What an amount of one side would pay if the market ended at the present index, by the rule of the mint. */
+export function payoutNow(
+  { index, loBound, hiBound }: Pick<NumericMarketDetail, "index" | "loBound" | "hiBound">,
+  side: "hi" | "lo",
+  amount: number,
+): number | null {
+  if (index === null) return null;
+  const result = { attestedValue: Math.round(index), loBound, hiBound };
+  return Number(ctfNumericPayout(side === "hi" ? "HI" : "LO", BigInt(amount), result));
+}
+
 /** A value of the index in sats. A price below some thousand sats has two decimals. */
 export function formatIndexValue(value: number, { stepsPerSat }: NumericScale): string {
   const decimals = stepsPerSat >= 100 ? 2 : 0;
@@ -180,7 +192,8 @@ export function indexChartHistory(
     data: points.map(({ time, value }) => {
       const timestamp = new Date(time).toISOString();
       const price = Math.min(100, Math.max(0, ((value - low) / (high - low)) * 100));
-      return { eventOrder: timestamp, timestamp, price };
+      // The chart cuts a value outside its edges. The change of the range needs the value.
+      return { eventOrder: timestamp, timestamp, price, value };
     }),
   };
 }

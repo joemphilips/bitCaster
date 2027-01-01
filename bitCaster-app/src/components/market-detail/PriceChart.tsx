@@ -33,7 +33,16 @@ interface PriceChartProps {
   formatValue?: (value: number) => string;
   /** The name of the value above the chart. */
   valueLabel?: string;
+  /**
+   * The text of the change from the first to the last value of the shown range.
+   * Without it the change shows in points of a percentage.
+   */
+  formatChange?: (first: number, last: number) => string | null;
 }
+
+/** The line of one price follows its direction in the shown range. */
+const RISING = "rgb(16, 185, 129)";
+const FALLING = "rgb(239, 68, 68)";
 
 const TIMEFRAMES: ChartTimeframe[] = ["1h", "24h", "7d", "30d", "all"];
 const TIMEFRAME_LABELS: Record<ChartTimeframe, string> = {
@@ -57,6 +66,7 @@ export function PriceChart({
   comments = EMPTY_COMMENTS,
   formatValue = formatPercent,
   valueLabel,
+  formatChange,
   divisibility,
   historyStatus,
   priceRefreshUnavailable = false,
@@ -135,16 +145,35 @@ export function PriceChart({
     };
   }, [clock, expiryTimes]);
 
-  const series = useMemo(
+  const windowed = useMemo(
     () => windowPriceSeries(preparedSeries, chartTimeframe, evaluationMs),
     [preparedSeries, chartTimeframe, evaluationMs],
   );
+  const isCategorical = Boolean(outcomes && outcomes.length > 0);
+  // The first and the last value of the range. A chart of several outcomes has no single change.
+  const ends = isCategorical ? undefined : windowed[0]?.data;
+  const first = ends && ends.length > 1 ? (ends[0].value ?? ends[0].price) : null;
+  const last =
+    ends && ends.length > 1 ? (ends[ends.length - 1].value ?? ends[ends.length - 1].price) : null;
+  const direction = first === null || last === null ? 0 : Math.sign(last - first);
+  const series = useMemo(
+    () =>
+      direction === 0
+        ? windowed
+        : windowed.map((item) => ({ ...item, color: direction > 0 ? RISING : FALLING })),
+    [windowed, direction],
+  );
+  const changeText =
+    first === null || last === null
+      ? null
+      : formatChange
+        ? formatChange(first, last)
+        : t("market.changePoints", { value: Math.abs(last - first).toFixed(1) });
 
   const domain = useMemo(
     () => chartDomain(series, chartTimeframe, evaluationMs),
     [series, chartTimeframe, evaluationMs],
   );
-  const isCategorical = Boolean(outcomes && outcomes.length > 0);
   const commentGroupResult = useMemo(
     () => groupComments(comments, domain, series, isCategorical),
     [comments, domain, series, isCategorical],
@@ -209,27 +238,46 @@ export function PriceChart({
     setCursorTime(null);
   }, [chartTimeframe, hasChartData]);
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-        <div>
+    <div>
+      <div className="px-4 lg:px-0">
+        {currentDisplay ? (
+          <div className="text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
+            {currentDisplay}
+          </div>
+        ) : (
+          <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
+            {t("market.priceChart")}
+          </h3>
+        )}
+        <p className="mt-1 flex min-h-5 items-center gap-1.5 text-sm text-slate-500 dark:text-slate-400">
+          {changeText !== null && (
+            <span
+              data-testid="price-chart-change"
+              className={`font-semibold ${
+                direction > 0
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : direction < 0
+                    ? "text-red-600 dark:text-red-400"
+                    : ""
+              }`}
+            >
+              {direction > 0 ? "▲ " : direction < 0 ? "▼ " : ""}
+              {changeText}
+            </span>
+          )}
+          {changeText !== null && <span>{t(TIMEFRAME_LABELS[chartTimeframe])}</span>}
           {valueLabel && (
-            <p className="mb-1 text-sm text-slate-500 dark:text-slate-400">{valueLabel}</p>
+            <span>
+              {changeText !== null && "· "}
+              {valueLabel}
+            </span>
           )}
-          {currentDisplay ? (
-            <div className="text-3xl font-bold text-slate-900 dark:text-white">
-              {currentDisplay}
-            </div>
-          ) : (
-            <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
-              {t("market.priceChart")}
-            </h3>
-          )}
-        </div>
+        </p>
       </div>
 
       <div
         data-testid="price-chart-region"
-        className="relative mb-4 rounded-xl bg-slate-50 dark:bg-slate-900 overflow-hidden"
+        className="relative mt-2 overflow-hidden"
         style={{ height: chartHeight + (hasChartData ? annotationHeight : 0) }}
       >
         {!hasChartData ? (
@@ -277,7 +325,7 @@ export function PriceChart({
         />
       </div>
 
-      <div className="mb-4 grid text-sm text-slate-500 dark:text-slate-400">
+      <div className="grid px-4 text-xs text-slate-500 dark:text-slate-400 lg:px-0">
         {/* Reserve the translated messages' height so refreshes do not move controls. */}
         <span aria-hidden="true" className="invisible col-start-1 row-start-1">
           {t("market.priceHistoryUpdating")}
@@ -293,12 +341,12 @@ export function PriceChart({
       </div>
 
       {latestValues.length > 0 && !valueLabel && (
-        <div className="flex flex-wrap gap-2 mb-4" data-testid="latest-price-pills">
+        <div className="mb-3 flex flex-wrap gap-2 px-4 lg:px-0" data-testid="latest-price-pills">
           {latestValues.map((latest) => (
             <span
               key={latest.id}
               data-testid="latest-price-pill"
-              className="inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+              className="inline-flex items-center gap-1.5 rounded-md bg-slate-200/70 px-2 py-1 text-xs font-medium text-slate-700 dark:bg-white/10 dark:text-slate-200"
             >
               <OutcomeLabel
                 outcome={{ label: latest.label, color: latest.color }}
@@ -316,7 +364,7 @@ export function PriceChart({
       )}
 
       {outcomes && outcomes.length > 0 && (
-        <div className="flex flex-wrap gap-3 mb-4">
+        <div className="mb-3 flex flex-wrap gap-3 px-4 lg:px-0">
           {outcomes.slice(0, 8).map((outcome) => (
             <div key={outcome.id}>
               <OutcomeLabel
@@ -329,15 +377,16 @@ export function PriceChart({
         </div>
       )}
 
-      <div className="flex rounded-lg bg-slate-100 dark:bg-slate-700 p-1">
+      <div className="flex gap-1 px-4 lg:px-0">
         {TIMEFRAMES.map((tf) => (
           <button
             key={tf}
             onClick={() => onTimeframeChange?.(tf)}
-            className={`flex-1 py-1.5 text-xs font-medium rounded-md transition-colors motion-reduce:transition-none ${
+            aria-pressed={chartTimeframe === tf}
+            className={`flex-1 rounded-full py-1.5 text-xs font-semibold transition-colors motion-reduce:transition-none ${
               chartTimeframe === tf
-                ? "bg-white dark:bg-slate-600 text-slate-900 dark:text-white shadow-sm"
-                : "text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300"
+                ? "bg-slate-200 text-slate-900 dark:bg-white/15 dark:text-white"
+                : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300"
             }`}
           >
             {t(TIMEFRAME_LABELS[tf])}

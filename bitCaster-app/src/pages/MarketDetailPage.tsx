@@ -26,6 +26,7 @@ import {
 import { getNostrSignerRevision, subscribeToNostrSignerRevision } from "@/lib/nostr";
 import { Navigate, useParams, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
+import { PageTopBar } from "@/components/shell/PageTopBar";
 import { MarketDetail } from "@/components/market-detail";
 import { futuresAsset, futuresPath } from "@/lib/numericMarket";
 import { rememberMarketTitle } from "@/hooks/useMarketTitles";
@@ -3000,11 +3001,14 @@ export function MarketDetailPage() {
 
   if (routeTransitioning || loading || (preparingCreation && !market)) {
     return (
-      <div className="flex items-center justify-center min-h-[50vh]">
-        <div role="status" className="text-slate-400 motion-safe:animate-pulse">
-          {preparingCreation ? t("market.preparing") : t("common.loading")}
+      <>
+        <PageTopBar fallback="/markets" />
+        <div className="flex items-center justify-center min-h-[50vh]">
+          <div role="status" className="text-slate-400 motion-safe:animate-pulse">
+            {preparingCreation ? t("market.preparing") : t("common.loading")}
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -3015,17 +3019,20 @@ export function MarketDetailPage() {
 
   if (visibleError || !market) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[50vh] gap-4">
-        <div className="text-red-400">
-          {visibleError ?? t("walletRecovery.errors.order-market-not-found")}
+      <>
+        <PageTopBar fallback="/markets" />
+        <div className="flex flex-col items-center justify-center min-h-[50vh] gap-4">
+          <div className="text-red-400">
+            {visibleError ?? t("walletRecovery.errors.order-market-not-found")}
+          </div>
+          <button
+            onClick={() => void loadMarket({ singleFlight: true })}
+            className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
+          >
+            {t("common.retry")}
+          </button>
         </div>
-        <button
-          onClick={() => void loadMarket({ singleFlight: true })}
-          className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
-        >
-          {t("common.retry")}
-        </button>
-      </div>
+      </>
     );
   }
 

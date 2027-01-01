@@ -17,6 +17,8 @@
     "active": "アクティブ",
     "closed": "クローズ",
     "previous": "前へ",
+    "scrollUp": "上へスクロール",
+    "scrollDown": "下へスクロール",
     "search": "検索",
     "filters": "フィルター:",
     "clearAll": "すべてクリア",
@@ -338,7 +340,14 @@
     "earlyEndTitle": "早期終了",
     "endTitle": "終了",
     "endIndex": "{{time}} のインデックスは {{index}} でした。",
-    "loadFailed": "マーケットを読み込めませんでした。接続を確認して、もう一度お試しください。"
+    "loadFailed": "マーケットを読み込めませんでした。接続を確認して、もう一度お試しください。",
+    "tabs": {
+      "label": "このページの内容",
+      "overview": "概要",
+      "chat": "チャット",
+      "comments": "コメント"
+    },
+    "changePoints": "{{value}}pt"
   },
   "futures": {
     "none": "現在、取引できる先物はありません。",
@@ -550,11 +559,24 @@
       "nearBound": "インデックスがこの範囲の端に近いため、今は新しい注文を受け付けていません。後でもう一度お試しください。",
       "ended": "このマーケットの取引は終了しました。",
       "noPrice": "現在、価格を取得できません。少し待ってからお試しください。",
-      "moved": "注文の前に価格が動きました。新しい価格を確認して、もう一度お試しください。"
+      "moved": "注文の前に価格が動きました。新しい価格を確認して、もう一度お試しください。",
+      "largestSpend": "今注文できるのは最大{{amount}} satsです（ベータ版の上限）。"
     },
     "orderCheckFailed": "マーケットの状態を確認できませんでした。注文は出されていません。接続を確認して、もう一度お試しください。",
     "orderFailedUnknown": "問題が発生しました。次の注文の前に「取引の進行状況」を見てください。",
-    "feesChanged": "ミント手数料が変わりました。注文は出されていません。新しい費用を確認して、もう一度確定してください。"
+    "feesChanged": "ミント手数料が変わりました。注文は出されていません。新しい費用を確認して、もう一度確定してください。",
+    "spend": "金額",
+    "enterSpend": "金額を入力",
+    "position": "ポジション",
+    "confirmSpend": "{{side}} を {{amount}} sats 分買う",
+    "spendMinimum": "{{amount}} sats から注文できます。",
+    "confirmSellReceive": "{{side}} を売って {{amount}} sats 受け取る",
+    "available": "利用可能額",
+    "zeroAt": "0 になる価格",
+    "receive": "受け取る金額",
+    "positionPart": "ポジションの{{part}}%",
+    "sellPart": "売るポジションの割合",
+    "shareUnit": "枚"
   },
   "comment": {
     "title": "トップトレーダーのコメント",

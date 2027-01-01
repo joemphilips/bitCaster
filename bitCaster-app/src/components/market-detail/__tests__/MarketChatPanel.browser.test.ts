@@ -32,9 +32,14 @@ vi.mock("@/lib/usePublicCommentProfiles", () => ({ usePublicCommentProfiles: () 
 // A fixed-height stand-in keeps the column taller than a short viewport.
 vi.mock("../TradingPanel", async () => {
   const { createElement: h } = await import("react");
-  return { TradingPanel: () => h("div", { style: { height: "520px" } }, "Trade") };
+  return {
+    TradingPanel: () => h("div", { style: { height: "520px" } }, "Trade"),
+    // The actions of a phone ask for the shares that the wallet can sell.
+    sellOutcomeAvailability: () => ({ status: "unavailable" }),
+  };
 });
 vi.mock("../MarketHeader", () => ({ MarketHeader: () => null }));
+vi.mock("../MarketFacts", () => ({ MarketFacts: () => null }));
 vi.mock("../PriceChart", () => ({ PriceChart: () => null }));
 vi.mock("../OrderBookSection", () => ({ OrderBookSection: () => null }));
 vi.mock("../RelatedMarkets", () => ({ RelatedMarkets: () => null }));

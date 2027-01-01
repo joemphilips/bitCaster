@@ -17,6 +17,8 @@
     "active": "Active",
     "closed": "Closed",
     "previous": "Previous",
+    "scrollUp": "Scroll up",
+    "scrollDown": "Scroll down",
     "search": "Search",
     "filters": "Filters:",
     "clearAll": "Clear all",
@@ -339,7 +341,14 @@
     "earlyEndTitle": "Early end",
     "endTitle": "Ended",
     "endIndex": "The index was {{index}} at {{time}}.",
-    "loadFailed": "The market could not be loaded. Check your connection and try again."
+    "loadFailed": "The market could not be loaded. Check your connection and try again.",
+    "tabs": {
+      "label": "Parts of this page",
+      "overview": "Overview",
+      "chat": "Chat",
+      "comments": "Comments"
+    },
+    "changePoints": "{{value}} pts"
   },
   "futures": {
     "none": "No futures are open right now.",
@@ -556,11 +565,24 @@
       "nearBound": "No new orders now, because the index is close to the end of this range. Try again later.",
       "ended": "Trading in this market has ended.",
       "noPrice": "No price right now. Try again in a moment.",
-      "moved": "The price moved before your order. Check the new price and try again."
+      "moved": "The price moved before your order. Check the new price and try again.",
+      "largestSpend": "At most {{amount}} sats can be ordered now (beta limit)."
     },
     "orderCheckFailed": "The market could not be checked. No order was placed. Check your connection and try again.",
     "orderFailedUnknown": "Something went wrong. Look at Trade progress before you order again.",
-    "feesChanged": "The mint fees changed. No order was placed. Check the new cost and confirm again."
+    "feesChanged": "The mint fees changed. No order was placed. Check the new cost and confirm again.",
+    "spend": "Amount",
+    "enterSpend": "Enter an amount",
+    "position": "Position",
+    "confirmSpend": "Buy {{amount}} sats of {{side}}",
+    "spendMinimum": "The smallest order is {{amount}} sats.",
+    "confirmSellReceive": "Sell {{side}} for {{amount}} sats",
+    "available": "Available",
+    "zeroAt": "Worth 0 at",
+    "receive": "You receive",
+    "positionPart": "{{part}}% of your position",
+    "sellPart": "Part of your position to sell",
+    "shareUnit": "shares"
   },
   "comment": {
     "title": "Top traders' comments",

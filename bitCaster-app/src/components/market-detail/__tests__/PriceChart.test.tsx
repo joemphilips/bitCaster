@@ -1590,6 +1590,79 @@ describe("PriceChart", () => {
     expect(screen.queryByText("75.00%")).not.toBeInTheDocument();
   });
 
+  it("states the change of a range from the values of its points, not from their places", () => {
+    const formatChange = vi.fn((first: number, last: number) => `${first} to ${last}`);
+    const point = (day: number, price: number, value?: number) => ({
+      eventOrder: `2026-05-${day}T10:00:00Z`,
+      timestamp: `2026-05-${day}T10:00:00Z`,
+      price,
+      value,
+    });
+    render(
+      <PriceChart
+        priceHistory={{
+          timeframe: "7d",
+          asOf: "2026-05-25T10:00:00Z",
+          receivedAt: performance.now(),
+          // The first value is below the lower edge of the chart, so it stands at the edge.
+          data: [point(20, 0, 800), point(22, 50, 1_000)],
+        }}
+        chartTimeframe="7d"
+        currentDisplay="1,000"
+        valueLabel="Index"
+        formatValue={(position) => `${position} steps`}
+        formatChange={formatChange}
+      />,
+    );
+
+    expect(screen.getByTestId("price-chart-change")).toHaveTextContent("800 to 1000");
+  });
+
+  it("states the change of a chart of prices in points", () => {
+    const point = (day: number, price: number) => ({
+      eventOrder: `2026-05-${day}T10:00:00Z`,
+      timestamp: `2026-05-${day}T10:00:00Z`,
+      price,
+    });
+    render(
+      <PriceChart
+        priceHistory={{
+          timeframe: "7d",
+          asOf: "2026-05-25T10:00:00Z",
+          receivedAt: performance.now(),
+          data: [point(20, 40), point(22, 52.5)],
+        }}
+        chartTimeframe="7d"
+      />,
+    );
+
+    expect(screen.getByTestId("price-chart-change")).toHaveTextContent("12.5");
+  });
+
+  it.each([
+    { name: "green while it rises", prices: [40, 52.5], color: "rgb(16, 185, 129)" },
+    { name: "red while it falls", prices: [52.5, 40], color: "rgb(239, 68, 68)" },
+    { name: "in its own colour without a change", prices: [40, 40], color: "rgb(59, 130, 246)" },
+  ])("draws the line of one price $name", ({ prices, color }) => {
+    render(
+      <PriceChart
+        priceHistory={{
+          timeframe: "7d",
+          asOf: "2026-05-25T10:00:00Z",
+          receivedAt: performance.now(),
+          data: prices.map((price, index) => ({
+            eventOrder: `2026-05-2${index * 2}T10:00:00Z`,
+            timestamp: `2026-05-2${index * 2}T10:00:00Z`,
+            price,
+          })),
+        }}
+        chartTimeframe="7d"
+      />,
+    );
+
+    expect(nativeChart().data.datasets.map((dataset) => dataset.borderColor)).toEqual([color]);
+  });
+
   it.each([undefined, "No trades yet"])(
     "uses the supplied empty state without inventing a price (%s)",
     (emptyDisplay) => {

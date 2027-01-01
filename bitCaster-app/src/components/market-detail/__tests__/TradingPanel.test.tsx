@@ -1042,18 +1042,44 @@ describe("TradingPanel", () => {
         sellHoldings: { status: "ready" as const, byOutcomeSetId: new Map([["LO", holding]]) },
       };
       const { rerender } = render(panel({ ...draft, tradeSelection: { side: "hi" } }));
-      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Long を3枚買う");
-      expect(screen.getByText("1枚の受取額は最大 1,000 sats です")).toBeInTheDocument();
+      // A purchase states the sats: 3 shares at 500 sats each, and at most 505 sats each.
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Long を 1,500 sats 分買う");
+      expect(screen.getByLabelText("金額")).toHaveValue("1515");
+      expect(within(screen.getByTestId("trade-position")).getByText("ポジション")).toBeVisible();
+      expect(screen.queryByText("1枚の受取額は最大 1,000 sats です")).toBeNull();
       rerender(panel({ ...draft, tradeSelection: { side: "lo" }, tradeSide: "Sell" }));
       expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Short を3枚売る");
+      expect(screen.getByText("1枚の受取額は最大 1,000 sats です")).toBeInTheDocument();
     });
 
     it("has no limit order, no book, and no comment", () => {
-      render(panel({ tradeSelection: { side: "hi" }, tradeAmount: 2 }));
+      const { container } = render(panel({ tradeSelection: { side: "hi" }, tradeAmount: 2 }));
       expect(screen.getAllByRole("tab")).toHaveLength(2);
       expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
-      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      // The only text field is the amount of the purchase, in sats.
+      expect(screen.getAllByRole("textbox")).toEqual([screen.getByTestId("trade-spend-input")]);
+      expect(container.querySelector("textarea")).toBeNull();
+      expect(screen.queryByTestId("trade-amount-input")).toBeNull();
+      // Two shares at the price limit of 505 sats.
+      expect(screen.getByTestId("trade-spend-input")).toHaveValue("1010");
+    });
+
+    it("counts a sale in shares, with its quick parts of the holding", () => {
+      const holding = { selectableSubunits: 8_000_000, reservedSubunits: 0 };
+      const onAmountChange = vi.fn();
+      render(
+        panel({
+          tradeSelection: { side: "hi" },
+          tradeSide: "Sell",
+          tradeAmount: 2,
+          onAmountChange,
+          sellHoldings: { status: "ready", byOutcomeSetId: new Map([["HI", holding]]) },
+        }),
+      );
+      expect(screen.queryByTestId("trade-spend-input")).toBeNull();
       expect(screen.getByTestId("trade-amount-input")).toHaveValue(2);
+      fireEvent.click(screen.getByTestId("trade-sell-percentage-50"));
+      expect(onAmountChange).toHaveBeenLastCalledWith(4);
     });
 
     it("sells only the direction that the wallet holds", () => {
