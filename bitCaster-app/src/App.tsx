@@ -147,6 +147,8 @@ export function ShellRoutes({
     <AppShell
       navigationItems={navigationItems}
       onPortfolio={location.pathname.startsWith("/portfolio")}
+      // One market: the page has its own way back and its own actions at the bottom.
+      immersive={/^\/(markets|futures)\/[^/]+\/?$/.test(location.pathname)}
       user={user}
       isLoggedIn={isLoggedIn}
       hasAccount={hasSeed || hasSigner}

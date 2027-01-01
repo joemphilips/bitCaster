@@ -35,6 +35,8 @@ export interface AppShellProps {
   navigationItems: Array<{ label: string; href: string; isActive?: boolean }>;
   /** The page is the portfolio. The phone bar marks it. */
   onPortfolio?: boolean;
+  /** The page has its own top row and its own actions. A phone shows no logo row and no bar. */
+  immersive?: boolean;
   user?: {
     name: string;
     avatarUrl?: string;
@@ -61,6 +63,7 @@ export function AppShell({
   children,
   navigationItems,
   onPortfolio = false,
+  immersive = false,
   user,
   isLoggedIn,
   hasAccount = isLoggedIn,
@@ -151,7 +154,9 @@ export function AppShell({
       </header>
 
       {/* Mobile Top Header - Logo Only */}
-      <header className="sticky top-0 z-50 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 md:hidden">
+      <header
+        className={`sticky top-0 z-50 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 md:hidden ${immersive ? "hidden" : ""}`}
+      >
         <div className="px-4 h-14 flex items-center justify-center">
           <button onClick={() => onNavigate?.("/")} className="flex-shrink-0">
             <h1 className="flex items-center text-slate-900 dark:text-white">
@@ -170,7 +175,9 @@ export function AppShell({
       </main>
 
       {/* Floating navigation of a phone */}
-      <nav className="fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 mx-auto h-14 max-w-md md:hidden">
+      <nav
+        className={`fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 mx-auto h-14 max-w-md md:hidden ${immersive ? "hidden" : ""}`}
+      >
         {/* A blur on the nav itself would hold the fixed notification panel inside the nav. */}
         <div className="absolute inset-0 -z-10 rounded-full border border-slate-900/10 bg-white/70 shadow-lg backdrop-blur-lg dark:border-white/15 dark:bg-slate-900/60" />
         <div className="grid h-full grid-cols-5 p-1">
