@@ -3,25 +3,19 @@ import { Link } from "react-router";
 import { useFuturesStore } from "@/stores/futures";
 import { MarketsViewIcon } from "./MarketsViewIcon";
 
+export const MARKETS_VIEW_PATHS = { predictions: "/markets", futures: "/futures" } as const;
+
 /** On a phone, one navigation item opens both views. The desktop header names them. */
-export function MarketsViewSwitch({
-  active,
-  className = "",
-}: {
-  active: "predictions" | "futures";
-  className?: string;
-}) {
+export function MarketsViewSwitch({ active }: { active: "predictions" | "futures" }) {
   const { t } = useTranslation();
   const hasFutures = useFuturesStore((s) => !!s.markets?.length);
   if (!hasFutures && active === "predictions") return null;
   return (
-    <nav
-      className={`grid grid-cols-2 gap-1 rounded-lg bg-slate-200 p-1 text-sm font-medium dark:bg-slate-800 md:hidden ${className}`}
-    >
+    <nav className="m-4 grid grid-cols-2 gap-1 rounded-lg bg-slate-200 p-1 text-sm font-medium dark:bg-slate-800 md:hidden">
       {(["predictions", "futures"] as const).map((view) => (
         <Link
           key={view}
-          to={view === "futures" ? "/futures" : "/markets"}
+          to={MARKETS_VIEW_PATHS[view]}
           aria-current={view === active ? "page" : undefined}
           className={`flex items-center justify-center gap-2 rounded-md py-2 ${
             view === active

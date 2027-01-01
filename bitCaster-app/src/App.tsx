@@ -9,9 +9,8 @@ import {
 import { SettlementProgress } from "@/components/shell/SettlementProgress";
 import { BetaNotice } from "@/components/shell/BetaNotice";
 import { PendingWalletMelts } from "@/components/shell/PendingWalletMelts";
-import { MarketsPage } from "@/pages/MarketsPage";
+import { MarketsViews } from "@/pages/MarketsViews";
 import { MarketDetailPage } from "@/pages/MarketDetailPage";
-import { FuturesPage } from "@/pages/FuturesPage";
 import { FuturesAssetPage } from "@/pages/FuturesAssetPage";
 import { PortfolioPage } from "@/pages/PortfolioPage";
 import { CreatorPage } from "@/pages/CreatorPage";
@@ -177,10 +176,10 @@ export function ShellRoutes({
         />
       </ShellBanners>
       <Routes>
-        <Route path="/" element={<MarketsPage />} />
-        <Route path="/markets" element={<MarketsPage />} />
+        <Route path="/" element={<MarketsViews />} />
+        <Route path="/markets" element={<MarketsViews />} />
         <Route path="/markets/:id" element={<MarketDetailPage />} />
-        <Route path="/futures" element={<FuturesPage />} />
+        <Route path="/futures" element={<MarketsViews />} />
         <Route path="/futures/:asset" element={<FuturesAssetPage />} />
         <Route path="/portfolio" element={<PortfolioPage />} />
         <Route path="/creator" element={<CreatorPage />} />

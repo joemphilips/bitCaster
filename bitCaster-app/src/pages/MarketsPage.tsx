@@ -1,22 +1,29 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef, type RefObject } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { MarketsViewSwitch } from "@/components/futures/MarketsViewSwitch";
 import { MarketDiscovery } from "@/components/markets";
-import { getMarkets, filterMarkets } from "@/lib/markets";
+import { getMarkets, filterMarkets, type GetMarketsResult } from "@/lib/markets";
 import { DEFAULT_MARKET_SORT, type MarketSort } from "@/hooks/useMarketSort";
 import { useMarketTags } from "@/hooks/useMarketTags";
 import type { FilterState, Market, MarketType, ViewMarket, VolumeRange } from "@/types/market";
 
-export function MarketsPage() {
+export function MarketsPage({
+  list,
+}: {
+  /** The last complete list. The page shows it until the engine answers. */
+  list?: RefObject<GetMarketsResult | null>;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const searchQuery = searchParams.get("search")?.trim() ?? "";
-  const [markets, setMarkets] = useState<Market[]>([]);
+  const [markets, setMarkets] = useState<Market[]>(() =>
+    searchQuery ? [] : (list?.current?.markets ?? []),
+  );
+  const showsLastList = useRef(markets.length > 0);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(markets.length === 0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastSuccessfulRefreshAt, setLastSuccessfulRefreshAt] = useState<string | null>(null);
@@ -41,7 +48,8 @@ export function MarketsPage() {
     request.current?.abort();
     request.current = new AbortController();
     const { signal } = request.current;
-    setLoading(true);
+    setLoading(!showsLastList.current);
+    showsLastList.current = false;
     setError(null);
     setNextCursor(null);
     setLoadingMore(false);
@@ -55,6 +63,8 @@ export function MarketsPage() {
     })
       .then((result) => {
         if (signal.aborted) return;
+        if (list && !searchQuery && !tags && sort === DEFAULT_MARKET_SORT && !filter.includeClosed)
+          list.current = result;
         setMarkets(result.markets);
         setNextCursor(result.nextCursor);
         setLastSuccessfulRefreshAt(result.lastSuccessfulRefreshAt ?? null);
@@ -67,7 +77,7 @@ export function MarketsPage() {
         if (signal.aborted) return;
         setLoading(false);
       });
-  }, [sort, selectedTags, searchQuery, filter.includeClosed]);
+  }, [sort, selectedTags, searchQuery, filter.includeClosed, list]);
 
   useEffect(() => {
     loadMarkets();
@@ -199,61 +209,58 @@ export function MarketsPage() {
             : "ready";
 
   return (
-    <>
-      <MarketsViewSwitch active="predictions" className="m-4" />
-      <MarketDiscovery
-        categoryTags={categoryTags}
-        markets={filteredMarkets}
-        selectedTags={selectedTags}
-        sort={sort}
-        searchQuery={searchQuery}
-        onSortChange={setSort}
-        onTagSelect={handleTagSelect}
-        onClearTags={handleClearTags}
-        onClearAll={handleClearAll}
-        onMarketTypeChange={handleMarketTypeChange}
-        onVolumeRangeChange={handleVolumeRangeChange}
-        onClosingDateChange={handleClosingDateChange}
-        onIncludeClosedChange={handleIncludeClosedChange}
-        onViewMarket={handleViewMarket}
-        hasMore={nextCursor !== null}
-        onLoadMore={handleLoadMore}
-        onViewSecondaryMarket={handleViewSecondaryMarket}
-        status={discoveryStatus}
-        statusMessage={
-          discoveryStatus === "loading"
-            ? t("market.loadingMarkets")
-            : discoveryStatus === "refreshing"
-              ? t("market.catalogueRefreshing")
-              : discoveryStatus === "error"
-                ? t(error ?? "market.catalogueLoadFailedFallback")
-                : discoveryStatus === "no-match"
-                  ? t("market.noMarketsMatchFilters")
-                  : discoveryStatus === "empty"
-                    ? t("market.noMarketsYet")
-                    : undefined
-        }
-        statusAction={
-          discoveryStatus === "error" ? (
+    <MarketDiscovery
+      categoryTags={categoryTags}
+      markets={filteredMarkets}
+      selectedTags={selectedTags}
+      sort={sort}
+      searchQuery={searchQuery}
+      onSortChange={setSort}
+      onTagSelect={handleTagSelect}
+      onClearTags={handleClearTags}
+      onClearAll={handleClearAll}
+      onMarketTypeChange={handleMarketTypeChange}
+      onVolumeRangeChange={handleVolumeRangeChange}
+      onClosingDateChange={handleClosingDateChange}
+      onIncludeClosedChange={handleIncludeClosedChange}
+      onViewMarket={handleViewMarket}
+      hasMore={nextCursor !== null}
+      onLoadMore={handleLoadMore}
+      onViewSecondaryMarket={handleViewSecondaryMarket}
+      status={discoveryStatus}
+      statusMessage={
+        discoveryStatus === "loading"
+          ? t("market.loadingMarkets")
+          : discoveryStatus === "refreshing"
+            ? t("market.catalogueRefreshing")
+            : discoveryStatus === "error"
+              ? t(error ?? "market.catalogueLoadFailedFallback")
+              : discoveryStatus === "no-match"
+                ? t("market.noMarketsMatchFilters")
+                : discoveryStatus === "empty"
+                  ? t("market.noMarketsYet")
+                  : undefined
+      }
+      statusAction={
+        discoveryStatus === "error" ? (
+          <button
+            onClick={loadMarkets}
+            className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
+          >
+            {t("common.retry")}
+          </button>
+        ) : discoveryStatus === "empty" ? (
+          <>
+            <p className="text-slate-500 dark:text-slate-400">{t("market.createMarketHint")}</p>
             <button
-              onClick={loadMarkets}
+              onClick={() => navigate("/creator")}
               className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
             >
-              {t("common.retry")}
+              {t("market.createMarket")}
             </button>
-          ) : discoveryStatus === "empty" ? (
-            <>
-              <p className="text-slate-500 dark:text-slate-400">{t("market.createMarketHint")}</p>
-              <button
-                onClick={() => navigate("/creator")}
-                className="px-4 py-2 bg-[#f7931a] text-black rounded-lg hover:bg-[#e8850f] transition-colors"
-              >
-                {t("market.createMarket")}
-              </button>
-            </>
-          ) : undefined
-        }
-      />
-    </>
+          </>
+        ) : undefined
+      }
+    />
   );
 }

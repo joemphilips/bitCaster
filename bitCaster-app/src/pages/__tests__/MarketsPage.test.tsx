@@ -125,6 +125,31 @@ describe("MarketsPage", () => {
     expect(screen.queryByRole("button", { name: /create market/i })).not.toBeInTheDocument();
   });
 
+  it("shows the last complete list until the engine answers, and keeps only a complete list", async () => {
+    const answer = (title: string): MarketsResult => ({
+      markets: [makeMarket(title, title)],
+      nextCursor: null,
+      lastSuccessfulRefreshAt: "2026-07-02T00:00:00Z",
+    });
+    const list = { current: answer("Old market") };
+    const next = deferred<MarketsResult>();
+    mockedGetMarkets.mockReturnValueOnce(next.promise).mockResolvedValue(answer("Found market"));
+    render(
+      <MemoryRouter initialEntries={["/markets"]}>
+        <MarketsPage list={list} />
+        <SearchNavigationProbe />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Old market")).toBeInTheDocument();
+    await act(async () => next.resolve(answer("New market")));
+    expect(screen.getByText("New market")).toBeInTheDocument();
+    expect(screen.queryByText("Old market")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Change search" }));
+    expect(await screen.findByText("Found market")).toBeInTheDocument();
+    expect(list.current.markets[0]!.title).toBe("New market");
+  });
+
   it("distinguishes no search matches from an empty catalogue", async () => {
     mockedGetMarkets.mockResolvedValue({
       markets: [],

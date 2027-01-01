@@ -2,7 +2,6 @@ import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { AssetCard } from "@/components/futures/AssetCard";
 import { FuturesListState } from "@/components/futures/FuturesListState";
-import { MarketsViewSwitch } from "@/components/futures/MarketsViewSwitch";
 import { FUTURES_ASSETS, marketsOfAsset } from "@/lib/numericMarket";
 import { useFuturesStore } from "@/stores/futures";
 
@@ -12,8 +11,7 @@ export function FuturesPage() {
   const { markets, load } = useFuturesStore();
   useEffect(() => void load(), [load]);
   return (
-    <div className="mx-auto max-w-7xl p-4 lg:p-6">
-      <MarketsViewSwitch active="futures" className="mb-4" />
+    <div className="mx-auto max-w-7xl px-4 pb-4 md:pt-4 lg:p-6">
       <h2 className="mb-4 text-2xl font-bold text-slate-900 dark:text-slate-100">
         {t("nav.futures")}
       </h2>
