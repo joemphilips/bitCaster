@@ -6231,7 +6231,8 @@ describe("MarketDetailPage live market status", () => {
         expect(screen.getByTestId("trade-outcome-no")).toHaveClass("border-red-500"),
       );
 
-      expectSheet("open");
+      // The sheet opens one render after the page took the side.
+      await waitFor(() => expectSheet("open"));
     });
 
     it("opens the order sheet for a retried order", async () => {
