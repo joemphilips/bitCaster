@@ -116,7 +116,7 @@ interface TradingPanelProps {
   } | null;
   onTradeFeasibilityRetry?: () => void;
   isTradeSubmitting?: boolean;
-  quoteRefreshWait?: "waiting" | "stopping" | null;
+  quoteRefreshWait?: "quoting" | "waiting" | "stopping" | null;
   onCancelQuoteRefresh?: () => void;
   onTradeSelect?: (selection: TradeSelection) => void;
   onTradeClear?: () => void;
@@ -2258,14 +2258,17 @@ export function TradingPanel({
             >
               <p>
                 {t(
-                  quoteRefreshWait === "waiting"
-                    ? "trade.waitingForQuotes"
-                    : "trade.stoppingQuoteWait",
+                  quoteRefreshWait === "stopping"
+                    ? "trade.stoppingQuoteWait"
+                    : "trade.waitingForQuotes",
                 )}
               </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {t("trade.quoteWaitRecovery")}
-              </p>
+              {/* No order is on its way while the last price is read. */}
+              {quoteRefreshWait !== "quoting" && (
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  {t("trade.quoteWaitRecovery")}
+                </p>
+              )}
               {onCancelQuoteRefresh && (
                 <button
                   type="button"

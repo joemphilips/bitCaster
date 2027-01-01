@@ -52,6 +52,9 @@ type QuoteRequest = { outcome: NumericOutcome; side: TradeSide; face: number };
 type Tick = NonNullable<Verified["live"]>["tick"];
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
+/** The last price of an order comes in a moment. After this time the form offers a Stop. */
+const SLOW_QUOTE_MS = 2_000;
+
 function tickPrice(tick: Tick, outcome: NumericOutcome, side: TradeSide) {
   if (!tick) return null;
   if (outcome === "HI") return side === "Buy" ? tick.hiBuy : tick.hiSell;
@@ -124,7 +127,9 @@ export function useNumericTrade({
   const [submitted, setSubmitted] = useState<SubmittedTradeOrder | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
-  const [quoteRefreshWait, setQuoteRefreshWait] = useState<"waiting" | "stopping" | null>(null);
+  const [quoteRefreshWait, setQuoteRefreshWait] = useState<
+    "quoting" | "waiting" | "stopping" | null
+  >(null);
   // An order can stop while it waits for a price. A request on its way ends without the form.
   const stoppable = useRef<AbortController>(null);
   const dropped = useRef(false);
@@ -251,6 +256,8 @@ export function useNumericTrade({
     const controller = new AbortController();
     stoppable.current = controller;
     dropped.current = false;
+    // The last price before the order has no time limit. A slow answer shows the Stop.
+    const slowQuote = setTimeout(() => setQuoteRefreshWait("quoting"), SLOW_QUOTE_MS);
     const walletId = browserWalletIdFromMnemonic(mnemonic);
     try {
       if (walletId === null) throw new Error("The active wallet is unavailable.");
@@ -263,7 +270,9 @@ export function useNumericTrade({
         reviewedPurchaseScore: costView.scoreCost?.purchaseScore ?? 0,
         signal: controller.signal,
         onQuoted: () => {
+          clearTimeout(slowQuote);
           stoppable.current = null;
+          setQuoteRefreshWait(null);
         },
         onQuotesRefreshing: () => {
           // Nobody can stop the order after the user left the page or closed the form.
@@ -327,6 +336,7 @@ export function useNumericTrade({
       else if (error instanceof Error && error.message.includes(NO_NOSTR_SIGNER_ERROR)) openLogin();
       else setNotice(orderFailureNotice(error, t));
     } finally {
+      clearTimeout(slowQuote);
       stoppable.current = null;
       setQuoteRefreshWait(null);
       submittingRef.current = false;

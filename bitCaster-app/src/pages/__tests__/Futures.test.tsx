@@ -1017,6 +1017,53 @@ it("shows that an order waits for a new price, and stops it on request", async (
   expect(screen.queryByTestId("trade-submit-status")).toBeNull();
 });
 
+it("offers a Stop when the last price of an order does not come", async () => {
+  await draft(2);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  let refuse: (reason: Error) => void = () => undefined;
+  mocks.place.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    fireEvent.click(confirm());
+    expect(mocks.place).toHaveBeenCalledOnce();
+    const { signal } = mocks.place.mock.calls[0]![0];
+    act(() => vi.advanceTimersByTime(1_900));
+    expect(screen.queryByTestId("trade-quotes-refreshing")).toBeNull();
+    act(() => vi.advanceTimersByTime(100));
+    const waiting = screen.getByTestId("trade-quotes-refreshing");
+    expect(waiting).toHaveTextContent("Waiting for a new price");
+    // No order is on its way, so nothing is said about a retry or a recovery.
+    expect(waiting).not.toHaveTextContent("retry");
+    // The sheet of a phone stays, with the only way out of the wait.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(sheetIsOpen()).toBe(true);
+    fireEvent.click(within(waiting).getByRole("button", { name: "Stop waiting" }));
+    expect(signal.aborted).toBe(true);
+    await act(async () => refuse(new DOMException("stopped", "AbortError")));
+    expect(screen.queryByTestId("trade-quotes-refreshing")).toBeNull();
+    expect(screen.queryByTestId("trade-submit-status")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shows no Stop for a last price that comes in time", async () => {
+  await draft(2);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  mocks.place.mockReturnValue(new Promise(() => undefined));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    fireEvent.click(confirm());
+    const input = mocks.place.mock.calls[0]![0];
+    act(() => vi.advanceTimersByTime(1_000));
+    act(() => input.onQuoted());
+    act(() => vi.advanceTimersByTime(5_000));
+    expect(screen.queryByTestId("trade-quotes-refreshing")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps the sheet of a phone open while an order waits for a new price", async () => {
   await draft(2);
   await waitFor(() => expect(confirm()).toBeEnabled());
