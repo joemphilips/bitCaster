@@ -417,7 +417,7 @@ export function Settings({
         {!hasWallet && loginPrompt}
         {connecting}
         {hasWallet && (
-          <div>
+          <div data-testid="settings-seed-backup">
             {/* Seed Backup */}
             <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
               {t("settings.seedBackup")}

@@ -542,6 +542,7 @@ describe("passkey save placement", () => {
         .compareDocumentPosition(seedBackup!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(seedBackup!.closest("[data-testid='settings-local-nostr-key']")).toBeNull();
+    expect(seedBackup!.closest("[data-testid='settings-seed-backup']")).not.toBeNull();
     expect(keyBackup!.closest("[data-testid='settings-local-nostr-key']")).not.toBeNull();
     expect(screen.getByRole("button", { name: "View nsec" })).toBeVisible();
   });
