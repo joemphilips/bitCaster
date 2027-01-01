@@ -1,14 +1,19 @@
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Globe } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { resolveEnvironmentDestination } from "./environmentDestination";
 
 interface EnvironmentLinkProps {
   className?: string;
+  iconClassName?: string;
   onClick?: () => void;
 }
 
 /** Both menus use this plain external link. It carries no current route or wallet state. */
-export function EnvironmentLink({ className, onClick }: EnvironmentLinkProps) {
+export function EnvironmentLink({
+  className,
+  iconClassName = "w-4 h-4",
+  onClick,
+}: EnvironmentLinkProps) {
   const { t } = useTranslation();
   const destination = resolveEnvironmentDestination(
     import.meta.env.VITE_BITCASTER_ENVIRONMENT,
@@ -25,6 +30,7 @@ export function EnvironmentLink({ className, onClick }: EnvironmentLinkProps) {
       className={className}
       onClick={onClick}
     >
+      <Globe className={iconClassName} aria-hidden="true" />
       <span>
         {t(destination.environment === "mainnet" ? "nav.goToMainnet" : "nav.goToTestnet")}
       </span>

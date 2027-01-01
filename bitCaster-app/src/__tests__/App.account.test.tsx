@@ -323,7 +323,9 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     const url = `/user/${nip19.npubEncode(publicKeyOf(NSEC))}`;
     expect(screen.getByRole("link", { name: /My page/ })).toHaveAttribute("href", url);
     expect(screen.queryByText("No wallet yet")).toBeNull();
-    expect(screen.getAllByText("Manage markets")).toHaveLength(2);
+    expect(screen.getAllByText("Manage markets")).toHaveLength(1);
+    // The phone bar has it too.
+    expect(screen.getAllByText("Portfolio")).toHaveLength(2);
     expect(screen.getAllByRole("img", { name: "Alice" })[0]?.closest("a")).toHaveAttribute(
       "href",
       url,
@@ -784,7 +786,7 @@ describe("ShellRoutes account item in Japanese", () => {
       "href",
       `/user/${nip19.npubEncode(pubkey)}`,
     );
-    expect(screen.getAllByText("マーケット管理")).toHaveLength(2);
+    expect(screen.getAllByText("マーケット管理")).toHaveLength(1);
     expect(screen.getAllByText("ウォレット未作成")).toHaveLength(layout === "mobile" ? 2 : 1);
     fireEvent.click(screen.getByRole("link", { name: "マイページ" }));
     expect(await screen.findByText(`/user/${nip19.npubEncode(pubkey)}`)).toBeVisible();

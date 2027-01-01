@@ -1,7 +1,20 @@
 import { Link } from "react-router";
 import { nip19 } from "nostr-tools";
 import { useEffect, useRef, useState } from "react";
-import { TrendingUp, Search, User, Sparkles, ExternalLink } from "lucide-react";
+import {
+  BookOpen,
+  ExternalLink,
+  Languages,
+  LogIn,
+  LogOut,
+  MessageCircle,
+  Search,
+  Settings,
+  Sparkles,
+  TrendingUp,
+  User,
+  Wallet,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LANGUAGES } from "@/i18n";
 import { MainNav } from "./MainNav";
@@ -12,9 +25,15 @@ import { EnvironmentLink } from "./EnvironmentLink";
 import { InlineAmount } from "@/components/shared/InlineAmount";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 
+/** One row of the phone menu. */
+const MENU_ITEM =
+  "flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800";
+
 export interface AppShellProps {
   children: React.ReactNode;
   navigationItems: Array<{ label: string; href: string; isActive?: boolean }>;
+  /** The page is the portfolio. The phone bar marks it. */
+  onPortfolio?: boolean;
   user?: {
     name: string;
     avatarUrl?: string;
@@ -40,6 +59,7 @@ export interface AppShellProps {
 export function AppShell({
   children,
   navigationItems,
+  onPortfolio = false,
   user,
   isLoggedIn,
   hasAccount = isLoggedIn,
@@ -176,13 +196,15 @@ export function AppShell({
           {/* Notifications */}
           <NotificationBell onNavigate={onNavigate} variant="mobile" />
 
-          {/* Creator */}
+          {/* Portfolio */}
           <button
-            onClick={onCreateClick}
-            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
+            onClick={() => onNavigate?.("/portfolio")}
+            className={`flex flex-col items-center justify-start gap-1 pt-1.5 transition-colors ${
+              onPortfolio ? "text-blue-400" : "text-slate-500 dark:text-slate-400"
+            }`}
           >
-            <Sparkles className="w-5 h-5" />
-            <span className="text-xs font-medium">{t("nav.creator")}</span>
+            <Wallet className="w-5 h-5" />
+            <span className="whitespace-nowrap text-xs font-medium">{t("nav.portfolio")}</span>
           </button>
 
           {/* User → Open mobile menu */}
@@ -294,12 +316,13 @@ export function AppShell({
 
             {/* Menu Items */}
             <button
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              className={MENU_ITEM}
               onClick={() => {
                 setMobileUserMenuOpen(false);
                 onCreateClick?.();
               }}
             >
+              <Sparkles className="h-5 w-5" aria-hidden="true" />
               {t("nav.creator")}
             </button>
             <button
@@ -307,8 +330,9 @@ export function AppShell({
                 setMobileUserMenuOpen(false);
                 onNavigate?.("/portfolio");
               }}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              className={MENU_ITEM}
             >
+              <Wallet className="h-5 w-5" aria-hidden="true" />
               {t("nav.portfolio")}
             </button>
             <button
@@ -316,19 +340,22 @@ export function AppShell({
                 setMobileUserMenuOpen(false);
                 onNavigate?.("/settings");
               }}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+              className={MENU_ITEM}
             >
+              <Settings className="h-5 w-5" aria-hidden="true" />
               {t("nav.settings")}
             </button>
 
             <EnvironmentLink
+              iconClassName="h-5 w-5"
               onClick={() => setMobileUserMenuOpen(false)}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
+              className={MENU_ITEM}
             />
 
             {/* Language selector */}
             <div className="py-2 border-t border-slate-200 dark:border-slate-700">
-              <div className="px-3 pb-2 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              <div className="flex items-center gap-3 px-3 pb-2 text-slate-700 dark:text-slate-300">
+                <Languages className="h-5 w-5" aria-hidden="true" />
                 {t("nav.language")}
               </div>
               <div className="flex gap-2 px-3">
@@ -354,8 +381,9 @@ export function AppShell({
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => setMobileUserMenuOpen(false)}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
+              className={MENU_ITEM}
             >
+              <BookOpen className="h-5 w-5" aria-hidden="true" />
               <span>{t("nav.docs")}</span>
               <ExternalLink className="w-4 h-4 ml-auto" aria-hidden="true" />
             </a>
@@ -365,8 +393,9 @@ export function AppShell({
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => setMobileUserMenuOpen(false)}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
+              className={MENU_ITEM}
             >
+              <MessageCircle className="h-5 w-5" aria-hidden="true" />
               <span>Discord</span>
               <ExternalLink className="w-4 h-4 ml-auto" aria-hidden="true" />
             </a>
@@ -377,8 +406,9 @@ export function AppShell({
                   setMobileUserMenuOpen(false);
                   onLogin?.();
                 }}
-                className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+                className={MENU_ITEM}
               >
+                <LogIn className="h-5 w-5" aria-hidden="true" />
                 {loginLabel ?? t("nav.login")}
               </button>
             )}
@@ -388,8 +418,9 @@ export function AppShell({
                   setMobileUserMenuOpen(false);
                   onLogout?.(mobileUserTabRef.current);
                 }}
-                className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
+                className={MENU_ITEM}
               >
+                <LogOut className="h-5 w-5" aria-hidden="true" />
                 {t("nav.logout")}
               </button>
             )}

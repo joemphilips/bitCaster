@@ -147,6 +147,7 @@ export function ShellRoutes({
   return (
     <AppShell
       navigationItems={navigationItems}
+      onPortfolio={location.pathname.startsWith("/portfolio")}
       user={user}
       isLoggedIn={isLoggedIn}
       hasAccount={hasSeed || hasSigner}
