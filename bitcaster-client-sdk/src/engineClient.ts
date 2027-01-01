@@ -1699,7 +1699,16 @@ export class BitcasterEngineClient {
   ): Promise<Response> {
     init.signal?.throwIfAborted()
     const url = `${this.baseUrl}${path}`
-    const headers = await this.authorizedHeaders(url, init, bodyText)
+    // A signer that never answers must not hold a request that its caller ended.
+    const headers = await this.authorizedHeaders(
+      url,
+      init,
+      bodyText,
+      init.signal ?? undefined,
+    ).catch((error: unknown) => {
+      init.signal?.throwIfAborted()
+      throw error
+    })
     init.signal?.throwIfAborted()
     beforeSend?.()
     // Signing can finish after the deadline, before the timeout callback runs.

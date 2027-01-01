@@ -401,6 +401,24 @@ test('previewNumericOrder sends the request of today to the same route and reads
   await assert.rejects(client.previewNumericOrder(buy))
 })
 
+test('previewNumericOrder ends when its caller stops it and the signer never answers', async () => {
+  let fetchCalls = 0
+  const client = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    authorization: () => new Promise<string>(() => {}),
+    fetchImpl: async () => {
+      fetchCalls += 1
+      return new Response(JSON.stringify(example()), { status: 200 })
+    },
+  })
+  const controller = new AbortController()
+  const preview = client.previewNumericOrder(buy, controller.signal)
+  const stopped = new Error('stopped')
+  controller.abort(stopped)
+  await assert.rejects(preview, (error) => error === stopped)
+  assert.equal(fetchCalls, 0)
+})
+
 test('the order of a numeric market has no Complement, no comment and no note', () => {
   const order = {
     marketId: `${NUMERIC_CONDITION_ID}-HI`,
