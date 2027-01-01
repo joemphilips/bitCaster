@@ -27,6 +27,8 @@ interface MarketDiscoveryExtraProps {
   onClearAll?: () => void;
   /** Shown above the markets, for example the results of another view for the same search. */
   lead?: ReactNode;
+  /** The part above already holds the results, so a list without a market shows nothing. */
+  leadHasResults?: boolean;
 }
 
 function marketFundingObservation(market: Market): MarketFundingObservation {
@@ -126,6 +128,7 @@ export function MarketDiscovery({
   statusAction,
   onClearAll,
   lead,
+  leadHasResults = false,
 }: MarketDiscoveryProps & MarketDiscoveryExtraProps) {
   const { t } = useTranslation();
   const walletReady = useWalletStore((s) => Boolean(s.mnemonic));
@@ -427,13 +430,15 @@ export function MarketDiscovery({
             )}
           </div>
         ) : markets.length === 0 ? (
-          <div className="text-center py-16">
-            <div className="text-6xl mb-4">🔍</div>
-            <h3 className="text-xl font-bold text-slate-700 dark:text-slate-300 mb-2">
-              {t("market.noMarketsFound")}
-            </h3>
-            <p className="text-slate-500 dark:text-slate-400">{t("market.noMarketsFoundHint")}</p>
-          </div>
+          !leadHasResults && (
+            <div className="text-center py-16">
+              <div className="text-6xl mb-4">🔍</div>
+              <h3 className="text-xl font-bold text-slate-700 dark:text-slate-300 mb-2">
+                {t("market.noMarketsFound")}
+              </h3>
+              <p className="text-slate-500 dark:text-slate-400">{t("market.noMarketsFoundHint")}</p>
+            </div>
+          )
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-start">
             {displayMarkets.map((market) => {

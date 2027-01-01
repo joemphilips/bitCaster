@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useMemo, useRef, type RefObject } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { FuturesSearchResults } from "@/components/futures/FuturesSearchResults";
+import { FuturesSearchResults, useFuturesSearch } from "@/components/futures/FuturesSearchResults";
 import { MarketDiscovery } from "@/components/markets";
 import { getMarkets, filterMarkets, type GetMarketsResult } from "@/lib/markets";
 import { DEFAULT_MARKET_SORT, type MarketSort } from "@/hooks/useMarketSort";
@@ -197,7 +197,8 @@ export function MarketsPage({
     filter.closingInDays !== undefined ||
     filter.includeClosed === true;
 
-  const discoveryStatus = loading
+  const futuresFound = useFuturesSearch(searchQuery);
+  const catalogueStatus = loading
     ? "loading"
     : error
       ? "error"
@@ -208,6 +209,9 @@ export function MarketsPage({
           : markets.length === 0
             ? "empty"
             : "ready";
+  // A search that found a Futures market has a result, also without a Prediction.
+  const onlyFutures = catalogueStatus === "no-match" && futuresFound.length > 0;
+  const discoveryStatus = onlyFutures ? "ready" : catalogueStatus;
 
   return (
     <MarketDiscovery
@@ -228,7 +232,8 @@ export function MarketsPage({
       hasMore={nextCursor !== null}
       onLoadMore={handleLoadMore}
       onViewSecondaryMarket={handleViewSecondaryMarket}
-      lead={searchQuery ? <FuturesSearchResults query={searchQuery} /> : undefined}
+      lead={<FuturesSearchResults found={futuresFound} predictions={!onlyFutures} />}
+      leadHasResults={onlyFutures}
       status={discoveryStatus}
       statusMessage={
         discoveryStatus === "loading"

@@ -14,7 +14,7 @@ import {
   OTHER_NUMERIC_CONDITION_ID as NEXT_ID,
 } from "../../../../bitcaster-client-sdk/test/support/numericMarketFixture";
 import { buildNumericTradeTicket } from "@bitcaster/client-sdk/tradeTicket";
-import { FuturesSearchResults } from "@/components/futures/FuturesSearchResults";
+import { FuturesSearchResults, useFuturesSearch } from "@/components/futures/FuturesSearchResults";
 import { FuturesPage } from "../FuturesPage";
 import { FuturesAssetPage } from "../FuturesAssetPage";
 import { MarketDetailPage } from "../MarketDetailPage";
@@ -390,9 +390,12 @@ it("offers the groups of the assets only when more than one has an open market",
 it("shows the assets that a search names, with a heading for the Predictions below", async () => {
   open = [entry(NEXT_ID, {}, { slot: "w202703261500", lower: 0, upper: 4_000_000 }), entry(ID)];
   await act(() => useFuturesStore.getState().load());
-  const results = (query: string) => (
+  function Results({ query, predictions }: { query: string; predictions: boolean }) {
+    return <FuturesSearchResults found={useFuturesSearch(query)} predictions={predictions} />;
+  }
+  const results = (query: string, predictions = true) => (
     <MemoryRouter>
-      <FuturesSearchResults query={query} />
+      <Results query={query} predictions={predictions} />
     </MemoryRouter>
   );
   const { rerender } = render(results("dollar 10x"));
@@ -404,6 +407,11 @@ it("shows the assets that a search names, with a heading for the Predictions bel
     `/futures/usd?market=${NEXT_ID}`,
   );
   expect(screen.getByRole("heading", { name: "Predictions" })).toBeInTheDocument();
+
+  // A search without a Prediction in its results shows no heading for them.
+  rerender(results("dollar 10x", false));
+  expect(screen.getByTestId("futures-search-results")).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Predictions" })).not.toBeInTheDocument();
 
   rerender(results("election"));
   expect(screen.queryByTestId("futures-search-results")).not.toBeInTheDocument();

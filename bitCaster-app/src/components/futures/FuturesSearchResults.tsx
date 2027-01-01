@@ -46,17 +46,33 @@ export function searchFuturesAssets(
   );
 }
 
-/** The Futures that a search names, above the Predictions of the same search. */
-export function FuturesSearchResults({ query }: { query: string }) {
-  const { t, i18n } = useTranslation();
+type Found = ReturnType<typeof searchFuturesAssets>;
+
+/** The open Futures that a search names. */
+export function useFuturesSearch(query: string): Found {
+  const { i18n } = useTranslation();
   const markets = useFuturesStore((s) => s.markets);
-  const found = useMemo(
+  return useMemo(
     () =>
-      markets
+      markets && query
         ? searchFuturesAssets(query, markets, (language, key) => i18n.getFixedT(language)(key))
         : [],
     [i18n, markets, query],
   );
+}
+
+/**
+ * The Futures that a search names, above the Predictions of the same search.
+ * Without a Prediction in the results, the heading of the Predictions is not shown.
+ */
+export function FuturesSearchResults({
+  found,
+  predictions,
+}: {
+  found: Found;
+  predictions: boolean;
+}) {
+  const { t } = useTranslation();
   if (found.length === 0) return null;
   const heading = "mb-1 text-sm font-semibold text-slate-500 dark:text-slate-400";
   return (
@@ -71,7 +87,7 @@ export function FuturesSearchResults({ query }: { query: string }) {
           ))}
         </div>
       </section>
-      <h2 className={`${heading} mb-3 mt-8`}>{t("nav.predictions")}</h2>
+      {predictions && <h2 className={`${heading} mb-3 mt-8`}>{t("nav.predictions")}</h2>}
     </>
   );
 }

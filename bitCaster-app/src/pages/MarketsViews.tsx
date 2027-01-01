@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { MARKETS_VIEW_PATHS, MarketsViewSwitch } from "@/components/futures/MarketsViewSwitch";
 import type { GetMarketsResult } from "@/lib/markets";
 import { useFuturesStore } from "@/stores/futures";
@@ -21,7 +21,9 @@ export function MarketsViews() {
   const active = pathname.startsWith(MARKETS_VIEW_PATHS.futures) ? "futures" : "predictions";
   const other = active === "futures" ? "predictions" : "futures";
   const hasFutures = useFuturesStore((s) => !!s.markets?.length);
-  const canSwipe = hasFutures || active === "futures";
+  // The results of a search hold both kinds, so the choice of one view is not shown.
+  const searching = !!useSearchParams()[0].get("search")?.trim();
+  const canSwipe = !searching && (hasFutures || active === "futures");
   const list = useRef<GetMarketsResult>(null);
   const track = useRef<HTMLDivElement>(null);
   const touch = useRef<{ x: number; y: number; at: number; moves: boolean } | null>(null);
@@ -97,7 +99,7 @@ export function MarketsViews() {
       onPointerUp={end}
       onPointerCancel={end}
     >
-      <MarketsViewSwitch active={active} />
+      {!searching && <MarketsViewSwitch active={active} />}
       <div ref={track} className="relative motion-reduce:!transition-none">
         {(beside === null ? [active] : [active, other]).map((view) => (
           <div
