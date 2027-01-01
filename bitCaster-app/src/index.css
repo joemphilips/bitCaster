@@ -109,24 +109,32 @@
   .press {
     @apply transition-transform duration-100 ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100;
   }
-  /* The items of a list come up one after the other, the first screen in steps. */
-  .enter-list > * {
+  /* The first eight items of a list come up one after the other, all within a third of
+     a second. The items after them stand at once, so a long list starts few movements. */
+  .enter-list > :nth-child(-n + 8) {
     @apply animate-enter-rise;
+    animation-duration: 220ms;
   }
   .enter-list > :nth-child(2) {
-    animation-delay: 30ms;
+    animation-delay: 15ms;
   }
   .enter-list > :nth-child(3) {
-    animation-delay: 60ms;
+    animation-delay: 30ms;
   }
   .enter-list > :nth-child(4) {
-    animation-delay: 90ms;
+    animation-delay: 45ms;
   }
   .enter-list > :nth-child(5) {
-    animation-delay: 120ms;
+    animation-delay: 60ms;
   }
-  .enter-list > :nth-child(n + 6) {
-    animation-delay: 150ms;
+  .enter-list > :nth-child(6) {
+    animation-delay: 75ms;
+  }
+  .enter-list > :nth-child(7) {
+    animation-delay: 90ms;
+  }
+  .enter-list > :nth-child(8) {
+    animation-delay: 105ms;
   }
 }
 
