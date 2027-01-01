@@ -615,6 +615,23 @@ describe("TradingPanel as the order sheet of a phone: a Futures purchase", () =>
     expect(page.amount).toBe(1);
   });
 
+  it("keeps the shares of an order on its way when the price rises", () => {
+    const { page, update } = renderForm();
+    press("5", "1", "3", "0");
+    expect(page.amount).toBe(10);
+    const higher = numericMarket({ quote: { hi: 600_000, lo: 250_000 } });
+
+    update({ isTradeSubmitting: true, market: higher });
+
+    // The order went with ten shares.
+    expect(page.amount).toBe(10);
+    expect(page.amounts).toEqual([1, 10]);
+
+    // An order that did not go counts again: 5,130 sats buy eight shares at 605 sats.
+    update({ market: higher });
+    expect(page.amount).toBe(8);
+  });
+
   it("adds no share by itself when the price falls", () => {
     const { page, update } = renderForm();
     press("5", "0", "0", "0");
@@ -1423,6 +1440,33 @@ describe("TradingPanel as the order sheet of a phone: a sale", () => {
     expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^1,949$/);
     expect(screen.getByTestId("trade-sell-value")).not.toHaveClass("text-slate-400");
     expect(confirm()).toHaveTextContent("Sell Long for 1,949 sats");
+  });
+
+  it("keeps the sats of the reviewed sale while the order is on its way", () => {
+    const sold = {
+      ...sale,
+      start: { side: "Sell", amount: 4 } as const,
+      sellHoldings: holdings({ HI: 8_000_000 }),
+    };
+    const { update } = renderForm({
+      ...sold,
+      review: (shares) => reviewed(shares * 491_000),
+      tradeFeeFacts: fees,
+      feeConsentCurrent: true,
+    });
+    expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^1,949$/);
+
+    // The page reads no review during the submission.
+    update({ review: undefined, tradeFeeFacts: null, isTradeSubmitting: true });
+
+    // Not 1,984 sats, the price of the shares without the fees.
+    expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^1,949$/);
+    expect(screen.getByTestId("trade-sell-value")).not.toHaveClass("text-slate-400");
+
+    // Another amount during the submission is the next order: an estimate again.
+    slide(2);
+    expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^992$/);
+    expect(screen.getByTestId("trade-sell-value")).toHaveClass("text-slate-400");
   });
 
   it("shows an estimate in a weaker colour before the review of the sale", () => {

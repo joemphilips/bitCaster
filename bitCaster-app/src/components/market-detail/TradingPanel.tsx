@@ -1319,6 +1319,8 @@ export function TradingPanel({
       setReviewOfOne(null);
       return setSpendText("");
     }
+    // An order on its way keeps its shares. A new price counts again after it.
+    if (isTradeSubmitting) return;
     // Without a price the order keeps its shares. The button says that the price is missing.
     if (shareLimitPrice === null) return;
     const affordable = sharesFor(spendSats);
@@ -1326,7 +1328,15 @@ export function TradingPanel({
     // no share to an order: the person changes the amount for that. An amount that bought
     // no share becomes an order when it buys one.
     if (affordable < tradeAmount || asked.current === 0 || sideChanged) ask(affordable);
-  }, [spendMode, shareLimitPrice, smallestSpend, adopted, tradeSelection?.side, tradeAmount]);
+  }, [
+    spendMode,
+    shareLimitPrice,
+    smallestSpend,
+    adopted,
+    tradeSelection?.side,
+    tradeAmount,
+    isTradeSubmitting,
+  ]);
   // A sale ends the typed purchase.
   useEffect(() => {
     if (spendMode) return;
@@ -1427,7 +1437,7 @@ export function TradingPanel({
   const previewNeedsAttention = !!tradeSelection && tradeAmount > 0 && !previewIsFillable;
   const reviewedQuotePayment = previewIsFillable ? previewResponse?.quotePaymentSubunits : null;
   // With its fees: the most that this purchase pays, or the least that this sale brings.
-  const reviewedCash =
+  const readCash =
     reviewedQuotePayment != null && tradeFeeFacts != null
       ? reviewedCashSubunits(
           isSell,
@@ -1436,6 +1446,17 @@ export function TradingPanel({
           BigInt(participationScore?.purchaseScore ?? 0) * 1_000n,
         )
       : null;
+  // The page reads no review while an order is on its way. The form keeps the sats of the
+  // review that the person confirmed, while the order and its amount stay the same.
+  const reviewOf = JSON.stringify([market.id, tradeSelection, isSell, tradeAmount]);
+  const [confirmedReview, setConfirmedReview] = useState<{ of: string; cash: bigint | null }>({
+    of: "",
+    cash: null,
+  });
+  if (!isTradeSubmitting && (confirmedReview.of !== reviewOf || confirmedReview.cash !== readCash))
+    setConfirmedReview({ of: reviewOf, cash: readCash });
+  const reviewedCash =
+    isTradeSubmitting && confirmedReview.of === reviewOf ? confirmedReview.cash : readCash;
   // A review may ask for more than the stated sats. Such an order cannot be confirmed.
   const aboveSpend =
     spendMode &&
