@@ -359,14 +359,29 @@ describe("TradingPanel as the order sheet of a phone: a Futures purchase", () =>
     fireEvent.change(spendInput(), { target: { value: "2,564" } });
     expect(page.amount).toBe(4);
 
-    fireEvent.change(spendInput(), { target: { value: " 0010x,016 sats" } });
+    fireEvent.change(spendInput(), { target: { value: " 0010,016 " } });
     expect(spendInput()).toHaveValue("10,016");
     expect(page.amount).toBe(19);
 
-    fireEvent.change(spendInput(), { target: { value: "-" } });
+    fireEvent.change(spendInput(), { target: { value: "" } });
     expect(spendInput()).toHaveValue("");
     expect(page.amount).toBe(0);
   });
+
+  it.each(["10.50", "1,000,000,000", "12 sats", "-5", "1e3"])(
+    "keeps the stated sats when the text %s is no whole number of the field",
+    (text) => {
+      const { page } = renderForm();
+      press("5", "1", "3", "0");
+      expect(page.amounts).toEqual([1, 10]);
+
+      fireEvent.change(spendInput(), { target: { value: text } });
+
+      // "10.50" is not 1,050 sats, and ten digits are not the first nine.
+      expect(spendInput()).toHaveValue("5,130");
+      expect(page.amounts).toEqual([1, 10]);
+    },
+  );
 
   it("says the smallest order while the sats buy no whole share", () => {
     const { update } = renderForm();
@@ -1143,14 +1158,18 @@ describe("TradingPanel as the order sheet of a phone: a purchase counted in shar
     expect(page.amount).toBe(2_500);
     expect(sharesInput()).toHaveValue("2,500");
 
-    fireEvent.change(sharesInput(), { target: { value: "007 shares" } });
+    fireEvent.change(sharesInput(), { target: { value: "007" } });
     expect(page.amount).toBe(7);
     expect(sharesInput()).toHaveValue("7");
 
-    fireEvent.change(sharesInput(), { target: { value: "1.5" } });
-    expect(page.amount).toBe(15);
+    // Text that is no whole number of shares changes nothing.
+    for (const text of ["1.5", "abc", "7 shares", "1,000,000,000"]) {
+      fireEvent.change(sharesInput(), { target: { value: text } });
+      expect(page.amount).toBe(7);
+      expect(sharesInput()).toHaveValue("7");
+    }
 
-    fireEvent.change(sharesInput(), { target: { value: "abc" } });
+    fireEvent.change(sharesInput(), { target: { value: "" } });
     expect(page.amount).toBe(0);
     expect(sharesInput()).toHaveValue("");
   });

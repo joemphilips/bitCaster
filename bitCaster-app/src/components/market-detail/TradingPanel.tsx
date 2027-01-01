@@ -696,6 +696,23 @@ function formatFeeAmount(
  * The cash of a reviewed order with its fees: the most that a purchase pays,
  * or the least that a sale brings.
  */
+/**
+ * The digits of typed or pasted text that states a whole number, without zeros at its start.
+ * Null for other text, such as "10.50", and for more digits than the field has: such text
+ * must not become another number.
+ */
+function wholeNumberDigits(text: string, maxDigits: number): string | null {
+  // A browser groups the digits of a number with its own sign. People type "," and blanks.
+  const grouping = new Set([...(1_000_000).toLocaleString().replace(/[0-9]/g, ""), ","]);
+  let digits = "";
+  for (const sign of text) {
+    if (sign >= "0" && sign <= "9") digits += sign;
+    else if (!grouping.has(sign) && sign.trim() !== "") return null;
+  }
+  digits = digits.replace(/^0+/, "");
+  return digits.length > maxDigits ? null : digits;
+}
+
 function reviewedCashSubunits(
   isSell: boolean,
   quotePaymentSubunits: string | number,
@@ -1264,7 +1281,8 @@ export function TradingPanel({
   const answerKey = (before: string, text: string) =>
     play(amountMark.current, wholeNumberText(text) === before ? "shake" : "pop");
   const typeSpend = (text: string) => {
-    const next = wholeNumberText(text);
+    const next = wholeNumberDigits(text, 9);
+    if (next === null) return;
     adopt(false);
     setSpendText(next);
     ask(sharesFor(Number(next)));
@@ -1337,7 +1355,8 @@ export function TradingPanel({
   const sellSheet = sheet && isSell;
   const shareSheet = sheet && !isSell && market.type !== "numeric";
   const typeShares = (text: string) => {
-    const next = wholeNumberText(text);
+    const next = wholeNumberDigits(text, 9);
+    if (next === null) return;
     setTradeAmountText(next);
     onAmountChange?.(next === "" ? 0 : Number(next));
   };
