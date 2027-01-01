@@ -128,7 +128,7 @@ export function ActivityFeed({ activity }: ActivityFeedProps) {
   }
 
   return (
-    <div className="space-y-1">
+    <div className="enter-list space-y-1">
       {groupRecordedFills(activity).map((members) => {
         const item = members[0];
         if (members.length > 1) {

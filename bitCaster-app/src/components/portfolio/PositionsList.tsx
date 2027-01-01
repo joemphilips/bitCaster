@@ -161,7 +161,7 @@ export function PositionsList({
           </div>
         )
       ) : (
-        <div className="space-y-1">
+        <div className="enter-list space-y-1">
           {/* A row that waits for the user comes first. A growing share does not. */}
           {positionsTab === "closed" && shareRows}
           {filtered.map((position) => {

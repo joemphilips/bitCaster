@@ -265,7 +265,18 @@ export function Portfolio(props: PortfolioProps) {
 
       {/* Main Tabs: Positions | Funds | Activity */}
       <div data-testid="portfolio-tabs">
-        <div className="flex border-b border-slate-200 dark:border-white/10" role="tablist">
+        <div
+          className="relative flex border-b border-slate-200 dark:border-white/10"
+          role="tablist"
+        >
+          {/* The line below the open tab. It slides to the tab that the user opens. */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-1/3 bg-blue-600 transition-transform duration-200 ease-out motion-reduce:transition-none dark:bg-blue-400"
+            style={{
+              transform: `translateX(${["positions", "funds", "activity"].indexOf(mainTab) * 100}%)`,
+            }}
+          />
           {(["positions", "funds", "activity"] as const).map((tab) => (
             <button
               key={tab}
@@ -279,9 +290,6 @@ export function Portfolio(props: PortfolioProps) {
               }`}
             >
               {t(`portfolio.${tab}`)}
-              {mainTab === tab && (
-                <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400" />
-              )}
             </button>
           ))}
         </div>

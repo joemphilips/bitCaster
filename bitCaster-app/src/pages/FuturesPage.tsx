@@ -58,7 +58,7 @@ export function FuturesPage() {
               ))}
             </div>
           )}
-          <div className="divide-y divide-slate-200 dark:divide-white/10">
+          <div className="enter-list divide-y divide-slate-200 dark:divide-white/10">
             {assets.map(
               ({ asset, open }) =>
                 (category === null || ASSET_CATEGORY[asset] === category) && (

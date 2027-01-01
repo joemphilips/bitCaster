@@ -11,15 +11,22 @@ export function MarketsViewSwitch({ active }: { active: "predictions" | "futures
   const hasFutures = useFuturesStore((s) => !!s.markets?.length);
   if (!hasFutures && active === "predictions") return null;
   return (
-    <nav className="m-4 grid grid-cols-2 gap-1 rounded-lg bg-slate-200 p-1 text-sm font-medium dark:bg-slate-800 md:hidden">
+    <nav className="relative m-4 grid grid-cols-2 gap-1 rounded-lg bg-slate-200 p-1 text-sm font-medium dark:bg-slate-800 md:hidden">
+      {/* The mark of the open view. It slides when the user changes the view. */}
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-y-1 left-1 w-[calc((100%-0.75rem)/2)] rounded-md bg-white transition-transform duration-200 ease-out motion-reduce:transition-none dark:bg-slate-600 ${
+          active === "futures" ? "translate-x-[calc(100%+0.25rem)]" : ""
+        }`}
+      />
       {(["predictions", "futures"] as const).map((view) => (
         <Link
           key={view}
           to={MARKETS_VIEW_PATHS[view]}
           aria-current={view === active ? "page" : undefined}
-          className={`flex items-center justify-center gap-2 rounded-md py-2 ${
+          className={`relative flex items-center justify-center gap-2 rounded-md py-2 transition-colors ${
             view === active
-              ? "bg-white text-slate-900 dark:bg-slate-600 dark:text-white"
+              ? "text-slate-900 dark:text-white"
               : "text-slate-600 dark:text-slate-400"
           }`}
         >

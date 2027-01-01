@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { InlineAmount } from "@/components/shared/InlineAmount";
+import { useChangeFlash } from "@/hooks/useChangeFlash";
 import { useIndexHistory } from "@/hooks/useIndexHistory";
 import {
   dayChange,
@@ -57,13 +58,17 @@ export function AssetRow({
   const market = markets[0]!;
   const { points } = useIndexHistory(asset, market.id, "7d");
   const change = dayChange(points);
+  const indexFlash = useChangeFlash<HTMLSpanElement>(market.index);
   const name = t(`futures.assets.${asset}`);
   const volume = markets.reduce(
     (sum, { volumeLifetimeSubunits }) => sum + volumeLifetimeSubunits,
     0,
   );
   return (
-    <div data-testid={`futures-asset-${asset}`} className="relative flex items-center gap-3 py-3">
+    <div
+      data-testid={`futures-asset-${asset}`}
+      className="press relative flex items-center gap-3 py-3"
+    >
       <AssetMark asset={asset} />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
@@ -107,7 +112,7 @@ export function AssetRow({
         )}
       </span>
       <span className="shrink-0 text-right tabular-nums">
-        <span className="block font-semibold text-slate-900 dark:text-white">
+        <span ref={indexFlash} className="block font-semibold text-slate-900 dark:text-white">
           {market.index === null ? "—" : formatIndexValue(market.index, market)}{" "}
           <span className="text-xs font-normal text-slate-500 dark:text-slate-400">sats</span>
         </span>

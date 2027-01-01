@@ -3,6 +3,8 @@ import { Droplet, TrendingUp, ChevronUp, ChevronDown, Heart, ChevronRight } from
 import { useTranslation } from "react-i18next";
 import { getMarketThumbnail } from "@/lib/markets";
 import { useBookmarkStore } from "@/stores/bookmarks";
+import { useChangeFlash } from "@/hooks/useChangeFlash";
+import { play } from "@/lib/motion";
 import { assertNever } from "@/lib/enumDiscipline";
 import { OUTCOME_TERM, outcomeDisplayName } from "@/lib/outcomeTerms";
 import { marketResolutionState } from "@/lib/marketResolution";
@@ -209,7 +211,7 @@ function SecondaryMarketsExpander({
       </button>
 
       {isExpanded && (
-        <div className="mt-2 space-y-1 animate-in fade-in-0 slide-in-from-top-2 duration-200">
+        <div className="mt-2 animate-enter-drop space-y-1">
           {secondaryMarketInfos.map((info) => (
             <button
               key={info.id}
@@ -245,6 +247,9 @@ export function MarketCard({
   const isBookmarked = useBookmarkStore((s) => s.markets.includes(market.id));
   const toggleBookmark = useBookmarkStore((s) => s.toggle);
   const resolutionState = marketResolutionState(market.state, market.finalOutcome);
+  const chanceFlash = useChangeFlash<HTMLSpanElement>(
+    market.type === "yesno" ? (market as YesNoMarket).currentOdds.yes : null,
+  );
 
   const handleCardClick = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest("a")) return;
@@ -278,6 +283,7 @@ export function MarketCard({
 
   const handleBookmark = (e: React.MouseEvent) => {
     e.stopPropagation();
+    play(e.currentTarget.firstElementChild, "beat");
     void toggleBookmark(market.id);
   };
 
@@ -347,7 +353,7 @@ export function MarketCard({
             <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
               {t("market.chance")}
             </span>
-            <span className="text-2xl font-bold text-blue-600 dark:text-blue-400">
+            <span ref={chanceFlash} className="text-2xl font-bold text-blue-600 dark:text-blue-400">
               <span
                 aria-label={
                   yesNoMarket.currentOdds.yes == null
