@@ -69,16 +69,13 @@ export function AssetRow({
     0,
   );
   return (
-    <div
-      data-testid={`futures-asset-${asset}`}
-      className="press relative flex items-center gap-3 py-3"
-    >
+    <div data-testid={`futures-asset-${asset}`} className="relative flex items-center gap-3 py-3">
       <AssetMark asset={asset} />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
           <Link
             to={futuresPath(asset, opens)}
-            className="truncate font-semibold text-slate-900 after:absolute after:inset-0 dark:text-white"
+            className="truncate font-semibold text-slate-900 after:absolute after:inset-0 active:after:bg-slate-900/5 dark:text-white dark:active:after:bg-white/10"
           >
             {name}
           </Link>

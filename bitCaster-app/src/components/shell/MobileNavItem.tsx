@@ -20,7 +20,7 @@ export function MobileNavItem({
       {...button}
       aria-label={label}
       aria-current={active ? "page" : undefined}
-      className={`flex items-center justify-center rounded-full transition duration-150 active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+      className={`flex items-center justify-center rounded-full transition-[transform,color,background-color] duration-150 active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
         primary
           ? "m-auto h-11 w-11 bg-blue-600 text-white hover:bg-blue-700 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
           : `h-full w-full ${
