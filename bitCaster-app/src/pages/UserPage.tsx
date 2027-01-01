@@ -22,7 +22,10 @@ import {
   UserPlus,
 } from "lucide-react";
 import {
+  MAX_NOSTR_PROFILE_ABOUT_CHARACTERS,
+  MAX_NOSTR_PROFILE_NAME_CHARACTERS,
   parseNostrPublicKey,
+  sanitizeNostrDisplayText,
   type NostrFollowCount,
   type NostrProfilePageMetadata,
   type NostrProfilePageSnapshot,
@@ -52,6 +55,7 @@ import {
 import { useFollowStore } from "@/stores/follows";
 import { useSettingsStore } from "@/stores/settings";
 import type { Market } from "@/types/market";
+import type { NostrProfile } from "@/types/settings";
 
 import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
 import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
@@ -253,6 +257,22 @@ function OwnProfile(links: LinkedAccountsProps) {
   );
 }
 
+/** The stored own profile in the form of a relay read. Kind 0 text is untrusted relay text. */
+function cachedProfileMetadata(cached: NostrProfile): NostrProfilePageMetadata {
+  return {
+    name: "",
+    displayName: sanitizeNostrDisplayText(cached.displayName, MAX_NOSTR_PROFILE_NAME_CHARACTERS, {
+      singleLine: true,
+    }),
+    about: sanitizeNostrDisplayText(cached.bio, MAX_NOSTR_PROFILE_ABOUT_CHARACTERS),
+    picture: null,
+    banner: null,
+    website: null,
+    nip05: "",
+    createdAt: 0,
+  };
+}
+
 function ProfileHeader({
   pubkey,
   page,
@@ -269,10 +289,18 @@ function ProfileHeader({
   const { t } = useTranslation();
   const own = useConnectedSignerPubkey() === pubkey;
   const npub = nip19.npubEncode(pubkey);
-  const profile =
+  const read =
     page.status === "ready" && page.value.metadata.status === "found"
       ? page.value.metadata.metadata
       : null;
+  // The selected relays can miss the own profile. The last read of this account names it then.
+  const cached = useSettingsStore((s) =>
+    s.nostrProfile?.pubkey === pubkey ? s.nostrProfile : null,
+  );
+  const profile = useMemo(
+    () => read ?? (own && cached ? cachedProfileMetadata(cached) : null),
+    [read, own, cached],
+  );
   // Single-line names have no invisible characters, so an empty name falls back to the key.
   const pictureProfile = usePublicCommentProfiles(own ? [] : [pubkey]).get(pubkey);
   const ownLoading = useOwnAvatarLoading(pubkey);

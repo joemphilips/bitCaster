@@ -1,5 +1,5 @@
 import { storeBrowserAccount } from "@/test/secretWriterTabs";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -46,6 +46,7 @@ vi.mock("../PortfolioPage", () => ({
 const pubkey = getPublicKey(new Uint8Array(32).fill(9));
 const npub = nip19.npubEncode(pubkey);
 const other = nip19.npubEncode(getPublicKey(new Uint8Array(32).fill(7)));
+const SHORT_KEY = `${npub.slice(0, 12)}...${npub.slice(-8)}`;
 
 function logIn() {
   getNdk().signer = new NDKPrivateKeySigner("09".repeat(32));
@@ -134,10 +135,9 @@ describe("My page", () => {
 
     const head = screen.getByTestId("profile-header");
     const funds = screen.getByTestId("funds");
-    // No relay has a profile, so the heading is the short key.
-    expect(
-      screen.getByRole("heading", { level: 1, name: `${npub.slice(0, 12)}...${npub.slice(-8)}` }),
-    ).toBeVisible();
+    // No relay has a profile, so the name is the one that this browser stored for the key.
+    expect(screen.getByRole("heading", { level: 1, name: "Me" })).toBeVisible();
+    expect(within(head).getByText(SHORT_KEY)).toBeVisible();
     expect(screen.queryByRole("heading", { name: "My page" })).toBeNull();
     expect(screen.getByRole("button", { name: "Edit profile" })).toBeVisible();
     expect(follows(head, funds)).toBe(true);
@@ -146,6 +146,48 @@ describe("My page", () => {
     expect(follows(markets, screen.getByRole("region", { name: "Notes" }))).toBe(true);
     expect(getMarkets).toHaveBeenCalledWith(expect.objectContaining({ creatorPubkey: pubkey }));
     await waitFor(() => expect(head).toHaveAttribute("aria-busy", "false"));
+  });
+
+  it("shows the stored name and text of the own key, without its control characters", async () => {
+    logIn();
+    useSettingsStore.setState({
+      nostrProfile: {
+        pubkey,
+        avatar: "",
+        displayName: "Sato\u202Eshi\n Trader",
+        nip05: "",
+        nip05verified: false,
+        bio: "Line one\nLine two\u202E",
+      },
+    });
+    renderAt("/portfolio");
+
+    expect(screen.getByRole("heading", { level: 1, name: "Satoshi Trader" })).toBeVisible();
+    expect(screen.getByTestId("profile-about").textContent).toBe("Line one\nLine two");
+    await waitFor(() =>
+      expect(screen.getByTestId("profile-header")).toHaveAttribute("aria-busy", "false"),
+    );
+    // The name stays after the relays answered without a profile.
+    expect(screen.getByRole("heading", { level: 1, name: "Satoshi Trader" })).toBeVisible();
+  });
+
+  it("names the page with the short key when the stored profile belongs to another key", async () => {
+    logIn();
+    useSettingsStore.setState({
+      nostrProfile: {
+        pubkey: "7".repeat(64),
+        avatar: "",
+        displayName: "Someone else",
+        nip05: "",
+        nip05verified: false,
+        bio: "Another text",
+      },
+    });
+    renderAt("/portfolio");
+
+    expect(screen.getByRole("heading", { level: 1, name: SHORT_KEY })).toBeVisible();
+    expect(screen.queryByText("Someone else")).toBeNull();
+    expect(screen.queryByText("Another text")).toBeNull();
   });
 
   it("opens the settings list from the gear when an account is connected", async () => {
@@ -191,6 +233,14 @@ describe("the page of one key", () => {
     expect(await screen.findByRole("region", { name: "Your markets" })).toBeVisible();
   });
 
+  it("is My page for the hex form of the own key too", async () => {
+    logIn();
+    renderAt(`/user/${pubkey}`);
+
+    expect(screen.getByTestId("funds")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeVisible();
+  });
+
   it("never shows funds on the page of another key", async () => {
     logIn();
     renderAt(`/user/${other}`);
@@ -198,6 +248,8 @@ describe("the page of one key", () => {
     expect(await screen.findByTestId("profile-header")).toBeVisible();
     expect(screen.queryByTestId("funds")).toBeNull();
     expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+    // The stored name belongs to the own key. Another page never shows it.
+    expect(screen.queryByText("Me")).toBeNull();
   });
 
   it("never shows funds on the own key without a connected account", async () => {

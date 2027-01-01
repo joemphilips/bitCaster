@@ -1,6 +1,5 @@
-import { BrowserRouter, Routes, Route, useNavigate, useLocation } from "react-router";
+import { BrowserRouter, Routes, Route, matchPath, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
-import { nip19 } from "nostr-tools";
 import {
   AppShell,
   DurableWalletErrors,
@@ -50,6 +49,7 @@ import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { DEFAULT_MARKET_BASE_ASSET } from "@bitcaster/client-sdk/marketUnits";
 import {
   MAX_NOSTR_PROFILE_NAME_CHARACTERS,
+  parseNostrPublicKey,
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
@@ -119,6 +119,8 @@ export function ShellRoutes({
   const hasFutures = useFuturesStore((s) => !!s.markets?.length);
   const onFutures = location.pathname.startsWith("/futures");
   useEffect(() => void useFuturesStore.getState().load(), []);
+  // The route reads each form of a key, so the bar compares keys and not addresses.
+  const routeKey = matchPath("/user/:pubkey", location.pathname)?.params.pubkey;
   const navigationItems = [
     {
       label: t("nav.predictions"),
@@ -149,13 +151,13 @@ export function ShellRoutes({
       onPortfolio={
         location.pathname.startsWith("/portfolio") ||
         // The own key opens My page.
-        (!!ownPubkey && location.pathname === `/user/${nip19.npubEncode(ownPubkey)}`)
+        (!!ownPubkey && !!routeKey && parseNostrPublicKey(routeKey) === ownPubkey)
       }
       // One market: the page has its own way back and its own actions at the bottom.
       immersive={
         /^\/(markets|futures)\/[^/]+\/?$/.test(location.pathname) ||
         // The settings are pages behind My page, with their own way back.
-        location.pathname === "/settings"
+        !!matchPath("/settings", location.pathname)
       }
       user={user}
       isLoggedIn={isLoggedIn}
@@ -207,10 +209,10 @@ function titleForPath(pathname: string): string {
   if (pathname === "/" || pathname === "/markets") return "bitCaster/All Markets";
   if (pathname.startsWith("/markets/")) return "bitCaster/Market";
   if (pathname.startsWith("/futures")) return "bitCaster/Futures";
-  if (pathname === "/portfolio") return "bitCaster/Portfolio";
+  if (pathname === "/portfolio") return "bitCaster/My page";
   if (pathname === "/creator/new") return "bitCaster/Create Market";
   if (pathname === "/creator") return "bitCaster/Creator";
-  if (pathname === "/settings") return "bitCaster/Settings";
+  if (matchPath("/settings", pathname)) return "bitCaster/Settings";
   if (pathname === "/mint-details") return "bitCaster/Mint Details";
   if (pathname.startsWith("/user/")) return "bitCaster/User";
   return "bitCaster";
