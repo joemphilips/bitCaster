@@ -211,7 +211,7 @@ export async function previewBrowserRoll(marketId: string) {
   return { ...(await sdk.previewRoll(adapter(activation), marketId)), activation };
 }
 
-/** Pay the first-trade fee that the preview shows. Only the user can start this. */
+/** Pay the prepaid fee that the preview shows. Only the user can start this. */
 export async function payRollFee({
   row,
   progress,

@@ -216,18 +216,18 @@ describe("DurableWalletErrors", () => {
     "score-top-up-required",
     "score-top-up-cancelled",
     "settlement-capability-score-required",
-  ])("puts the first-trade fee help next to the %s alert", (code) => {
+  ])("puts the prepaid fee help next to the %s alert", (code) => {
     const original = mocks.page;
     mocks.page = { ...original, messages: [{ ...original.messages[0]!, code, kind: "order" }] };
     try {
       render(<DurableWalletErrors />);
 
       const alert = screen.getByRole("alert");
-      expect(alert).toHaveTextContent("first-trade fee");
+      expect(alert).toHaveTextContent("prepaid fee");
       expect(
-        within(alert).getByRole("button", { name: "About the first-trade fee" }),
+        within(alert).getByRole("button", { name: "About the prepaid fee" }),
       ).toHaveAccessibleDescription(
-        "An anti-spam fee. You usually pay it only on your first trade. See the technical docs.",
+        "An anti-spam fee. You pay it in advance, each trade uses a little of it, and it is topped up when it runs low. See the technical docs.",
       );
     } finally {
       mocks.page = original;
@@ -311,10 +311,10 @@ describe("DurableWalletErrors", () => {
     }
   });
 
-  it("shows no first-trade fee help on another alert", () => {
+  it("shows no prepaid fee help on another alert", () => {
     render(<DurableWalletErrors />);
 
-    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About the prepaid fee" })).toBeNull();
   });
 
   // An empty row in the stack would add one more uneven gap.

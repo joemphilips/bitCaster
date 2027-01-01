@@ -185,8 +185,8 @@ describe("push", () => {
   });
 
   it.each([
-    ["en", "Gold 10x ends Jan 8, 12:00 PM", "Positions can now move to the next market."],
-    ["ja", "金 10xは1月8日 12:00に終了します", "ポジションを次のマーケットに移せます。"],
+    ["en", "Gold 10x ends Jan 8, 12:00 PM", "Positions can now be extended."],
+    ["ja", "金 10xは1月8日 12:00に終了します", "ポジションを継続できます。"],
   ])("says in %s that a position can move, and opens the portfolio", async (lang, title, body) => {
     const worker = startWorker({ appLanguage: lang });
     const previousEndsAt = new Date(2027, 0, 8, 12).toISOString();

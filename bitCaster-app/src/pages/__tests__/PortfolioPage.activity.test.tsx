@@ -112,7 +112,7 @@ function fill(fillId: string, amountSubunits: number, faceAmountSubunits: number
 
 describe("Portfolio route Activity records", () => {
   it.each(["en", "ja"])(
-    "shows each first-trade fee payment as a wallet expense in sats in %s",
+    "shows each prepaid fee payment as a wallet expense in sats in %s",
     async (language) => {
       await i18n.changeLanguage(language);
       const id = "11111111-1111-4111-8111-111111111111";
@@ -126,7 +126,7 @@ describe("Portfolio route Activity records", () => {
       );
       await userEvent.click(screen.getByRole("tab", { name: i18n.t("portfolio.activity") }));
       const row = screen.getByRole("article");
-      expect(row).toHaveTextContent(language === "en" ? "First-trade fee" : "初回取引手数料");
+      expect(row).toHaveTextContent(language === "en" ? "Prepaid fee" : "前払い手数料");
       expect(row).toHaveTextContent("-");
       expect(within(row).getByRole("group", { name: "21 sats" })).toBeVisible();
     },

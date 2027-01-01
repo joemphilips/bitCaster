@@ -122,15 +122,15 @@ it("shows the first sale, the largest purchase and the new end, and closes when 
   });
   const onClose = vi.fn();
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
-  const button = await screen.findByRole("button", { name: "Move" });
+  const button = await screen.findByRole("button", { name: "Extend" });
   await waitFor(() => expect(button).toBeEnabled());
   expect(screen.getByText(/500 shares, about 249,000 sats/)).toBeInTheDocument();
   // The next range is 1.2 times as wide.
   expect(screen.getByText("up to 600 shares")).toBeInTheDocument();
   expect(screen.getByText("Jun 25, 2027")).toBeInTheDocument();
   fireEvent.click(button);
-  expect(await screen.findByText("300 of 500 shares moved")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  expect(await screen.findByText("300 of 500 shares extended")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
   await act(async () => end(progress({ status: "done", canContinue: false })));
   expect(onClose).toHaveBeenCalled();
   expect(useToastStore.getState().toasts).toHaveLength(1);
@@ -144,7 +144,7 @@ it("says what is left when the sats did not pay every share", async () => {
     return progress({ ...done, cash: 1_497_999 });
   });
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
-  const button = await screen.findByRole("button", { name: "Move" });
+  const button = await screen.findByRole("button", { name: "Extend" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
@@ -154,8 +154,8 @@ it("says what is left when the sats did not pay every share", async () => {
 });
 
 it.each([
-  [999, "Your position is in the next market."],
-  [2_500, "Your position is in the next market. (2 sats left)"],
+  [999, "Your position continues in the next market."],
+  [2_500, "Your position continues in the next market. (2 sats left)"],
 ])("reports a move once when its last order ends in the recovery (%i msat)", async (cash, text) => {
   const recovering = progress({ status: "recovering", canContinue: false, sold: 500, goal: 600 });
   useRollsStore.setState({ rolls: { [`${SOURCE}-HI`]: recovering } });
@@ -175,7 +175,7 @@ it("closes when another tab completed the move before the start", async () => {
   wallet.run.mockResolvedValue(progress({ status: "done", canContinue: false }));
   const onClose = vi.fn();
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
-  const button = await screen.findByRole("button", { name: "Move" });
+  const button = await screen.findByRole("button", { name: "Extend" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -187,7 +187,7 @@ it("opens a position again after its move is complete", async () => {
   wallet.preview.mockResolvedValue(preview({ rollId: "next" }));
   const onClose = vi.fn();
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Move" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Extend" })).toBeEnabled());
   expect(onClose).not.toHaveBeenCalled();
   expect(useToastStore.getState().toasts).toEqual([]);
 });
@@ -212,12 +212,12 @@ it("says why it stopped and continues from a new preview", async () => {
   wallet.preview.mockResolvedValueOnce(preview()).mockResolvedValue(preview(stopped, "Buy"));
   wallet.run.mockResolvedValue(stopped);
   const { unmount } = show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />, "ja");
-  const button = await screen.findByRole("button", { name: "移す" });
+  const button = await screen.findByRole("button", { name: "継続する" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   expect(await screen.findByRole("alert")).toHaveTextContent("価格が変わりました");
-  expect(screen.getByText("500枚のうち100枚を移しました")).toBeInTheDocument();
-  await waitFor(() => expect(screen.getByRole("button", { name: "続ける" })).toBeEnabled());
+  expect(screen.getByText("500枚のうち100枚を継続しました")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole("button", { name: "再開する" })).toBeEnabled());
   // The sale is complete for now: only the purchase is next.
   expect(screen.queryByText(/約/)).toBeNull();
   expect(screen.getByText("最大480 枚")).toBeInTheDocument();
@@ -233,18 +233,18 @@ it("waits while an order recovers, and then shows how the move continues", async
   wallet.preview.mockResolvedValue(preview());
   wallet.run.mockResolvedValue(recovering);
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
-  const button = await screen.findByRole("button", { name: "Move" });
+  const button = await screen.findByRole("button", { name: "Extend" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
-  expect(await screen.findByText("0 of 500 shares moved")).toBeInTheDocument();
+  expect(await screen.findByText("0 of 500 shares extended")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
   // The recovery ends: the store reads the saved move again.
   const saved = progress({ sold: 300, bought: 360, goal: 360, stopReason: "failed" });
   wallet.preview.mockResolvedValue(preview(saved));
   wallet.read.mockResolvedValue([saved]);
   await act(async () => useRollsStore.getState().load());
-  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled());
   expect(screen.getByRole("alert")).toHaveTextContent("Trade failed");
 });
 
@@ -252,18 +252,18 @@ it("keeps the reason of a stop before the first sale", async () => {
   wallet.preview.mockResolvedValue(preview({ stopReason: "score" }));
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "The first-trade fee must be paid again.",
+    "Your prepaid fee balance must be topped up.",
   );
-  expect(screen.getByRole("button", { name: "Move" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Extend" })).toBeEnabled();
   cleanup();
   // A move that never started has no reason.
   wallet.preview.mockResolvedValue(preview({ revision: 0 }));
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Move" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Extend" })).toBeEnabled());
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("shows the first-trade fee and pays it before the move", async () => {
+it("shows the prepaid fee and pays it before the move", async () => {
   const short = preview({ stopReason: "score", purchaseScore: 120 });
   wallet.preview.mockResolvedValue(short);
   wallet.pay
@@ -273,12 +273,12 @@ it("shows the first-trade fee and pays it before the move", async () => {
   const onClose = vi.fn();
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={onClose} />);
   const move = async () => {
-    const button = await screen.findByRole("button", { name: "Move" });
+    const button = await screen.findByRole("button", { name: "Extend" });
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
   };
   expect(await screen.findByText("120 sats")).toBeInTheDocument();
-  expect(screen.getByText("First-trade fee")).toBeInTheDocument();
+  expect(screen.getByText("Prepaid fee")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
   await move();
   expect(await screen.findByRole("alert")).toHaveTextContent("Not enough sats");
@@ -295,11 +295,11 @@ it("cannot start without a quote, but can end after the last sale", async () => 
   wallet.preview.mockResolvedValue({ ...preview({ revision: 0 }), order: null });
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Try again in a few minutes");
-  expect(screen.getByRole("button", { name: "Move" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Extend" })).toBeDisabled();
   cleanup();
   wallet.preview.mockResolvedValue({ ...preview({ sold: 500, bought: 599 }), order: null });
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled());
 });
 
 it("gives the reason when no move is possible, and can read the amounts again", async () => {
@@ -309,7 +309,7 @@ it("gives the reason when no move is possible, and can read the amounts again", 
   show(<RollDialog marketId={`${SOURCE}-HI`} onClose={() => {}} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("The price moved");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Move" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Extend" })).toBeEnabled());
   expect(screen.queryByRole("alert")).toBeNull();
   expect(wallet.run).not.toHaveBeenCalled();
 });
@@ -361,16 +361,20 @@ it("shows the newest saved move of a position, and drops a run that failed", asy
 it.each([
   [
     { orders: [SALE], sold: 300, bought: 120, goal: 360, cash: 90_000_999 },
-    "US dollar 1x Long: 100 of 500 shares moved (90,000 sats left)",
+    "US dollar 1x Long: 100 of 500 shares extended (90,000 sats left)",
     true,
   ],
-  [{ orders: [SALE] }, "US dollar 1x Long: 0 of 500 shares moved", true],
+  [{ orders: [SALE] }, "US dollar 1x Long: 0 of 500 shares extended", true],
   [{ orders: [SALE], sold: 300, mint: "https://other.test" }, null, false],
-  [{ status: "recovering", canContinue: false }, "US dollar 1x Long: 0 of 500 shares moved", false],
+  [
+    { status: "recovering", canContinue: false },
+    "US dollar 1x Long: 0 of 500 shares extended",
+    false,
+  ],
   [{ orders: [] }, null, false],
   [
     { orders: [], stopReason: "score" },
-    "0 of 500 shares moved – The first-trade fee must be paid again.",
+    "0 of 500 shares extended – Your prepaid fee balance must be topped up.",
     true,
   ],
   [{ status: "done", canContinue: false, sold: 500 }, null, false],
@@ -384,7 +388,7 @@ it.each([
     const line = screen.queryByRole("status");
     if (text === null) return expect(line).toBeNull();
     expect(line).toHaveTextContent(text);
-    const button = screen.queryByRole("button", { name: "Continue" });
+    const button = screen.queryByRole("button", { name: "Resume" });
     if (!canContinue) return expect(button).toBeNull();
     fireEvent.click(button!);
     expect(onContinue).toHaveBeenCalledWith(`${SOURCE}-HI`);
@@ -422,7 +426,7 @@ it("moves by itself only for the wallet that turned it on, and only from an old 
 
 it("has one switch for the wallet, and only when a numeric market is open", () => {
   show(<AutomaticRollSetting />);
-  const control = screen.getByRole("switch", { name: /^Move 1x positions/ });
+  const control = screen.getByRole("switch", { name: /^Extend 1x positions/ });
   expect(control).toHaveAttribute("aria-checked", "false");
   fireEvent.click(control);
   expect(control).toHaveAttribute("aria-checked", "true");

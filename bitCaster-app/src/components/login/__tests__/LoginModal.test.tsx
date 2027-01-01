@@ -759,7 +759,7 @@ it("requires acknowledgement before recovering with a new key", async () => {
   expect(button(newKey)).toBeDisabled();
   expect(before === JSON.stringify(localStorage)).toBe(true);
   fireEvent.click(
-    screen.getByRole("checkbox", { name: /first-trade fee balance and creator identity/ }),
+    screen.getByRole("checkbox", { name: /prepaid fee balance and creator identity/ }),
   );
   click(newKey);
   await waitFor(() => expect(onLoggedIn).toHaveBeenCalledOnce());

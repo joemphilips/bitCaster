@@ -4465,7 +4465,7 @@ describe("MarketDetailPage live market status", () => {
 
   async function confirmRefreshedScorePurchase(purchase: number) {
     await screen.findAllByText(
-      "The first-trade fee increased. Review the updated fee and confirm again.",
+      "The prepaid fee increased. Review the updated fee and confirm again.",
     );
     expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].reviewedPurchaseScore).toBe(0);
     const fees = await screen.findAllByTestId("trade-first-trade-fee");
@@ -5794,12 +5794,12 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
 
     await screen.findByTestId("insufficient-balance-top-up");
-    const scoreDialog = screen.getByRole("dialog", { name: "Top up for the first-trade fee" });
+    const scoreDialog = screen.getByRole("dialog", { name: "Top up the prepaid fee" });
     expect(
-      within(scoreDialog).getByRole("heading", { name: "Top up for the first-trade fee" }),
+      within(scoreDialog).getByRole("heading", { name: "Top up the prepaid fee" }),
     ).toBeInTheDocument();
     expect(
-      within(scoreDialog).getByRole("button", { name: "About the first-trade fee" }),
+      within(scoreDialog).getByRole("button", { name: "About the prepaid fee" }),
     ).toBeInTheDocument();
     expect(screen.getByText("3.201 sats")).toBeInTheDocument();
     expect(screen.getByText("1.6 sats")).toBeInTheDocument();
@@ -5807,11 +5807,11 @@ describe("MarketDetailPage live market status", () => {
 
     fireEvent.click(screen.getByTestId("insufficient-balance-top-up"));
     expect(
-      await screen.findByText("Amount must be at least 1.601 sats to cover the first-trade fee."),
+      await screen.findByText("Amount must be at least 1.601 sats to cover the prepaid fee."),
     ).toBeInTheDocument();
     expect(
       within(screen.getByRole("dialog", { name: "Top Up Wallet" })).getByRole("button", {
-        name: "About the first-trade fee",
+        name: "About the prepaid fee",
       }),
     ).toBeInTheDocument();
     expect(mocks.topUpOverlayProps).toEqual({
@@ -5997,11 +5997,11 @@ describe("MarketDetailPage live market status", () => {
     expect(screen.queryByTestId("insufficient-balance-cancel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("insufficient-balance-top-up")).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-      "The first-trade fee top-up was cancelled. No order was placed.",
+      "The prepaid fee top-up was cancelled. No order was placed.",
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).getByRole("button", {
-        name: "About the first-trade fee",
+        name: "About the prepaid fee",
       }),
     ).toBeInTheDocument();
     const retainedFees = await screen.findByTestId("trade-attempt-fees");
@@ -6075,7 +6075,7 @@ describe("MarketDetailPage live market status", () => {
       const success = await openTopUp();
       const { price } = vi.mocked(mocks.estimateBrowserCtfRangeOrderFees).mock.calls[0]![0].ticket
         .request;
-      // One share at its worst price, 65 msat of mint fees, and the first-trade fee.
+      // One share at its worst price, 65 msat of mint fees, and the prepaid fee.
       expect(mocks.topUpOverlayProps?.deficit).toBe(price + 65 + 20_000);
       const exact = { ...rangeFeeFacts(), sourcePreparationFeeSubunits: "3" };
       vi.mocked(previewBrowserCtfRangeOrderFees).mockResolvedValue(exact);
@@ -6101,7 +6101,7 @@ describe("MarketDetailPage live market status", () => {
       expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
     });
 
-    it("offers a top-up when the balance covers the shares but not the first-trade fee", async () => {
+    it("offers a top-up when the balance covers the shares but not the prepaid fee", async () => {
       mocks.walletState.setupComplete = true;
       mocks.walletState.activeMintUrl = "https://mint.example";
       mocks.settingsState.nostrSignerMode = "nsec";

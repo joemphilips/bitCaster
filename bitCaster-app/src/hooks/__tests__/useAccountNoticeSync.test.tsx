@@ -155,7 +155,7 @@ describe("readAccountNotices", () => {
     await readAccountNotices(signer);
 
     expect(texts()).toEqual([
-      "US dollar 10x ends Jan 8, 12:00 PM. Positions can now move to the next market.",
+      "US dollar 10x ends Jan 8, 12:00 PM. Positions can now be extended.",
       "The next US dollar 5x market opened",
       "The next US dollar 1x market opened",
       "US dollar 10x ended early",

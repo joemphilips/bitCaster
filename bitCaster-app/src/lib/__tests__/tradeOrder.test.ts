@@ -51,7 +51,7 @@ describe("tradeCostView", () => {
     });
   });
 
-  it("adds the first-trade fee and reports missing sats only with the full cost", () => {
+  it("adds the prepaid fee and reports missing sats only with the full cost", () => {
     const score = { enabled: true, balance: 20, topUpSatsPerPoint: 1 } as never;
     const poor = { score, balanceMsat: 1_026_012 };
     const pending = view({ ...poor, scorePreview: undefined });

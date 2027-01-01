@@ -1204,9 +1204,9 @@ describe("TradingPanel", () => {
       expect(
         screen.getByTestId(tradeSide === "Buy" ? "trade-grand-total" : "trade-net-proceeds"),
       ).toHaveTextContent(tradeSide === "Buy" ? "50.000 sats" : "-20.000 sats");
-      const help = screen.getByRole("button", { name: "About the first-trade fee" });
+      const help = screen.getByRole("button", { name: "About the prepaid fee" });
       expect(help).toHaveAccessibleDescription(
-        "An anti-spam fee. You usually pay it only on your first trade. See the technical docs.",
+        "An anti-spam fee. You pay it in advance, each trade uses a little of it, and it is topped up when it runs low. See the technical docs.",
       );
       await user.pointer({ keys: "[TouchA]", target: help });
       const link = screen.getByRole("link", { name: "technical docs" });
@@ -1243,7 +1243,7 @@ describe("TradingPanel", () => {
       expect(getFeeBreakdownRow("trade-first-trade-fee")).toHaveTextContent(
         `${purchaseScore}.000 sats`,
       );
-      fireEvent.click(screen.getByRole("button", { name: "初回取引手数料について" }));
+      fireEvent.click(screen.getByRole("button", { name: "前払い手数料について" }));
       expect(screen.getByRole("link", { name: "技術ドキュメント" })).toHaveAttribute(
         "href",
         "https://bitcasterdoc.com/ja/technical/architecture/trading-model/#participation-score",
@@ -1270,7 +1270,7 @@ describe("TradingPanel", () => {
 
     expect(screen.getByTestId("trade-grand-total")).toBeInTheDocument();
     expect(screen.queryByTestId("trade-first-trade-fee")).not.toBeInTheDocument();
-    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prepaid fee")).not.toBeInTheDocument();
   });
 
   it("does not show Score lines before the fee check is current", () => {
@@ -1325,7 +1325,7 @@ describe("TradingPanel", () => {
         tradeSide="Buy"
         tradeSubmitStatus={{
           kind: "info",
-          message: "The first-trade fee top-up was cancelled. No order was placed.",
+          message: "The prepaid fee top-up was cancelled. No order was placed.",
           participationScoreHelp: true,
         }}
       />,
@@ -1333,7 +1333,7 @@ describe("TradingPanel", () => {
 
     const status = screen.getByTestId("trade-submit-status");
     expect(
-      within(status).getByRole("button", { name: "About the first-trade fee" }),
+      within(status).getByRole("button", { name: "About the prepaid fee" }),
     ).toBeInTheDocument();
 
     rerender(
@@ -1348,7 +1348,7 @@ describe("TradingPanel", () => {
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).queryByRole("button", {
-        name: "About the first-trade fee",
+        name: "About the prepaid fee",
       }),
     ).not.toBeInTheDocument();
   });
@@ -1381,7 +1381,7 @@ describe("TradingPanel", () => {
     expect(screen.getByRole("button", { name: "Buy 50 YES shares" })).toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.getByText("Mint fee")).toBeVisible();
-    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prepaid fee")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();
@@ -1728,7 +1728,7 @@ describe("TradingPanel", () => {
     expect(screen.queryByText("Shares you receive if order fills")).not.toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.getByText("Mint fee")).toBeVisible();
-    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prepaid fee")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();

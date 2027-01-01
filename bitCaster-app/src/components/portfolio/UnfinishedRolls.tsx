@@ -14,7 +14,7 @@ export function UnfinishedRolls({ onContinue }: { onContinue: (marketId: string)
   const mint = useWalletStore((s) => normalizeUrl(s.activeMintUrl ?? ""));
   return Object.entries(rolls).map(([marketId, roll]) => {
     const waiting = rollWaits(roll);
-    // An automatic move that needs the first-trade fee waits for the user before its first order.
+    // An automatic move that needs the prepaid fee waits for the user before its first order.
     const needsFee = roll.stopReason === "score";
     if (roll.mint !== mint || (!waiting && !(roll.canContinue && (needsFee || roll.orders.length))))
       return null;

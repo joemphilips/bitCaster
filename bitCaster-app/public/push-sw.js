@@ -22,10 +22,7 @@
       endedEarly: (market) => `${market} ended early`,
       ended: (market) => `${market} ended`,
       successor: (market) => `The next ${market} market is open`,
-      move: (market, time) => [
-        `${market} ends ${time}`,
-        "Positions can now move to the next market.",
-      ],
+      move: (market, time) => [`${market} ends ${time}`, "Positions can now be extended."],
       generic: "bitCaster has a new notice",
     },
     ja: {
@@ -35,10 +32,7 @@
       endedEarly: (market) => `${market}のマーケットが早期終了しました`,
       ended: (market) => `${market}のマーケットが終了しました`,
       successor: (market) => `次の${market}のマーケットが始まりました`,
-      move: (market, time) => [
-        `${market}は${time}に終了します`,
-        "ポジションを次のマーケットに移せます。",
-      ],
+      move: (market, time) => [`${market}は${time}に終了します`, "ポジションを継続できます。"],
       generic: "bitCaster に新しいお知らせがあります",
     },
   };

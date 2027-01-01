@@ -169,15 +169,11 @@ describe("NotificationBell move of a Futures position", () => {
     const onNavigate = vi.fn();
     openBell(onNavigate);
     expect(
-      screen.getByText(
-        "US dollar 10x ends Jan 8, 12:00 PM. Positions can now move to the next market.",
-      ),
+      screen.getByText("US dollar 10x ends Jan 8, 12:00 PM. Positions can now be extended."),
     ).toBeVisible();
     await act(() => i18n.changeLanguage("ja"));
     fireEvent.click(
-      screen.getByText(
-        "米ドル 10xは1月8日 12:00に終了します。ポジションを次のマーケットに移せます。",
-      ),
+      screen.getByText("米ドル 10xは1月8日 12:00に終了します。ポジションを継続できます。"),
     );
     expect(onNavigate).toHaveBeenCalledWith("/portfolio");
   });

@@ -752,7 +752,7 @@ it("observes only saved moves and linked preparations", async () => {
   expect(notify).toHaveBeenCalledTimes(3);
 });
 
-it("sells nothing before the user paid the first-trade fee", async () => {
+it("sells nothing before the user paid the prepaid fee", async () => {
   mock.getParticipationScore.mockResolvedValue({ enabled: true, balance: 20 });
   const preview = await previewBrowserRoll(route);
   expect(preview.progress.purchaseScore).toBe(120);

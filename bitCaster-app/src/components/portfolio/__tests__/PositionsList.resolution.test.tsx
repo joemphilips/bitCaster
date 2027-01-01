@@ -122,7 +122,9 @@ describe("PositionsList resolution state", () => {
       // Two markets of one range can be open at the same time.
       const day = { en: "Mar 26, 2027", ja: "2027/03/26" }[language];
       expect(within(row).queryAllByText(day)).toHaveLength(ended === "early" ? 0 : 1);
-      const move = within(row).queryByRole("button", { name: /next market|次のマーケット/ });
+      const move = within(row).queryByRole("button", {
+        name: /Extend position|ポジションを継続する/,
+      });
       if (end) expect(move).toBeNull();
       else {
         fireEvent.click(move!);

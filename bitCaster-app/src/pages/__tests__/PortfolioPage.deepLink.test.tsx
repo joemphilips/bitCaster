@@ -242,7 +242,7 @@ describe("Portfolio position deep link", () => {
   });
 });
 
-describe("Portfolio move to the next market", () => {
+describe("Portfolio extend position", () => {
   it("opens the dialog for the market and the side of the position", async () => {
     const user = userEvent.setup();
     controlled.previewRoll.mockRejectedValue(new Error("no connection"));
@@ -262,8 +262,8 @@ describe("Portfolio move to the next market", () => {
       },
     ];
     renderAt("/portfolio");
-    await user.click(screen.getByRole("button", { name: "Move to the next market" }));
-    const dialog = screen.getByRole("dialog", { name: "Move to the next market" });
+    await user.click(screen.getByRole("button", { name: "Extend position" }));
+    const dialog = screen.getByRole("dialog", { name: "Extend position" });
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Check your connection");
     expect(controlled.previewRoll).toHaveBeenCalledWith(`${COND}-HI`);
     await user.click(within(dialog).getByRole("button", { name: "Close" }));

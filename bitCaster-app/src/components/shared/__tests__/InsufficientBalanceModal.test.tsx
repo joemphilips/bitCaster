@@ -74,10 +74,10 @@ describe("InsufficientBalanceModal", () => {
     });
 
     expect(
-      screen.getByRole("heading", { name: "Top up for the first-trade fee", level: 2 }),
+      screen.getByRole("heading", { name: "Top up the prepaid fee", level: 2 }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/The first-trade fee requires/)).toBeInTheDocument();
-    const help = screen.getByRole("button", { name: "About the first-trade fee" });
+    expect(screen.getByText(/The prepaid fee requires/)).toBeInTheDocument();
+    const help = screen.getByRole("button", { name: "About the prepaid fee" });
     await user.click(help);
 
     expect(screen.getByRole("tooltip")).toHaveTextContent("An anti-spam fee.");
@@ -119,14 +119,14 @@ describe("InsufficientBalanceModal", () => {
       screen.getByTestId("insufficient-balance-cancel"),
     );
     // Focus that follows Enter does not open the help over the amounts.
-    act(() => screen.getByRole("button", { name: "About the first-trade fee" }).focus());
+    act(() => screen.getByRole("button", { name: "About the prepaid fee" }).focus());
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("shows no title help by default", () => {
     renderModal();
 
-    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About the prepaid fee" })).toBeNull();
   });
 
   it("does not present an unknown local balance as zero", () => {

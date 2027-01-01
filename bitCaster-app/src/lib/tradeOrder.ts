@@ -180,7 +180,7 @@ export function tradeCostView(input: {
       const reason =
         refusal ?? (balanceMsat !== null && balanceMsat < costMsat ? ("funds" as const) : null);
       if (reason === null) return { canBack: true };
-      // A top-up starts from the full cost. Wait for the first-trade fee.
+      // A top-up starts from the full cost. Wait for the prepaid fee.
       return reason === "funds" && feeMsat !== undefined && !consentCurrent
         ? null
         : { canBack: false, reason };
