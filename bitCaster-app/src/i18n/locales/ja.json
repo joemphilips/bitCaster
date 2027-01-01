@@ -470,7 +470,7 @@
     "quoteProceeds": "見積受取額",
     "netProceeds": "純受取額",
     "feesLoading": "ウォレットの資金と手数料を確認中です…",
-    "feeConsentRequired": "ウォレット手数料が変わりました。内容を確認して再度確定してください。",
+    "feeConsentRequired": "ミント手数料が変わりました。新しい合計を確認して、もう一度確定してください。",
     "emptyBookSnapshot": "この注文板のスナップショットには約定可能な流動性がありません。現在の状況を確認するには、マーケットを更新してください。",
     "refreshMarket": "マーケットを更新",
     "emptyBookDescription": "このルートには約定可能な流動性がありません。取引を有効にするには流動性を追加してください。",

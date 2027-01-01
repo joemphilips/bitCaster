@@ -10,7 +10,7 @@ import type {
   MintPaymentSelection,
 } from "@bitcaster/client-sdk/mintPaymentLimits";
 import i18n from "@/i18n";
-import { WalletUserError } from "@/lib/walletOperationError";
+import { WalletInputFeeChangedError, WalletUserError } from "@/lib/walletOperationError";
 import type { BrowserDurableWalletOnchainMeltResult } from "@/lib/browserDurableWalletMelt";
 import type { OnchainDepositClock } from "@/hooks/useOnchainDeposit";
 import {
@@ -241,6 +241,25 @@ describe("on-chain withdrawal view", () => {
     expect(h.calls.withdraw).toEqual([
       expect.objectContaining({ feeIndex: 1, shownFeeReserveMsat: 3_000_000 }),
     ]);
+  });
+
+  it("shows a higher mint fee and pays after a new confirmation", async () => {
+    const h = harness();
+    await h.enterWithdrawal();
+    fireEvent.click(h.continueButton());
+    await h.settle();
+    await h.resolveQuote(onchainQuote());
+    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+    await h.settle();
+    await h.rejectWithdraw(new WalletInputFeeChangedError(11));
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The mint fee changed.");
+    expect(screen.getByText("Mint fee").parentElement).toHaveTextContent("0.011 sats");
+    expect(h.total()).toBe("up to 21,500.011 sats");
+
+    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+    await h.settle();
+    expect(h.calls.withdraw.at(-1)).toMatchObject({ shownInputFeeMsat: 11 });
   });
 
   it("states that a stored withdrawal keeps its fee when the user picks another", async () => {

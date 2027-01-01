@@ -1104,6 +1104,7 @@ describe("browser melt real private counter preparation", () => {
       const payment = { mintUrl: MINT, quote, proofs: [input], wallet, context };
       await expect(meltBrowserDurableWallet(payment)).rejects.toMatchObject({
         messageKey: "trade.feeConsentRequired",
+        inputFeeMsat: 1,
       });
       expect(complete).not.toHaveBeenCalled();
       await expect(

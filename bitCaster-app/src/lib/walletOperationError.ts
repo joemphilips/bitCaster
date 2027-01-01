@@ -32,6 +32,15 @@ export class WalletUserError extends Error {
   }
 }
 
+/** The payment needs a higher input fee than the user saw. The view shows it and asks again. */
+export class WalletInputFeeChangedError extends WalletUserError {
+  readonly inputFeeMsat: number;
+  constructor(inputFeeMsat: number) {
+    super("trade.feeConsentRequired");
+    this.inputFeeMsat = inputFeeMsat;
+  }
+}
+
 /** Cashu NUT error code of a spent proof. */
 const MINT_TOKEN_SPENT = 11001;
 

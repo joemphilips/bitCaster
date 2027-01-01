@@ -472,7 +472,7 @@
     "quoteProceeds": "Quote proceeds",
     "netProceeds": "Net proceeds",
     "feesLoading": "Checking wallet funds and fees...",
-    "feeConsentRequired": "Wallet fee facts changed. Review and confirm again.",
+    "feeConsentRequired": "The mint fee changed. Check the new total, then confirm again.",
     "emptyBookSnapshot": "This order-book snapshot has no executable liquidity. Refresh the market to check current availability.",
     "refreshMarket": "Refresh market",
     "emptyBookDescription": "No executable liquidity is available for this route. Add liquidity to enable trading.",

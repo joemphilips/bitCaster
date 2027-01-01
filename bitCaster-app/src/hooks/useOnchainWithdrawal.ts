@@ -28,6 +28,7 @@ import {
 import { assertNever } from "@/lib/enumDiscipline";
 import { configuredLightningNetwork } from "@/lib/lightningNetwork";
 import {
+  WalletInputFeeChangedError,
   WalletUserError,
   isMintUnavailableError,
   readClipboardText,
@@ -351,9 +352,16 @@ export function useOnchainWithdrawal(input: {
             return;
           }
           const message = walletOperationWait(error) ?? withdrawalErrorMessage(error, t);
-          setConfirmation((previous) =>
-            previous === null ? null : { ...previous, stage: "confirm", message },
-          );
+          const inputFeeMsat =
+            error instanceof WalletInputFeeChangedError ? error.inputFeeMsat : option.inputFeeMsat;
+          setConfirmation({
+            ...confirmation,
+            stage: "confirm",
+            message,
+            feeOptions: confirmation.feeOptions.map((shown) =>
+              shown === option ? { ...shown, inputFeeMsat } : shown,
+            ),
+          });
         },
       );
   }, [applyResult, confirmation, controller, mintUrl, t]);

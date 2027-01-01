@@ -71,7 +71,7 @@ import { assertNewWalletOperationFits } from "@bitcaster/client-sdk/walletOperat
 import { localizedWalletOperationRefusal } from "./walletOperationRefusal";
 import { recordLightningWithdrawalActivity } from "./withdrawalActivity";
 import type { ActivityDisplayItem, ActivityStatus } from "@/types/portfolio";
-import { WalletUserError } from "./walletOperationError";
+import { WalletInputFeeChangedError, WalletUserError } from "./walletOperationError";
 import { db, type BitcasterDB, type StoredProof } from "../stores/proof-db";
 
 const SCOPE_LEASE_MS = 10 * 60 * 1_000;
@@ -1106,7 +1106,7 @@ function selectMeltProofs(input: BrowserMeltRunInput, proofs: Proof[]): Proof[] 
   const selection = selectMeltInputs(input.wallet, proofs, quote.amount, feeReserve);
   if (!selection) throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
   if (selection.inputFeeMsat > (input.shownInputFeeMsat ?? 0)) {
-    throw new WalletUserError("trade.feeConsentRequired");
+    throw new WalletInputFeeChangedError(selection.inputFeeMsat);
   }
   const { selected } = selection;
   const overage = selected.reduce(

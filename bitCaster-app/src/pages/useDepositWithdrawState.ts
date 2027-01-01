@@ -5,6 +5,7 @@ import {
   walletOperationIssue,
   walletOperationWait,
   type WalletOperationWait,
+  WalletInputFeeChangedError,
   WalletUserError,
 } from "@/lib/walletOperationError";
 import type {
@@ -1190,6 +1191,8 @@ export function useDepositWithdrawState(
       // funds reserved until the mint reports the quote paid or unpaid.
       if (e instanceof DurableWalletMeltUnsettledError) setMeltPending(true);
       else setError(walletOperationWait(e) ?? withdrawalErrorMessage(e, t));
+      if (e instanceof WalletInputFeeChangedError)
+        setMeltQuote({ ...meltQuote, inputFeeMsat: e.inputFeeMsat });
     } finally {
       setMeltIsPaying(false);
     }
