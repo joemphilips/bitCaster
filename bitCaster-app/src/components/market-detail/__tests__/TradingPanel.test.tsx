@@ -1048,8 +1048,11 @@ describe("TradingPanel", () => {
       expect(within(screen.getByTestId("trade-position")).getByText("ポジション")).toBeVisible();
       expect(screen.queryByText("1枚の受取額は最大 1,000 sats です")).toBeNull();
       rerender(panel({ ...draft, tradeSelection: { side: "lo" }, tradeSide: "Sell" }));
-      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Short を3枚売る");
-      expect(screen.getByText("1枚の受取額は最大 1,000 sats です")).toBeInTheDocument();
+      // A sale states sats too: without its fees, 3 shares at 250 sats each.
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent(
+        "Short を売って 750 sats 受け取る",
+      );
+      expect(screen.getByTestId("trade-sell-part")).toHaveTextContent("ポジションの100%");
     });
 
     it("has no limit order, no book, and no comment", () => {
@@ -1064,7 +1067,7 @@ describe("TradingPanel", () => {
       expect(screen.getByTestId("trade-spend-input")).toHaveValue("1010");
     });
 
-    it("counts a sale in shares, with its quick parts of the holding", () => {
+    it("states a sale as a part of the position and in sats, with the shares in small print", () => {
       const holding = { selectableSubunits: 8_000_000, reservedSubunits: 0 };
       const onAmountChange = vi.fn();
       render(
@@ -1076,9 +1079,17 @@ describe("TradingPanel", () => {
           sellHoldings: { status: "ready", byOutcomeSetId: new Map([["HI", holding]]) },
         }),
       );
+      // No field counts shares, and no quick parts: the slider of the sheet sets the part.
       expect(screen.queryByTestId("trade-spend-input")).toBeNull();
-      expect(screen.getByTestId("trade-amount-input")).toHaveValue(2);
-      fireEvent.click(screen.getByTestId("trade-sell-percentage-50"));
+      expect(screen.queryByTestId("trade-amount-input")).toBeNull();
+      expect(screen.queryByTestId("trade-sell-percentage-50")).toBeNull();
+      expect(screen.getByText("You receive")).toBeInTheDocument();
+      // Two shares at 500 sats each, before the review of the sale.
+      expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^1,000$/);
+      expect(screen.getByTestId("trade-sell-part")).toHaveTextContent(
+        "25% of your position · 2 / 8 Shares",
+      );
+      fireEvent.change(screen.getByTestId("trade-sell-slider"), { target: { value: "4" } });
       expect(onAmountChange).toHaveBeenLastCalledWith(4);
     });
 
@@ -1091,7 +1102,8 @@ describe("TradingPanel", () => {
         }),
       );
       expect(screen.getByTestId("trade-outcome-hi")).toBeEnabled();
-      expect(screen.getByTestId("trade-outcome-hi")).not.toHaveTextContent("10.00x");
+      // The side keeps its leverage in a sale.
+      expect(screen.getByTestId("trade-outcome-hi")).toHaveTextContent("10.00x");
       expect(screen.getByTestId("trade-outcome-lo")).toBeDisabled();
     });
   });

@@ -294,11 +294,12 @@ async function draft(
     if (side === "Sell") fireEvent.click(screen.getByTestId("trade-tab-sell"));
     await waitFor(() => expect(screen.getByTestId(`trade-outcome-${outcome}`)).toBeEnabled());
     fireEvent.click(screen.getByTestId(`trade-outcome-${outcome}`));
-    if (side === "Sell")
-      fireEvent.change(screen.getByTestId("trade-amount-input"), {
-        target: { value: String(shares) },
-      });
-    else typeSats(sats);
+    // A sale states a part of the position in a wide window too: one step for each share.
+    if (side === "Sell") {
+      const slider = await screen.findByTestId("trade-sell-slider");
+      await waitFor(() => expect(slider).toBeEnabled());
+      fireEvent.change(slider, { target: { value: String(shares) } });
+    } else typeSats(sats);
     return;
   }
   expect(sheetIsOpen()).toBe(false);
@@ -540,7 +541,8 @@ it("shows the live prices of the selected side and no price without a reading", 
   expect(screen.getByTestId("trade-outcome-lo")).toHaveTextContent("504sats");
   fireEvent.click(screen.getByTestId("trade-tab-sell"));
   expect(long).toHaveTextContent("496sats");
-  expect(long).not.toHaveTextContent(/\d+\.\d{2}x/);
+  // A sale keeps the leverage of the side, from its sale price.
+  expect(long).toHaveTextContent(/\d+\.\d{2}x/);
   tick({ readingNumber: 2, hiBuy: null, hiSell: null, loBuy: null, loSell: null, index: null });
   expect(within(long).getByLabelText(/unavailable/i)).toBeInTheDocument();
 });
@@ -644,8 +646,11 @@ it("sells what the wallet holds and shows the least that the user gets", async (
   );
   expect(screen.getByTestId("trade-outcome-lo")).toBeDisabled();
   await waitFor(() => expect(confirm()).toBeEnabled());
-  fireEvent.change(screen.getByTestId("trade-amount-input"), { target: { value: "4" } });
-  await waitFor(() => expect(confirm()).toBeDisabled());
+  // The wide window states the sale in sats, as the sheet of a phone: no field for shares.
+  expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+  expect(screen.getByTestId("trade-sell-part")).toHaveTextContent("100% of your position");
+  expect(confirm()).toHaveTextContent("Sell Long for 1,472 sats");
+  expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^1,472$/);
 });
 
 it("sells a part of the position from the sheet of a phone", async () => {
@@ -707,7 +712,12 @@ it("fills the form again with a failed order", async () => {
       amountSubunits: 3 * NUMERIC_D,
     }),
   );
-  expect(await screen.findByTestId("trade-amount-input")).toHaveValue(3);
+  // The repeated sale keeps its side and its three shares.
+  expect(await screen.findByTestId("trade-sell-value")).toBeInTheDocument();
+  expect(screen.getByTestId("trade-outcome-lo")).toHaveAttribute("aria-pressed", "true");
+  await waitFor(() =>
+    expect(mocks.quote.mock.calls.at(-1)?.slice(1, 4)).toEqual(["LO", "Sell", 3 * NUMERIC_D]),
+  );
   expect(screen.getByTestId("trade-tab-sell")).toHaveAttribute("aria-selected", "true");
   expect(useTradeRetryRequest.getState().request).toBeNull();
 });

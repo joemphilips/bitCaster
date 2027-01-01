@@ -474,7 +474,7 @@ function NumericOutcomes({
         const name = FUTURES_SIDE_TERM[side];
         const label = isSell ? t("trade.sellSide", { side: name }) : name;
         const price = market.quote[side];
-        const leverage = isSell || price === null ? null : positionLeverage(market, price);
+        const leverage = price === null ? null : positionLeverage(market, price);
         return (
           <button
             key={side}
@@ -1357,7 +1357,8 @@ export function TradingPanel({
   // The sheet states why the market refuses the amount next to the amount, above the keypad.
   const sheetRefusal =
     spendSheet && tradeAmount > 0 && tradePreview?.status === "ready" ? tradeRefusal || null : null;
-  const sellSheet = sheet && isSell;
+  // A Futures sale states a part of the position and its sats in a wide window too.
+  const sellSheet = isSell && (sheet || market.type === "numeric");
   const shareSheet = sheet && !isSell && market.type !== "numeric";
   const typeShares = (text: string) => {
     const next = wholeNumberDigits(text, 9);
@@ -1542,13 +1543,24 @@ export function TradingPanel({
       return t("trade.priceUnavailable");
     if (!tradeAmount || tradeAmount <= 0)
       return t(spendMode ? "trade.enterSpend" : "trade.enterAmount");
+    // A Futures sale names sats: what its review brings, or before it the price of its shares.
+    const sellLabel = () =>
+      market.type === "numeric" && (reviewedCash !== null || sidePrice !== null)
+        ? t("trade.confirmSellReceive", {
+            side: action.side,
+            amount: (reviewedCash !== null
+              ? saleSats
+              : BigInt(Math.floor((tradeAmount * (sidePrice ?? 0)) / 1_000))
+            ).toLocaleString(),
+          })
+        : t("trade.confirmSell", action);
     if (isSell && selectedSellAvailability?.status === "restoring") {
       // An unavailable recovery does not run, so its holdings are unavailable.
       // A running recovery, or one with limited coverage, keeps the disabled
       // button with its action label.
       return recoveryDisplay.state === "unavailable"
         ? t("trade.sellHoldingsUnavailable")
-        : t("trade.confirmSell", action);
+        : sellLabel();
     }
     if (isSell && selectedSellAmountUnavailable) {
       return selectedSellStatusMessage ?? t("trade.sellHoldingsUnavailable");
@@ -1572,12 +1584,7 @@ export function TradingPanel({
     const spendAmount = reviewedCash !== null ? (reviewedCash + 999n) / 1_000n : spendCostSats;
     if (spendMode && spendAmount !== null)
       return t("trade.confirmSpend", { side: action.side, amount: spendAmount.toLocaleString() });
-    if (isSell && market.type === "numeric" && reviewedCash !== null)
-      return t("trade.confirmSellReceive", {
-        side: action.side,
-        amount: saleSats.toLocaleString(),
-      });
-    return t(isSell ? "trade.confirmSell" : "trade.confirmBuy", action);
+    return isSell ? sellLabel() : t("trade.confirmBuy", action);
   };
 
   if (otherMintSelected && !tradingDisabled) {

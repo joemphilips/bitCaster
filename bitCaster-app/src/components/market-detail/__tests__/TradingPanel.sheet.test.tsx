@@ -1505,7 +1505,7 @@ describe("TradingPanel as the order sheet of a phone: a sale", () => {
     expect(onTradeConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it("names the shares of a sale on the button until its review", () => {
+  it("confirms no sale before its review", () => {
     const onTradeConfirm = vi.fn();
     renderForm({
       ...sale,
@@ -1517,6 +1517,32 @@ describe("TradingPanel as the order sheet of a phone: a sale", () => {
     expect(confirm()).toBeDisabled();
     fireEvent.click(confirm());
     expect(onTradeConfirm).not.toHaveBeenCalled();
+  });
+
+  it("names sats on the button of a Futures sale that the market refuses, and no shares", () => {
+    const refused = readyPreview();
+    renderForm({
+      ...sale,
+      start: { side: "Sell", selection: { side: "lo" }, amount: 3 },
+      sellHoldings: holdings({ LO: 4_000_000 }),
+      tradePreview: {
+        ...refused,
+        response: { ...refused.response!, fullFillAvailable: false, reason: "price_limit" },
+      },
+      feeConsentCurrent: true,
+    });
+
+    // Three shares at the sale price of 242.5 sats, in whole sats.
+    expect(confirm()).toHaveTextContent("Sell Short for 727 sats");
+    expect(confirm()).toBeDisabled();
+  });
+
+  it("keeps the leverage of each side in a sale", () => {
+    renderForm({ ...sale, start: { side: "Sell" }, sellHoldings: holdings({ HI: 8_000_000 }) });
+
+    // 1% of the index is 5% of the range. A sale price of 496 of 1,000 sats gives 5 / 0.496.
+    expect(screen.getByTestId("trade-outcome-hi")).toHaveTextContent("Sell Long");
+    expect(screen.getByTestId("trade-outcome-hi")).toHaveTextContent("10.08x");
   });
 
   it("confirms no sale whose fees are above its price", () => {
