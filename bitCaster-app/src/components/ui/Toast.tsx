@@ -100,7 +100,7 @@ export function ToastContainer() {
       role="status"
       aria-live="polite"
       aria-label="Notifications"
-      className="fixed z-50 pointer-events-auto flex max-h-[50dvh] flex-col gap-2 overflow-y-auto bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-3 right-3 md:left-auto md:bottom-4 md:right-4 md:w-80"
+      className="fixed z-50 pointer-events-auto flex max-h-[50dvh] flex-col gap-2 overflow-y-auto bottom-[calc(var(--shell-nav-space)+0.5rem)] left-3 right-3 md:left-auto md:bottom-4 md:right-4 md:w-80"
     >
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} />

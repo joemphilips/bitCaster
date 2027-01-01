@@ -28,6 +28,7 @@ import {
 import { requestTradeRetry } from "@/stores/tradeRetryRequest";
 import { useWalletStore } from "@/stores/wallet";
 import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
+import { MobileNavItem } from "./MobileNavItem";
 import { RefundLine } from "./TradeSteps";
 import { orderFailureReasonText } from "@/lib/orderFailureText";
 import { useCtfRangeOrderLocks } from "@/hooks/useCtfRangeOrderLocks";
@@ -128,17 +129,16 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
 
   const trigger =
     variant === "mobile" ? (
-      <button
+      <MobileNavItem
         ref={triggerRef}
+        label={t("nav.notifications")}
         onClick={() => setIsOpen(true)}
-        className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors relative w-full h-full"
       >
         <div className="relative">
-          <Bell className="w-5 h-5" />
+          <Bell className="h-6 w-6" />
           {badge}
         </div>
-        <span className="text-xs font-medium">{t("nav.notifications")}</span>
-      </button>
+      </MobileNavItem>
     ) : (
       <button
         ref={triggerRef}
@@ -164,7 +164,7 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
           <div
             className={
               variant === "mobile"
-                ? "fixed inset-x-0 bottom-16 top-14 z-[60] bg-white dark:bg-slate-900 flex flex-col"
+                ? "fixed inset-x-0 bottom-0 top-14 z-[60] bg-white dark:bg-slate-900 flex flex-col"
                 : "absolute right-0 mt-2 w-80 max-h-[70vh] bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 z-50 overflow-hidden flex flex-col"
             }
           >

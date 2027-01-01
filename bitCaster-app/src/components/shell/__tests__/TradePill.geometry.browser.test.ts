@@ -69,8 +69,9 @@ it.each([
     const box = pill.element().getBoundingClientRect();
     expect(box.left).toBeGreaterThanOrEqual(16);
     expect(box.right).toBeLessThanOrEqual(width - 16);
-    // The bottom navigation of a phone stays free.
-    expect(box.bottom).toBeLessThanOrEqual(width < 768 ? 740 - 64 : 740);
+    // The floating navigation of a phone stays free.
+    const navigation = [...document.querySelectorAll("nav")].at(-1)!.getBoundingClientRect();
+    expect(box.bottom).toBeLessThanOrEqual(width < 768 ? navigation.top : 740);
     const directory = import.meta.env.VITE_UI_REVIEW_DIR;
     if (directory) await page.screenshot({ path: `${directory}/pill-${language}-${width}.png` });
 

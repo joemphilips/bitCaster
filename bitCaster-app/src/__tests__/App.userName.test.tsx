@@ -129,7 +129,7 @@ describe("ShellRoutes own profile name", () => {
       screen.getAllByRole("img", { name: "Anon" }).map((image) => image.getAttribute("src"));
     // The desktop menu and the mobile tab.
     expect(sources()).toEqual([icon, icon]);
-    fireEvent.click(screen.getByRole("button", { name: /^Anon ?User$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "User" }));
     expect(sources()).toEqual([icon, icon, icon]);
   });
 
@@ -146,7 +146,7 @@ describe("ShellRoutes own profile name", () => {
     const images = () => screen.getAllByRole("img", { name: "Me" });
     for (const image of images()) fireEvent.error(image);
     expect(images().map((image) => image.getAttribute("src"))).toEqual([icon, icon]);
-    fireEvent.click(screen.getByRole("button", { name: /^Me ?User$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "User" }));
     expect(images().map((image) => image.getAttribute("src"))).toEqual([icon, icon, icon]);
   });
 

@@ -41,7 +41,7 @@ export function TradePill({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="pointer-events-none fixed inset-x-4 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-40 flex justify-center duration-200 animate-in fade-in-0 slide-in-from-bottom-2 md:bottom-3">
+    <div className="pointer-events-none fixed inset-x-4 bottom-[var(--shell-nav-space)] z-40 flex justify-center duration-200 animate-in fade-in-0 slide-in-from-bottom-2 md:bottom-3">
       <button
         type="button"
         data-testid="trade-pill"

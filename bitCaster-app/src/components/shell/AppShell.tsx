@@ -18,6 +18,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { LANGUAGES } from "@/i18n";
 import { MainNav } from "./MainNav";
+import { MobileNavItem } from "./MobileNavItem";
 import { DISCORD_URL, DOCS_URL, UserMenu } from "./UserMenu";
 import { NotificationBell } from "./NotificationBell";
 import { BitCasterLogo } from "./BitCasterLogo";
@@ -163,61 +164,47 @@ export function AppShell({
       {/* Main Content */}
       <main
         tabIndex={-1}
-        className="relative focus:outline-none pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0"
+        className="relative focus:outline-none pb-[calc(var(--shell-nav-space)+1rem)] md:pb-0"
       >
         {children}
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-50 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)] md:hidden">
-        <div className="grid grid-cols-5 h-16">
-          {/* Markets */}
-          <button
+      {/* Floating navigation of a phone */}
+      <nav className="fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 mx-auto h-14 max-w-md md:hidden">
+        {/* A blur on the nav itself would hold the fixed notification panel inside the nav. */}
+        <div className="absolute inset-0 -z-10 rounded-full border border-slate-900/10 bg-white/60 shadow-lg backdrop-blur-lg dark:border-white/15 dark:bg-slate-900/50" />
+        <div className="grid h-full grid-cols-5 p-1">
+          <MobileNavItem
+            label={t("nav.markets")}
+            active={navigationItems.some((item) => item.isActive)}
             onClick={() => onNavigate?.("/markets")}
-            className={`flex flex-col items-center justify-start gap-1 pt-1.5 transition-colors ${
-              navigationItems.some((item) => item.isActive)
-                ? "text-blue-400"
-                : "text-slate-500 dark:text-slate-400"
-            }`}
           >
-            <TrendingUp className="w-5 h-5" />
-            <span className="text-xs font-medium">{t("nav.markets")}</span>
-          </button>
-
-          {/* Search */}
-          <button
+            <TrendingUp className="h-6 w-6" />
+          </MobileNavItem>
+          <MobileNavItem
+            label={t("nav.search")}
             onClick={() => setMobileSearchOpen(!mobileSearchOpen)}
-            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
-            <Search className="w-5 h-5" />
-            <span className="text-xs font-medium">{t("nav.search")}</span>
-          </button>
-
-          {/* Notifications */}
+            <Search className="h-6 w-6" />
+          </MobileNavItem>
           <NotificationBell onNavigate={onNavigate} variant="mobile" />
-
-          {/* Portfolio */}
-          <button
+          <MobileNavItem
+            label={t("nav.portfolio")}
+            active={onPortfolio}
             onClick={() => onNavigate?.("/portfolio")}
-            className={`flex flex-col items-center justify-start gap-1 pt-1.5 transition-colors ${
-              onPortfolio ? "text-blue-400" : "text-slate-500 dark:text-slate-400"
-            }`}
           >
-            <Wallet className="w-5 h-5" />
-            <span className="whitespace-nowrap text-xs font-medium">{t("nav.portfolio")}</span>
-          </button>
-
-          {/* User → Open mobile menu */}
-          <button
+            <Wallet className="h-6 w-6" />
+          </MobileNavItem>
+          <MobileNavItem
             ref={mobileUserTabRef}
+            label={t("nav.user")}
             onClick={() => setMobileUserMenuOpen(true)}
-            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
             {avatarUrl ? (
               <img
                 src={avatarUrl}
                 alt={user?.name || t("nav.user")}
-                className="w-5 h-5 rounded-full"
+                className="h-7 w-7 rounded-full"
                 onError={() => setFailedAvatar(avatarUrl)}
               />
             ) : user?.pubkey ? (
@@ -225,13 +212,12 @@ export function AppShell({
                 loading={user.avatarLoading}
                 pubkey={user.pubkey}
                 alt={user.name || t("nav.user")}
-                className="w-5 h-5 rounded-full"
+                className="h-7 w-7 rounded-full"
               />
             ) : (
-              <User className="w-5 h-5" />
+              <User className="h-6 w-6" />
             )}
-            <span className="text-xs font-medium">{t("nav.user")}</span>
-          </button>
+          </MobileNavItem>
         </div>
       </nav>
 

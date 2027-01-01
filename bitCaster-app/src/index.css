@@ -54,6 +54,9 @@
     --font-heading: 'Inter', sans-serif;
     --font-body: 'Inter', sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
+
+    /* Space at the bottom that the floating navigation of a phone covers */
+    --shell-nav-space: calc(4.25rem + env(safe-area-inset-bottom));
   }
 
   body {

@@ -167,7 +167,7 @@ function renderShell(initialEntry = "/markets") {
 function menuControl(layout: Layout): HTMLElement {
   return layout === "desktop"
     ? screen.getByTestId("user-menu-name").closest("button")!
-    : screen.getByRole("button", { name: /User$/ });
+    : screen.getByRole("button", { name: "User" });
 }
 
 function openMenu(layout: Layout) {
@@ -325,7 +325,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     expect(screen.queryByText("No wallet yet")).toBeNull();
     expect(screen.getAllByText("Manage markets")).toHaveLength(1);
     // The phone bar has it too.
-    expect(screen.getAllByText("Portfolio")).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Portfolio" })).toHaveLength(2);
     expect(screen.getAllByRole("img", { name: "Alice" })[0]?.closest("a")).toHaveAttribute(
       "href",
       url,
@@ -781,7 +781,9 @@ describe("ShellRoutes account item in Japanese", () => {
     setLegacySignerOnly(unbackedLocalKey());
     const pubkey = useSettingsStore.getState().signerPublicKey!;
     renderShell();
-    fireEvent.click(layout === "desktop" ? menuControl(layout) : screen.getByText("ユーザー"));
+    fireEvent.click(
+      layout === "desktop" ? menuControl(layout) : screen.getByRole("button", { name: "ユーザー" }),
+    );
     expect(screen.getByRole("link", { name: /マイページ/ })).toHaveAttribute(
       "href",
       `/user/${nip19.npubEncode(pubkey)}`,
@@ -798,7 +800,7 @@ describe("ShellRoutes account item in Japanese", () => {
     setLegacySignerOnly(unbackedLocalKey());
     renderShell();
 
-    fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "ユーザー" }));
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
     const dialog = await screen.findByRole("dialog", { name: "ログアウト" });
@@ -813,7 +815,7 @@ describe("ShellRoutes account item in Japanese", () => {
     addPendingOrder();
     renderShell();
 
-    fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "ユーザー" }));
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
     expect(
