@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { LANGUAGES } from "@/i18n";
 import {
@@ -52,6 +52,12 @@ type Found = ReturnType<typeof searchFuturesAssets>;
 export function useFuturesSearch(query: string): Found {
   const { i18n } = useTranslation();
   const markets = useFuturesStore((s) => s.markets);
+  const load = useFuturesStore((s) => s.load);
+  const searching = query !== "";
+  // A search reads the list again, so it names the markets that are open now.
+  useEffect(() => {
+    if (searching) void load();
+  }, [searching, load]);
   return useMemo(
     () =>
       markets && query

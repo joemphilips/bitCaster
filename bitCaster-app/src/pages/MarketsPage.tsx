@@ -209,8 +209,11 @@ export function MarketsPage({
           : markets.length === 0
             ? "empty"
             : "ready";
-  // A search that found a Futures market has a result, also without a Prediction.
-  const onlyFutures = catalogueStatus === "no-match" && futuresFound.length > 0;
+  // A search that found a Futures market has a result, also without a Prediction to show.
+  const onlyFutures =
+    futuresFound.length > 0 &&
+    filteredMarkets.length === 0 &&
+    (catalogueStatus === "no-match" || catalogueStatus === "ready");
   const discoveryStatus = onlyFutures ? "ready" : catalogueStatus;
 
   return (

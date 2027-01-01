@@ -54,6 +54,7 @@ export function SearchOverlay({
         <input
           type="text"
           enterKeyHint="search"
+          aria-label={t("common.search")}
           placeholder={t("nav.searchMarkets")}
           autoFocus
           value={query}

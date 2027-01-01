@@ -19,6 +19,7 @@ describe("SearchOverlay", () => {
     const box = screen.getByPlaceholderText("Search markets...");
 
     expect(screen.getByRole("search")).toContainElement(box);
+    expect(box).toHaveAccessibleName("Search");
     expect(box).toHaveFocus();
     expect(box).toHaveValue("do");
     fireEvent.change(box, { target: { value: "dol" } });

@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { NumericMarketDetail } from "@/types/market-detail";
-import { searchFuturesAssets } from "../FuturesSearchResults";
+import { useFuturesStore } from "@/stores/futures";
+import { searchFuturesAssets, useFuturesSearch } from "../FuturesSearchResults";
 
 /** The search reads only the feed, the range and the place of a market in its series. */
 function market(feed: string, slot: string, current = true): NumericMarketDetail {
@@ -69,5 +71,26 @@ describe("searchFuturesAssets", () => {
       i18n.getFixedT(language)(key),
     );
     expect(usd!.open.map(({ id }) => id)).toEqual(["usd1-n10", "usd1-w202703261500"]);
+  });
+});
+
+describe("useFuturesSearch", () => {
+  it("reads the list of the Futures again when a search starts, and not without one", () => {
+    const load = vi.fn(() => Promise.resolve());
+    useFuturesStore.setState({ markets, failed: false, load });
+
+    const { result, rerender } = renderHook(({ query }) => useFuturesSearch(query), {
+      initialProps: { query: "" },
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(result.current).toEqual([]);
+
+    rerender({ query: "usd" });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(result.current.map(({ asset }) => asset)).toEqual(["usd"]);
+
+    // Each further letter searches the same list.
+    rerender({ query: "usd 10x" });
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });
