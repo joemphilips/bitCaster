@@ -1207,7 +1207,7 @@ describe("TradingPanel as the order sheet of a phone: a purchase counted in shar
     ).toEqual(["trade-tab-buy", "trade-tab-sell", "trade-tab-liquidity"]);
   });
 
-  it("keeps the form of an order on its way: no other tab, and the Stop stays", () => {
+  it("keeps the progress of an order on its way: no Liquidity tab, and the Stop stays", () => {
     const onCancelQuoteRefresh = vi.fn();
     renderForm({
       market: yesNoMarket,
@@ -1217,10 +1217,13 @@ describe("TradingPanel as the order sheet of a phone: a purchase counted in shar
       onCancelQuoteRefresh,
     });
 
-    for (const tab of ["buy", "sell", "liquidity"])
-      expect(screen.getByTestId(`trade-tab-${tab}`)).toBeDisabled();
+    expect(screen.getByTestId("trade-tab-liquidity")).toBeDisabled();
     fireEvent.click(screen.getByTestId("trade-tab-liquidity"));
     expect(screen.queryByTestId("detail-deposit-step")).not.toBeInTheDocument();
+    // Buy and Sell stay open for the next order, and the Stop stays with them.
+    expect(screen.getByTestId("trade-tab-buy")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("trade-tab-sell"));
+    expect(screen.getByTestId("trade-tab-sell")).toHaveAttribute("aria-selected", "true");
     fireEvent.click(
       within(screen.getByTestId("trade-quotes-refreshing")).getByRole("button", {
         name: "Stop waiting",

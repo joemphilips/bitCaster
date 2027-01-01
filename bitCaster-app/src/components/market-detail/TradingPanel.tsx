@@ -1639,8 +1639,6 @@ export function TradingPanel({
           role="tab"
           aria-selected={activeTab === side}
           data-testid={`trade-tab-${side.toLowerCase()}`}
-          // An order on its way keeps its form, with its progress and its Stop.
-          disabled={isTradeSubmitting}
           onClick={() => selectTradeTab(side)}
           className={
             numericSheet
@@ -1665,6 +1663,8 @@ export function TradingPanel({
           role="tab"
           aria-selected={activeTab === "Liquidity"}
           data-testid="trade-tab-liquidity"
+          // The Liquidity tab has no place for the progress of an order and its Stop. Buy and
+          // Sell stay open: the person can write the next order while one is on its way.
           disabled={isTradeSubmitting}
           onClick={selectLiquidityTab}
           className={`border-b-2 border-transparent py-2.5 text-sm font-semibold transition-colors ${
