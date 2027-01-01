@@ -91,7 +91,8 @@ describe("canonical Sell holdings", () => {
       conditionalProof({
         secret: "complement-a",
         amount: 4_000,
-        collection: "Bob|Carol",
+        // The mint keeps the order of the market. The sale form asks for sorted outcomes.
+        collection: "Carol|Bob",
       }),
       conditionalProof({
         secret: "other-condition",

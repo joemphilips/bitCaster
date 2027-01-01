@@ -391,9 +391,11 @@ function canonicalConditionalCustody(
 function stubCatalogue({
   failedBatchStart,
   closedConditionId,
+  outcomes = ["NO", "YES"],
 }: {
   failedBatchStart?: string;
   closedConditionId: string;
+  outcomes?: string[];
 }) {
   const requests: Array<{
     conditionIds: string[];
@@ -415,7 +417,7 @@ function stubCatalogue({
         JSON.stringify({
           markets: requestedIds.map((conditionId) => ({
             conditionId,
-            outcomes: ["NO", "YES"],
+            outcomes,
             divisibility: 1_000,
             state: conditionId === closedConditionId ? "closed" : "open",
             finalOutcome: conditionId === closedConditionId ? "YES" : null,
@@ -1040,6 +1042,27 @@ describe("usePortfolioState monitoring facade", () => {
       });
     },
   );
+
+  it("finds the value of a collection that the mint lists in the order of the market", async () => {
+    const conditionId = conditionIdFor(0);
+    mocks.readCustody.mockResolvedValue([canonicalConditionalCustody(conditionId, "C|A")]);
+    stubCatalogue({ closedConditionId: "", outcomes: ["C", "A", "B"] });
+
+    const [position] = await localPositionsAfterMonitoringFailure();
+
+    expect(position!.monitoringAssetIdentity).toBe(
+      canonicalMonitoringAssetIdentity({
+        kind: "conditional",
+        canonicalMintUrl: "https://mint.example",
+        cashuUnit: "msat",
+        displayBaseAsset: "sat",
+        conditionId,
+        parentConditionId: rootParentConditionId,
+        outcomeUniverseDigest: computeAssetMonitoringOutcomeUniverseDigest(["A", "B", "C"]),
+        internalOutcomeSetId: "A|C",
+      }),
+    );
+  });
 
   it("keeps canonical holdings and successful sibling enrichment when a middle catalogue batch fails", async () => {
     const conditionIds = Array.from({ length: 101 }, (_, index) => conditionIdFor(index));

@@ -304,13 +304,10 @@ function requireConditionId(value: unknown): string {
   return value
 }
 function requireOutcomeSet(value: unknown): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    canonicalizeOutcomeSet(value.split('|')) !== value
-  )
+  const canonical = typeof value === 'string' ? canonicalizeOutcomeSet(value.split('|')) : ''
+  if (canonical.length === 0 || canonical.length !== (value as string).length)
     throw new Error('asset-monitoring outcome set is invalid')
-  return value
+  return canonical
 }
 function isCanonicalSubset(value: string, universe: readonly string[]): boolean {
   const selected = value.split('|')

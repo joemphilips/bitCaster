@@ -1,5 +1,6 @@
 import { getCanonicalCtfProofPage, type BitcasterDB, db } from "@/stores/proof-db";
 import type { SellHoldingsState } from "@/types/market-detail";
+import { canonicalizeOutcomeSet } from "@/lib/outcomeSets";
 
 const LOADING_SELL_HOLDINGS: SellHoldingsState = { status: "loading" };
 const UNAVAILABLE_SELL_HOLDINGS: SellHoldingsState = { status: "unavailable" };
@@ -68,14 +69,16 @@ export async function readCanonicalMarketSellHoldings(
         if (proof.outcomeCollection === null) {
           throw new Error("canonical conditional holding has no outcome collection");
         }
-        const current = totals.get(proof.outcomeCollection) ?? {
+        // The mint lists the outcomes in the order of the market, the forms sort them.
+        const outcomeSetId = canonicalizeOutcomeSet(proof.outcomeCollection.split("|"));
+        const current = totals.get(outcomeSetId) ?? {
           selectableSubunits: 0,
           reservedSubunits: 0,
         };
         const field = selectability === "selectable" ? "selectableSubunits" : "reservedSubunits";
         const next = current[field] + proof.amount;
         if (!Number.isSafeInteger(next)) throw new Error("canonical holding total is out of range");
-        totals.set(proof.outcomeCollection, { ...current, [field]: next });
+        totals.set(outcomeSetId, { ...current, [field]: next });
       }
       afterProofId = page.nextProofId;
     } while (afterProofId !== null);

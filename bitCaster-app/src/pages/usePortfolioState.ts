@@ -326,7 +326,6 @@ function localMonitoringAssetIdentity(
   try {
     if (
       selected.length >= market.outcomes.length ||
-      canonicalizeOutcomeSet(selected) !== position.outcomeCollection ||
       !selected.every((outcome) => market.outcomes.includes(outcome))
     )
       return null;
@@ -340,7 +339,7 @@ function localMonitoringAssetIdentity(
       outcomeUniverseDigest: computeAssetMonitoringOutcomeUniverseDigest(
         [...market.outcomes].sort(),
       ),
-      internalOutcomeSetId: position.outcomeCollection,
+      internalOutcomeSetId: canonicalizeOutcomeSet(selected),
     };
     return canonicalMonitoringAssetIdentity(asset);
   } catch {

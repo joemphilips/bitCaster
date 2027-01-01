@@ -53,6 +53,24 @@ test('native asset monitoring refuses a complete report containing a sat holding
   assert.equal(holdings, null)
 })
 
+test('native asset monitoring sorts a collection that the mint lists in the order of the market', async () => {
+  const conditionId = 'c'.repeat(64)
+  const holdings = await buildDaemonAssetMonitoringHoldings(
+    async (action) =>
+      action({
+        prepare: () => ({ all: () => [row({ proofId, conditionId, outcomeSetId: 'C|A' })] }),
+      } as never),
+    {
+      scopeId,
+      engineBaseUrl: 'https://engine.example',
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ markets: [{ conditionId, outcomes: ['C', 'A', 'B'] }] })),
+    },
+  )
+  const asset = holdings?.[0]?.asset
+  assert.equal(asset?.kind === 'conditional' && asset.internalOutcomeSetId, 'A|C')
+})
+
 test('native asset monitoring skips a complete report on duplicate metadata conflict', async () => {
   const holdings = await buildDaemonAssetMonitoringHoldings(
     async (action) =>
@@ -189,7 +207,14 @@ test('native asset monitoring ignores rolled-back changes and stops future commi
   assert.equal(requests, 1)
 })
 
-function row(overrides: { proofId: string; amount?: number; state?: string; unit?: string }) {
+function row(overrides: {
+  proofId: string
+  amount?: number
+  state?: string
+  unit?: string
+  conditionId?: string
+  outcomeSetId?: string
+}) {
   return {
     amount: 7,
     state: 'available',

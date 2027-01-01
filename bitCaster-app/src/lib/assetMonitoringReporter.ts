@@ -213,7 +213,7 @@ function assetForProof(
   const metadata = conditionalMetadata(proof);
   if (metadata === null) return null;
   const entry = catalogue.get(metadata.conditionId);
-  if (!entry || !isCanonicalOutcomeSet(metadata.outcomeCollection, entry.outcomes)) return null;
+  if (!entry || !isOutcomeSubset(metadata.outcomeCollection, entry.outcomes)) return null;
   return {
     canonicalMintUrl,
     kind: "conditional",
@@ -246,16 +246,15 @@ function conditionalMetadata(
   const conditionId = candidate.conditionId ?? candidate.condition_id;
   const outcomeCollection = candidate.outcomeCollection ?? candidate.outcome_collection;
   return typeof conditionId === "string" && typeof outcomeCollection === "string"
-    ? { conditionId, outcomeCollection }
+    ? { conditionId, outcomeCollection: canonicalizeOutcomeSet(outcomeCollection.split("|")) }
     : null;
 }
 
-function isCanonicalOutcomeSet(value: string, universe: readonly string[]): boolean {
+function isOutcomeSubset(value: string, universe: readonly string[]): boolean {
   const selected = value.split("|");
   return (
     selected.length >= 1 &&
     selected.length < universe.length &&
-    canonicalizeOutcomeSet(selected) === value &&
     selected.every((outcome) => universe.includes(outcome))
   );
 }
