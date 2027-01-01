@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Loader2, Pin, Send } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -49,6 +58,7 @@ import {
   toMarketComment,
 } from "./SuperChat";
 import { TopUpOverlay } from "./TopUpOverlay";
+import { ChatShown } from "./chatShown";
 
 const EMPTY_ROOM: MarketChatRoomView = {
   messages: [],
@@ -298,6 +308,8 @@ export function MarketChatPanel({
   );
 
   const { purchase, overlay } = useChatScorePurchase();
+  // A shortfall of a hidden chat waits. Its dialog opens when the chat shows again.
+  const shown = useContext(ChatShown);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   // State renders too late to stop a second submit in the same tick.
@@ -481,7 +493,7 @@ export function MarketChatPanel({
           )
         )}
       </form>
-      {overlay}
+      {shown && overlay}
     </section>
   );
 }

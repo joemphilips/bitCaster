@@ -18,6 +18,7 @@ import { ResolutionInfo } from "./ResolutionInfo";
 import { RelatedMarkets } from "./RelatedMarkets";
 import { CommentSection } from "./CommentSection";
 import { superChatOutcomes } from "./commentTradePresentation";
+import { ChatShown } from "./chatShown";
 import { canonicalizeOutcomeSet } from "@/lib/outcomeSets";
 import { marketDetailResolutionState } from "@/lib/marketResolution";
 import { deriveExecutableOrderBook } from "./orderBookViewModel";
@@ -565,7 +566,11 @@ export function MarketDetail({
             {/* A phone keeps the chat while another part shows: its text, its top-up and a
                 message on its way stay. The hidden attribute also keeps it out of the
                 spacing of the parts. */}
-            {!desktop && chatPanel && <div hidden={activePageTab !== "chat"}>{chatPanel}</div>}
+            {!desktop && chatPanel && (
+              <ChatShown.Provider value={activePageTab === "chat"}>
+                <div hidden={activePageTab !== "chat"}>{chatPanel}</div>
+              </ChatShown.Provider>
+            )}
 
             {market.type !== "numeric" && (
               <div className={part("comments")}>

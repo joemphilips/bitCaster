@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import type { ComponentProps, ReactNode } from "react";
+import { useContext, type ComponentProps, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MarketDetail } from "../MarketDetail";
+import { ChatShown } from "../chatShown";
 import type { MarketDetail as MarketDetailType, SellHoldingsState } from "@/types/market-detail";
 
 vi.mock("../MarketHeader", () => ({
@@ -916,18 +917,27 @@ describe("MarketDetail on a phone: the parts of the page", () => {
   });
 
   it("keeps the text of the chat while another part shows", () => {
-    const Chat = () => <input aria-label="Message" data-testid="chat-draft" />;
+    const Chat = () => (
+      <input
+        aria-label="Message"
+        data-testid="chat-draft"
+        data-shown={String(useContext(ChatShown))}
+      />
+    );
     render(page({ chatPanel: <Chat /> }));
-    // The chat waits in the page before its tab opens.
+    // The chat waits in the page before its tab opens, and it knows that it is hidden.
     const draft = screen.getByTestId("chat-draft");
     expect(draft).not.toBeVisible();
+    expect(draft).toHaveAttribute("data-shown", "false");
 
     fireEvent.click(screen.getByTestId("market-tab-chat"));
     expect(draft).toBeVisible();
+    expect(draft).toHaveAttribute("data-shown", "true");
     fireEvent.change(draft, { target: { value: "I think it will rain" } });
 
     fireEvent.click(screen.getByTestId("market-tab-overview"));
     expect(draft).not.toBeVisible();
+    expect(draft).toHaveAttribute("data-shown", "false");
     // The other parts keep their place: a hidden chat takes no space between them.
     expect(draft.parentElement).toHaveAttribute("hidden");
 
