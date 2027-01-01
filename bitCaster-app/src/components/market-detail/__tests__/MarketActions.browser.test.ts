@@ -132,6 +132,24 @@ it.each([
   expect(pill.top).toBeGreaterThan(over.top);
 });
 
+it("puts the line of a trade back under the open order sheet of a phone", async () => {
+  await show(390, 844, position);
+  expect(document.documentElement.style.getPropertyValue("--page-actions-space")).not.toBe("");
+
+  // The open sheet takes the place of the actions.
+  part("market-action-hi")!.click();
+  await expect.poll(() => part("market-actions")).toBeNull();
+  await frame();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  expect(document.documentElement.style.getPropertyValue("--page-actions-space")).toBe("");
+  const pill = box("trade-pill");
+  expect(844 - pill.bottom).toBeCloseTo(68, 0);
+  // The sheet and its shade are a layer over the line.
+  const top = document.elementFromPoint(pill.left + pill.width / 2, pill.top + pill.height / 2);
+  expect(part("trade-pill")!.contains(top)).toBe(false);
+});
+
 it.each([
   // The shell of a phone keeps 84 px for its navigation. The row of a position adds 40 px.
   ["a phone", 390, 844, 40, 0],

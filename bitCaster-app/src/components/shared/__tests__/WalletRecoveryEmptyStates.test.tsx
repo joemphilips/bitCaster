@@ -549,6 +549,39 @@ describe("empty states during the wallet recovery", () => {
     expect(statusRow()).toHaveAttribute("data-state", "checking");
   });
 
+  it("names the sats of a Futures sale on the button while the recovery runs", () => {
+    restore.status = PENDING;
+    const futures = {
+      ...market,
+      divisibility: 1_000_000,
+      type: "numeric",
+      facts: { feed: "usd1", slot: "n10", unit: "msats/USD", precision: 0 },
+      loBound: 900_000,
+      hiBound: 1_100_000,
+      stepsPerSat: 1_000,
+      index: 1_000_000,
+      quote: { hi: 496_000, lo: 242_500 },
+      end: null,
+      result: null,
+      outcomes: ["HI", "LO"].map((label) => ({ id: label, label, odds: null })),
+    } as unknown as Parameters<typeof TradingPanel>[0]["market"];
+
+    render(
+      <TradingPanel
+        market={futures}
+        tradeSide="Sell"
+        tradeSelection={{ side: "hi" }}
+        tradeAmount={2}
+        tradePreview={null}
+        sellHoldings={emptyHoldings}
+      />,
+    );
+
+    // Two shares at 496 sats. A Futures button names no shares.
+    expect(screen.getByTestId("trade-confirm")).toBeDisabled();
+    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell Long for 992 sats");
+  });
+
   it("names unavailable holdings in the Sell panel after the recovery failed", () => {
     restore.status = FAILED;
 
