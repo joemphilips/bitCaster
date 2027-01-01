@@ -42,7 +42,7 @@ export function SearchOverlay({
   return (
     <div
       role="search"
-      className={`fixed inset-x-0 top-0 z-[60] flex h-14 items-center gap-3 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900 md:hidden ${
+      className={`fixed inset-x-0 top-0 z-[60] flex h-14 animate-enter-drop items-center gap-3 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900 md:hidden ${
         hidden ? "hidden" : ""
       }`}
     >

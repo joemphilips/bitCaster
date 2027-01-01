@@ -127,7 +127,7 @@ export function UserMenu({
               setLangOpen(false);
             }}
           />
-          <div className="absolute top-full right-0 mt-2 w-48 bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 z-20 overflow-hidden">
+          <div className="absolute right-0 top-full z-20 mt-2 w-48 animate-enter-drop overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800">
             {/* My page has the profile and the portfolio. */}
             <button
               onClick={openMyPage}

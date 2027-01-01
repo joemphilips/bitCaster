@@ -205,8 +205,10 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
 
   const badge =
     unreadCount > 0 ? (
+      // A new count is a new badge: it pops in again.
       <span
-        className={`${BADGE_BASE_CLASSES} ${mobile ? "-top-1 -right-1.5" : "-top-0.5 -right-0.5"}`}
+        key={unreadCount}
+        className={`${BADGE_BASE_CLASSES} animate-enter-pop ${mobile ? "-top-1 -right-1.5" : "-top-0.5 -right-0.5"}`}
       >
         {unreadCount > 99 ? "99+" : unreadCount}
       </span>
@@ -237,7 +239,7 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
       className={
         mobile
           ? "fixed inset-0 flex flex-col bg-slate-50 dark:bg-slate-950"
-          : "absolute right-0 mt-2 w-80 max-h-[70vh] bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 z-50 overflow-hidden flex flex-col"
+          : "absolute right-0 z-50 mt-2 flex max-h-[70vh] w-80 animate-enter-drop flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800"
       }
     >
       <div

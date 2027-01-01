@@ -50,7 +50,7 @@ export function NativeDialog({
       ref={dialogRef}
       aria-label={ariaLabel}
       aria-describedby={describedBy}
-      className="fixed inset-0 m-0 h-screen max-h-none w-screen max-w-none border-0 bg-transparent p-0 backdrop:bg-black/60"
+      className="fixed inset-0 m-0 h-screen max-h-none w-screen max-w-none animate-enter-fade border-0 bg-transparent p-0 backdrop:animate-enter-fade backdrop:bg-black/60"
       onCancel={(event) => {
         event.preventDefault();
         event.stopPropagation();

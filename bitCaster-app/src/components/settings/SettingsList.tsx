@@ -22,7 +22,7 @@ import type { SettingsPageName } from "./settingsPages";
 
 /** One row of a settings list: an icon, a name, and a mark at the end. */
 export const SETTINGS_ROW =
-  "flex min-h-[60px] w-full items-center gap-4 py-3 text-left text-base font-medium text-slate-900 dark:text-white";
+  "press flex min-h-[60px] w-full items-center gap-4 py-3 text-left text-base font-medium text-slate-900 dark:text-white";
 const ROW_ICON = "h-[22px] w-[22px] shrink-0 text-slate-500 dark:text-slate-400";
 const ROW_END = "h-5 w-5 shrink-0 text-slate-400";
 
@@ -122,7 +122,7 @@ export function SettingsList({
   return (
     <div className="mx-auto max-w-xl px-4 pb-8 md:py-6">
       <h1 className="text-3xl font-bold text-slate-900 dark:text-white">{t("settings.title")}</h1>
-      <ul className="mt-4 divide-y divide-slate-200 dark:divide-white/10">
+      <ul className="enter-list mt-4 divide-y divide-slate-200 dark:divide-white/10">
         {pages.map(([page, icon, label, value]) => (
           <PageRow
             key={page}

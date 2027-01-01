@@ -30,10 +30,13 @@ export function MethodChooser({
   return (
     <div className="fixed inset-0 z-[70] flex items-end md:items-center justify-center">
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/60" onClick={() => onClose?.()} />
+      <div
+        className="absolute inset-0 animate-enter-fade bg-black/60"
+        onClick={() => onClose?.()}
+      />
 
       {/* Sheet */}
-      <div className="relative max-h-[calc(100vh-2rem)] w-full overflow-y-auto rounded-t-2xl bg-slate-800 animate-in slide-in-from-bottom duration-300 md:max-w-md md:rounded-2xl">
+      <div className="relative max-h-[calc(100vh-2rem)] w-full overflow-y-auto rounded-t-2xl bg-slate-800 animate-enter-sheet md:max-w-md md:animate-enter-scale md:rounded-2xl">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4">
           <button

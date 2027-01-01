@@ -41,7 +41,7 @@ export function TradePill({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="pointer-events-none fixed inset-x-4 bottom-[var(--shell-nav-space)] z-40 flex justify-center duration-200 animate-in fade-in-0 slide-in-from-bottom-2 md:bottom-3">
+    <div className="pointer-events-none fixed inset-x-4 bottom-[var(--shell-nav-space)] z-40 flex animate-enter-rise justify-center md:bottom-3">
       <button
         type="button"
         data-testid="trade-pill"
@@ -50,7 +50,11 @@ export function TradePill({
       >
         <span className="flex h-9 min-w-0 items-center gap-2 whitespace-nowrap rounded-full border border-slate-200 bg-white px-3.5 text-[13px] text-slate-700 shadow-lg group-focus-visible:ring-2 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200">
           {display.kind === "complete" ? (
-            <CircleCheck size={16} aria-hidden className="shrink-0 text-emerald-500" />
+            <CircleCheck
+              size={16}
+              aria-hidden
+              className="shrink-0 animate-enter-pop text-emerald-500"
+            />
           ) : display.kind === "failed" ? (
             <AlertCircle size={16} aria-hidden className="shrink-0 text-rose-500" />
           ) : (

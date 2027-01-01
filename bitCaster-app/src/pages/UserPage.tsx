@@ -505,7 +505,7 @@ function FollowButton({ pubkey }: { pubkey: string }) {
           : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700"
       }`}
     >
-      <Icon aria-hidden="true" className="h-4 w-4" />
+      <Icon aria-hidden="true" className={`h-4 w-4 ${following ? "animate-enter-pop" : ""}`} />
       {t(following ? "userProfile.followingButton" : "userProfile.followButton")}
     </button>
   );

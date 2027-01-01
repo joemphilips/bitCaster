@@ -641,7 +641,7 @@ export function Settings({
           onLogout={onDisconnectNostr}
         />
       ) : (
-        <div className="mx-auto max-w-xl px-4 pb-8 md:py-6">
+        <div key={page} className="mx-auto max-w-xl animate-enter-fade px-4 pb-8 md:py-6">
           {/* A phone has the way back in the top row of the page. */}
           <button
             type="button"
