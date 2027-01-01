@@ -1337,6 +1337,11 @@ export function TradingPanel({
   }, [spendMode]);
   const sideLeverage =
     market.type === "numeric" && sidePrice !== null ? positionLeverage(market, sidePrice) : null;
+  // The position of the order: its shares at their price, with the leverage. One rounding, at the end.
+  const positionSats =
+    sideLeverage !== null && sidePrice !== null && tradeAmount > 0
+      ? Math.round((tradeAmount * sidePrice * sideLeverage) / 1_000)
+      : null;
   // The bound at which the selected side is worth nothing.
   const zeroIndex =
     market.type === "numeric" && (tradeSelection?.side === "hi" || tradeSelection?.side === "lo")
@@ -1844,9 +1849,7 @@ export function TradingPanel({
                     {t("trade.position")}
                   </dt>
                   <dd className="font-mono font-semibold text-slate-900 dark:text-white">
-                    {sideLeverage !== null && spendCostSats !== null && tradeAmount > 0
-                      ? `${Math.round(spendCostSats * sideLeverage).toLocaleString()} sats`
-                      : "—"}
+                    {positionSats !== null ? `${positionSats.toLocaleString()} sats` : "—"}
                     {sideLeverage !== null && (
                       <span className="ml-2 text-slate-500 dark:text-slate-400">
                         {sideLeverage.toFixed(2)}x
@@ -2183,12 +2186,12 @@ export function TradingPanel({
                   })}
                 </p>
               )}
-              {spendMode && sideLeverage !== null && spendCostSats !== null && tradeAmount > 0 && (
+              {spendMode && sideLeverage !== null && positionSats !== null && (
                 <dl data-testid="trade-position" className="mb-3 space-y-1.5 px-1 text-sm">
                   <div className="flex items-baseline justify-between gap-3">
                     <dt className="text-slate-500 dark:text-slate-400">{t("trade.position")}</dt>
                     <dd className="font-mono font-semibold text-slate-900 dark:text-white">
-                      {Math.round(spendCostSats * sideLeverage).toLocaleString()} sats
+                      {positionSats.toLocaleString()} sats
                       <span className="ml-2 text-slate-500 dark:text-slate-400">
                         {sideLeverage.toFixed(2)}x
                       </span>

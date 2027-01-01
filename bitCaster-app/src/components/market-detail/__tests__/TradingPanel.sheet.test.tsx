@@ -952,6 +952,16 @@ describe("TradingPanel as the order sheet of a phone: a Futures purchase", () =>
     },
   );
 
+  it("rounds the size of the position once, from the exact price of its shares", () => {
+    // One share of 500.5 sats at an index of 1,000 in a range of 200: 5,000 sats of position.
+    renderForm({ market: numericMarket({ quote: { hi: 500_500, lo: 250_000 } }) });
+
+    press("5", "0", "6");
+
+    // 501 whole sats times the leverage would say 5,005 sats.
+    expect(screen.getByTestId("trade-position")).toHaveTextContent("5,000 sats9.99x");
+  });
+
   it("moves the bound of a worthless position with the side", () => {
     renderForm();
     expect(screen.getByTestId("trade-zero-at")).toHaveTextContent(/^900\.00$/);
