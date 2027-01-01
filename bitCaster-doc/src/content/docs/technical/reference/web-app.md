@@ -198,12 +198,13 @@ in the app language. A browser extension can ask for two signatures.
 The setting at the time of signature applies to that order.
 A public comment also appears in the market chat as a super chat, with the
 trade amount of its order. **Top traders' comments** lists the comments by
-that amount, the largest first. The chat is directly below **Trade**. See
+that amount, the largest first. In a wide window, the chat is directly below
+**Trade**. In a narrow window, it is the **Chat** tab of the market page. See
 [Market chat and comments](/technical/reference/market-chat/).
 
 ## Oracle profile pages
 
-Select the oracle in the market header to open its profile page. The page
+Select the oracle at the end of the **Overview** of a market to open its profile page. The page
 gets the banner, name, description and follow count from the selected
 Nostr relays. It gets the picture from bitCaster.
 The creator and the oracle can have different Nostr IDs.
@@ -274,7 +275,7 @@ warning does not stop the creation.
 
 ## Nostr profile pictures and relays
 
-bitCaster supplies names and pictures for comments, chat, charts and market headers.
+bitCaster supplies names and pictures for comments, chat, charts and the oracle of a market.
 The relay selection and **Profile indexer** do not affect these requests.
 bitCaster sees your IP address and the requested keys. The browser does not
 contact picture hosts or relays for these requests. While a profile loads, the
