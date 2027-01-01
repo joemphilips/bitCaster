@@ -1,4 +1,10 @@
-import type { Proof } from "@cashu/cashu-ts";
+import type { Proof, ProofState } from "@cashu/cashu-ts";
+import { classifyCashuMintFailure } from "@bitcaster/client-sdk/mintRefusal";
+import { classifyExactInputStates } from "@bitcaster/client-sdk/exactInputStates";
+import {
+  deriveDurableWalletProofY,
+  serializeDurableWalletProof,
+} from "@bitcaster/client-sdk/durableWalletOperation";
 import Dexie, { type Table, type Transaction } from "dexie";
 import {
   applyDurableCustodyTransaction,
@@ -45,6 +51,7 @@ import {
   normalizeAndValidateStoredProof,
   storedProofRow,
   storedProofFromRow,
+  storedProofFromCustodyRow,
   type BitcasterDB,
   type BrowserOutgoingCashuTransferAdmissionRow,
   type BrowserOutgoingCashuTransferRow,
@@ -94,6 +101,8 @@ const TRANSACTION_PROOF_ROW_LIMIT_MAX =
  * without a release.
  */
 const livePageOwners = new Set<string>();
+const freeProofChecks = new Map<string, Promise<void>>();
+type CheckProofs = (proofs: Pick<Proof, "id" | "secret">[]) => Promise<readonly ProofState[]>;
 
 function pageOwnerKey(scopeId: string, incarnationId: string): string {
   return JSON.stringify([scopeId, incarnationId]);
@@ -661,6 +670,79 @@ export class BrowserDurableCustodyAdapter implements DurableCustodyPageStore {
     if (reservations.some((reservation) => reservation !== undefined)) {
       throw new Error("browser released input is still reserved");
     }
+    await this.#retireMintSpent(proofRows, input.observedAtMs);
+  }
+
+  /** The caller never waits for this check. A second refusal shares the same reading. */
+  async checkFreeProofsAfterMintRefusal(
+    scopeId: string,
+    mintUrl: string,
+    error: unknown,
+    check: CheckProofs,
+  ): Promise<void> {
+    const failure = classifyCashuMintFailure(error);
+    if (failure.kind !== "refusal" || failure.code !== 11001) return;
+    const key = JSON.stringify([scopeId, mintUrl]);
+    const running = freeProofChecks.get(key);
+    if (running) return running;
+    const work = this.#checkFreeProofs(scopeId, mintUrl, check)
+      .catch(() => undefined)
+      .finally(() => freeProofChecks.delete(key));
+    freeProofChecks.set(key, work);
+    return work;
+  }
+
+  async #checkFreeProofs(scopeId: string, mintUrl: string, check: CheckProofs): Promise<void> {
+    const database = this.#database;
+    const rows = await database.custodyProofs
+      .where("[scopeId+selectability]")
+      .equals([scopeId, "selectable"])
+      .filter((row) => row.normalizedMint === mintUrl)
+      .toArray();
+    if (!rows.length) return;
+    const free = rows.map(decodeBrowserCustodyProofRow);
+    const proofs = free.map(storedProofFromCustodyRow);
+    // Wallet.checkProofsStates batches at the mint's max_array_length.
+    const states = await check(proofs.map(({ id, secret }) => ({ id, secret })));
+    const reading = classifyExactInputStates(proofs, states);
+    if (reading.kind === "mismatch" || reading.kind === "unknown-state") return;
+    const spent = new Set(states.filter(({ state }) => state === "SPENT").map(({ Y }) => Y));
+    if (!spent.size) return;
+    const candidates = free.filter((_, i) =>
+      spent.has(deriveDurableWalletProofY(serializeDurableWalletProof(proofs[i]!))),
+    );
+    // A wallet can hold more spent proofs than one custody write permits.
+    const limit = TRANSACTION_PROOF_ROW_LIMIT_MAX;
+    for (let i = 0; i < candidates.length; i += limit) {
+      await this.#retireStillFree(scopeId, candidates.slice(i, i + limit));
+    }
+  }
+
+  async #retireStillFree(scopeId: string, candidates: BrowserCustodyProofRow[]) {
+    const database = this.#database;
+    const ids = candidates.map(({ proofId }) => [scopeId, proofId] as [string, string]);
+    await database.transaction(
+      "rw",
+      [...this.#retirementTransactionTables(), database.proofs],
+      async () => {
+        const current = await database.custodyProofs.bulkGet(ids);
+        const locks = await database.custodyReservations.bulkGet(ids);
+        const eligible = current.filter(
+          (row, i): row is BrowserCustodyProofRow =>
+            row !== undefined && !locks[i] && sameProofRow(row, candidates[i]!),
+        );
+        await this.#retireMintSpent(eligible, Date.now());
+        await database.proofs.bulkDelete(
+          eligible.map((row) => storedProofFromCustodyRow(row).secret),
+        );
+      },
+    );
+  }
+
+  async #retireMintSpent(
+    proofRows: readonly (BrowserCustodyProofRow | undefined)[],
+    observedAtMs: number,
+  ) {
     const retired = proofRows.map((row) => {
       if (!row) throw new Error("browser released input proof is missing");
       const proof = decodeBrowserCustodyProofRow(row);
@@ -676,7 +758,7 @@ export class BrowserDurableCustodyAdapter implements DurableCustodyPageStore {
     });
     await this.#persistProofRowsWithBackupAuthority(
       retired.map((proof) => ({ proof, derivationLocator: undefined })),
-      input.observedAtMs,
+      observedAtMs,
     );
   }
 

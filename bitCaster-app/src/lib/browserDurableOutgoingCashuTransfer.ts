@@ -877,7 +877,22 @@ async function runBrowserOutgoingCoordinator(input: {
   return runDurableOutgoingCashuTransfer({
     mode: input.mode,
     transfer: request,
-    wallet: input.wallet,
+    wallet: {
+      checkProofsStates: (proofs) => input.wallet.checkProofsStates(proofs),
+      completeSwap: async (preview) => {
+        try {
+          return await input.wallet.completeSwap(preview);
+        } catch (error) {
+          void input.adapter.checkFreeProofsAfterMintRefusal(
+            request.walletScopeId,
+            request.mintUrl,
+            error,
+            (proofs) => input.wallet.checkProofsStates(proofs),
+          );
+          throw error;
+        }
+      },
+    },
     restoreExactOutputs: input.restoreExactOutputs,
     preMint: {
       prepare: async () => input.transfer,

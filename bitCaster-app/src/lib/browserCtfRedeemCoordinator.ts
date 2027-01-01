@@ -274,7 +274,16 @@ export async function recoverBrowserCanonicalCtfRedeemOperation(input: {
     operation,
     seed: input.seed,
     regularKeyset: keys,
-    wallet: walletWithClaimMintClassification(input.wallet, input.operationId),
+    wallet: walletWithClaimMintClassification(input.wallet, input.operationId, (error) => {
+      const check = input.wallet.checkProofsStates?.bind(input.wallet);
+      if (check)
+        void input.adapter.checkFreeProofsAfterMintRefusal(
+          scope.scopeId,
+          operation.mintUrl,
+          error,
+          check,
+        );
+    }),
   });
   if (submitted.kind === "losing") return submitted;
   if (submitted.kind === "refused") return { kind: "pending" };
@@ -296,6 +305,7 @@ export async function recoverBrowserCanonicalCtfRedeemOperation(input: {
 function walletWithClaimMintClassification(
   wallet: RedeemWallet,
   operationRef: string,
+  onFailure: (error: unknown) => void,
 ): RedeemWallet {
   return new Proxy(wallet, {
     get(target, property) {
@@ -304,6 +314,7 @@ function walletWithClaimMintClassification(
           try {
             return await target.redeemOutcomeProofs(...args);
           } catch (error) {
+            onFailure(error);
             if (isLosingLegError(error) || isBrowserCtfClaimPendingError(error)) throw error;
             if (error instanceof MintOperationError) {
               throw new BrowserCtfClaimBoundaryError("mint-refusal", operationRef);

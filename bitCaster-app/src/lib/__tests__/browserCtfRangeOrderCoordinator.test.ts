@@ -149,7 +149,10 @@ import {
   browserWalletScope,
   decodeBrowserPersistedSourceResult,
 } from "../browserCtfRangeOrderSource";
-import { BrowserDurableCustodyAdapter } from "../../stores/durable-custody-db";
+import {
+  createBrowserCustodyProofRow,
+  BrowserDurableCustodyAdapter,
+} from "../../stores/durable-custody-db";
 import {
   insertCtfRangePreparation,
   readCtfRangePreparation,
@@ -163,6 +166,7 @@ import {
 } from "../../stores/proof-db";
 import type { BrowserProofBackupAuthorityRow } from "../../stores/browser-proof-backup-authority";
 import {
+  createBrowserProofBackupAuthorityRow,
   createBrowserCompletedProofRemovalMarkerRow,
   requireBrowserLiveProofBackupAuthorityTableRow,
 } from "../../stores/browser-proof-backup-authority";
@@ -4728,6 +4732,55 @@ describe("browser CTF range final mint refusal", () => {
 
     expect(counterRecoveries).toEqual([]);
     await expectStuckPartialSell(fixture);
+  });
+
+  it("checks free outcome proofs after 11001 on a sell order", async () => {
+    const fixture = partialSellFixture("spent-spare");
+    const { database, spare, cash, held } = fixture;
+    const scopeId = walletScopeId();
+    const asset = {
+      kind: "conditional",
+      conditionId: CONDITION_ID,
+      outcomeCollection: "YES",
+    } as const;
+    const row = createBrowserCustodyProofRow({
+      scopeId,
+      normalizedMint: MINT_URL,
+      proof: spare,
+      unit: "msat",
+      asset,
+      receivedAtMs: 1,
+    });
+    await database.custodyProofs.put(row);
+    await database.custodyProofBackupAuthorities.put(
+      createBrowserProofBackupAuthorityRow(row, 1, null, "initial-admission"),
+    );
+    const wallet = stateWallet(
+      new Map([
+        [cash.secret, "SPENT"],
+        [spare.secret, "SPENT"],
+      ]),
+    );
+    const coordinator = createCoordinator(database, wallet, fixture.engine, {
+      executeSourceConvert: async () => {
+        throw new MintOperationError(11001, "spent");
+      },
+    });
+    await expect(fixture.submit(coordinator)).rejects.toMatchObject({ released: true });
+    await vi.waitFor(async () => expect(await database.proofs.get(spare.secret)).toBeUndefined());
+    const candidates = await getBoundedCanonicalRangeProofsForKeyset(
+      MINT_URL,
+      { scopeId, unit: "msat", keysetId: spare.id, asset },
+      database,
+    );
+    expect(candidates.map((proof) => proof.secret)).toEqual([held.secret]);
+    const preparation = persistedPreparation("retry-sell", "FOK", {
+      side: "Sell",
+      clientOrderId: "client-retry-sell",
+    });
+    await expect(
+      coordinator.prepareAndSubmit({ seed: SEED, preparation, candidates }),
+    ).resolves.toMatchObject({ orderId: "44444444-4444-4444-8444-444444444444" });
   });
 
   it("retires the spent input by its Y when the refusal recheck answers in another order", async () => {

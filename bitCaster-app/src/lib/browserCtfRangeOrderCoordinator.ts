@@ -2614,6 +2614,15 @@ export class BrowserCtfRangeOrderCoordinator {
     });
   }
 
+  #checkFreeProofs(scope: DurableCustodyScope, mintUrl: string, error: unknown): void {
+    void this.#custody.checkFreeProofsAfterMintRefusal(
+      scope.scopeId,
+      mintUrl,
+      error,
+      async (proofs) => (await this.#walletForMint(mintUrl)).checkProofsStates(proofs),
+    );
+  }
+
   /**
    * One NUT-07 reading of the exact inputs of the persisted operation. The SDK
    * reads the raw mint response by Y. A missing, extra, duplicate, or foreign
@@ -2652,6 +2661,7 @@ export class BrowserCtfRangeOrderCoordinator {
   }): Promise<void> {
     const pending = () =>
       rangeError(input.uncertainCode, input.refusal, { refusedRequest: input.request });
+    this.#checkFreeProofs(input.scope, input.preparation.mintUrl, input.refusal);
     const refusal = settlingMintRefusal(classifyCashuMintFailure(input.refusal));
     if (refusal === null) throw pending();
     let states: readonly ProofState[];
@@ -3567,6 +3577,7 @@ export class BrowserCtfRangeOrderCoordinator {
             outputs: outputs.map(({ blindedMessage }) => blindedMessage),
           });
         } catch (error) {
+          this.#checkFreeProofs(scope, refund.mintUrl, error);
           const next = replanned
             ? null
             : await this.#replanRefundAfterOutputReuse(

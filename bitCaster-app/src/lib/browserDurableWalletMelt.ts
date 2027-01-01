@@ -915,7 +915,16 @@ async function runMeltProtocolWithSnapshot(
     transport: {
       completeMelt: async (preview, options) => {
         await requireOwnedOperation();
-        const response = await input.input.wallet.completeMelt(preview, undefined, options);
+        const { wallet } = input.input;
+        const response = await wallet.completeMelt(preview, undefined, options).catch((error) => {
+          void adapter.checkFreeProofsAfterMintRefusal(
+            scope.scopeId,
+            operation.mintUrl,
+            error,
+            (proofs) => wallet.checkProofsStates(proofs),
+          );
+          throw error;
+        });
         input.input.context.requireCapturedProfile();
         return response;
       },
