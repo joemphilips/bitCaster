@@ -1,5 +1,4 @@
 export { Portfolio } from "./Portfolio";
-export { ProfileCard } from "./ProfileCard";
 export { PLChart } from "./PLChart";
 export { StatsRow } from "./StatsRow";
 export { PositionRow } from "./PositionRow";

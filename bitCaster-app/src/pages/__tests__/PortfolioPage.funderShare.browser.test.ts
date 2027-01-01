@@ -123,7 +123,9 @@ async function openPortfolio(lang: "en" | "ja", width: number) {
       expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
       const directory = import.meta.env.VITE_UI_REVIEW_DIR;
       if (!directory) return;
-      const card = tab(i18n.t("portfolio.activity")).element().closest(".rounded-xl")!;
+      const card = tab(i18n.t("portfolio.activity"))
+        .element()
+        .closest('[data-testid="portfolio-tabs"]')!;
       await page.screenshot({ element: card, path: `${directory}/${name}-${lang}-${width}.png` });
     },
   };

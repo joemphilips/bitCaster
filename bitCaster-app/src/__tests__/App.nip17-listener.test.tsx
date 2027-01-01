@@ -45,12 +45,11 @@ vi.mock("@/components/ui/Toast", () => ({ ToastContainer: () => null }));
 vi.mock("@/components/shared/SecretBackupDialogs", () => ({ SecretBackupDialogs: () => null }));
 vi.mock("@/pages/MarketsPage", () => ({ MarketsPage: () => null }));
 vi.mock("@/pages/MarketDetailPage", () => ({ MarketDetailPage: () => null }));
-vi.mock("@/pages/PortfolioPage", () => ({ PortfolioPage: () => null }));
+vi.mock("@/pages/MyPage", () => ({ MyPage: () => null, UserRoute: () => null }));
 vi.mock("@/pages/CreatorPage", () => ({ CreatorPage: () => null }));
 vi.mock("@/pages/MarketCreationPage", () => ({ MarketCreationPage: () => null }));
 vi.mock("@/pages/SettingsPage", () => ({ SettingsPage: () => null }));
 vi.mock("@/pages/MintDetailPage", () => ({ MintDetailPage: () => null }));
-vi.mock("@/pages/UserPage", () => ({ UserPage: () => null }));
 
 vi.mock("@/stores/wallet", () => ({
   DEFAULT_MINT_URL: "https://mint.example",

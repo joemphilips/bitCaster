@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
+import { nip19 } from "nostr-tools";
 import {
   AppShell,
   DurableWalletErrors,
@@ -12,13 +13,12 @@ import { PendingWalletMelts } from "@/components/shell/PendingWalletMelts";
 import { MarketsViews } from "@/pages/MarketsViews";
 import { MarketDetailPage } from "@/pages/MarketDetailPage";
 import { FuturesAssetPage } from "@/pages/FuturesAssetPage";
-import { PortfolioPage } from "@/pages/PortfolioPage";
+import { MyPage, UserRoute } from "@/pages/MyPage";
 import { CreatorPage } from "@/pages/CreatorPage";
 import { MarketCreationPage } from "@/pages/MarketCreationPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { scheduleSettingsPreload } from "@/components/settings/settingsModule";
 import { MintDetailPage } from "@/pages/MintDetailPage";
-import { UserPage } from "@/pages/UserPage";
 import { useEffect, useRef, useState } from "react";
 import { useBookmarkSync } from "@/stores/useBookmarkSync";
 import { useFollowStore } from "@/stores/follows";
@@ -146,7 +146,11 @@ export function ShellRoutes({
   return (
     <AppShell
       navigationItems={navigationItems}
-      onPortfolio={location.pathname.startsWith("/portfolio")}
+      onPortfolio={
+        location.pathname.startsWith("/portfolio") ||
+        // The own key opens My page.
+        (!!ownPubkey && location.pathname === `/user/${nip19.npubEncode(ownPubkey)}`)
+      }
       // One market: the page has its own way back and its own actions at the bottom.
       immersive={
         /^\/(markets|futures)\/[^/]+\/?$/.test(location.pathname) ||
@@ -187,11 +191,11 @@ export function ShellRoutes({
         <Route path="/markets/:id" element={<MarketDetailPage />} />
         <Route path="/futures" element={<MarketsViews />} />
         <Route path="/futures/:asset" element={<FuturesAssetPage />} />
-        <Route path="/portfolio" element={<PortfolioPage />} />
+        <Route path="/portfolio" element={<MyPage />} />
         <Route path="/creator" element={<CreatorPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/mint-details" element={<MintDetailPage />} />
-        <Route path="/user/:pubkey" element={<UserPage />} />
+        <Route path="/user/:pubkey" element={<UserRoute />} />
       </Routes>
       {logoutConfirmation && <NostrLogoutConfirmModal {...logoutConfirmation} />}
       <PushAskDialog />

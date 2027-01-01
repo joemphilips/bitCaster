@@ -47,10 +47,12 @@ vi.mock("@/components/shell/NotificationBell", () => ({ NotificationBell: () => 
 vi.mock("@/components/shell/SettlementProgress", () => ({ SettlementProgress: () => null }));
 vi.mock("@/pages/MarketsPage", () => ({ MarketsPage: () => <div>Markets page</div> }));
 vi.mock("@/pages/MarketDetailPage", () => ({ MarketDetailPage: () => null }));
-vi.mock("@/pages/PortfolioPage", () => ({ PortfolioPage: () => null }));
+vi.mock("@/pages/MyPage", () => ({
+  MyPage: () => null,
+  UserRoute: () => <div>{useLocation().pathname}</div>,
+}));
 vi.mock("@/pages/CreatorPage", () => ({ CreatorPage: () => null }));
 vi.mock("@/pages/MintDetailPage", () => ({ MintDetailPage: () => null }));
-vi.mock("@/pages/UserPage", () => ({ UserPage: () => <div>{useLocation().pathname}</div> }));
 vi.mock("@/pages/SettingsPage", () => ({
   SettingsPage: () => {
     const location = useLocation();

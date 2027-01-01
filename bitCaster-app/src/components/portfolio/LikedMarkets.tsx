@@ -25,11 +25,7 @@ export function LikedMarkets({ onViewMarket }: LikedMarketsProps) {
   const { markets, loading, error, refetch } = useLikedMarkets();
 
   return (
-    <section
-      aria-labelledby="liked-markets-heading"
-      data-testid="liked-markets"
-      className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5"
-    >
+    <section aria-labelledby="liked-markets-heading" data-testid="liked-markets">
       <div className="flex items-center gap-2 mb-3">
         <Heart className="w-4 h-4 text-rose-500" />
         <h3

@@ -37,10 +37,10 @@ export function MyMarkets({
   if (markets.length === 0) return null;
 
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
+    <div>
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center justify-between p-4 text-left"
+        className="flex w-full items-center justify-between py-3 text-left"
       >
         <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
           {t("portfolio.myMarkets", { count: markets.length })}
@@ -51,7 +51,7 @@ export function MyMarkets({
       </button>
 
       {isOpen && (
-        <div className="px-1 pb-1">
+        <div className="-mx-3">
           <CreatorMarketActionsProvider conditionIds={actionConditionIds}>
             {visibleMarkets.map((market) => (
               <CreatedMarketRow

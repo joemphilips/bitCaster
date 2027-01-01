@@ -391,8 +391,8 @@ export interface PortfolioProps {
   onDismissAssetPageError?: () => void;
 
   /**
-   * No Nostr signer is connected. The page shows the login action beneath
-   * ProfileCard and the reason that values are missing.
+   * No Nostr signer is connected. The page shows the login action and the
+   * reason that values are missing.
    */
   showConnectNostrCta?: boolean;
   nostrConnectionPending?: boolean;

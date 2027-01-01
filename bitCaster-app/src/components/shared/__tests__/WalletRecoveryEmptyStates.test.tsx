@@ -649,7 +649,9 @@ describe("the wallet recovery status row", () => {
 
     const rows = screen.getAllByTestId("wallet-recovery-status");
     expect(rows).toHaveLength(1);
-    const tabs = screen.getByRole("tab", { name: "Positions" }).closest("div.rounded-xl")!;
+    const tabs = screen
+      .getByRole("tab", { name: "Positions" })
+      .closest('[data-testid="portfolio-tabs"]')!;
     expect(rows[0]!.nextElementSibling).toBe(tabs);
     expect(rows[0]).toHaveAttribute("data-state", "checking");
     expect(within(rows[0]!).getByRole("status")).toHaveTextContent("Checking wallet…");

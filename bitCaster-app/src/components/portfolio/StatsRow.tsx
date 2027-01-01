@@ -29,7 +29,7 @@ function StatCard({
 }) {
   const { t } = useTranslation();
   return (
-    <div className={`flex-1 text-center py-3 border-slate-200 dark:border-slate-700 ${className}`}>
+    <div className={`flex-1 text-center py-3 border-slate-200 dark:border-white/10 ${className}`}>
       <div className="flex items-center justify-center gap-2 text-lg font-bold font-mono text-slate-900 dark:text-white">
         {value}
         {loading && (
@@ -97,7 +97,7 @@ export function StatsRow({
       ? false
       : stats.positionsValueKnown;
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
+    <div className="grid grid-cols-2 border-y border-slate-200 sm:grid-cols-3 dark:border-white/10">
       <StatCard
         label={t("portfolio.totalValue")}
         loading={stats.totalValueLoading}

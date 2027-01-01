@@ -576,13 +576,13 @@ for (const locale of ["en", "ja"] as const) {
         await frame();
         const row = statusRow();
         expect(row.dataset.state).toBe(DATA_STATE[state]);
-        const card = tab("positions").closest<HTMLElement>("div.rounded-xl")!;
+        const card = tab("positions").closest<HTMLElement>('[data-testid="portfolio-tabs"]')!;
         geometry.push({
           row: row.getBoundingClientRect().height,
           card: card.getBoundingClientRect().top,
         });
       }
-      // The tab card does not move while the row changes its text.
+      // The tabs do not move while the row changes its text.
       expect(new Set(geometry.map(({ row }) => row)).size).toBe(1);
       expect(new Set(geometry.map(({ card }) => card)).size).toBe(1);
     });

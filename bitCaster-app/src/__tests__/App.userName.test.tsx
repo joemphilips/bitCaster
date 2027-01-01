@@ -18,11 +18,13 @@ vi.mock("@/components/shell", async () => {
 vi.mock("@/components/shell/SettlementProgress", () => ({ SettlementProgress: () => null }));
 vi.mock("@/pages/MarketsPage", () => ({ MarketsPage: () => <div>Markets page</div> }));
 vi.mock("@/pages/MarketDetailPage", () => ({ MarketDetailPage: () => <div>Market detail</div> }));
-vi.mock("@/pages/PortfolioPage", () => ({ PortfolioPage: () => <div>Portfolio page</div> }));
+vi.mock("@/pages/MyPage", () => ({
+  MyPage: () => <div>Portfolio page</div>,
+  UserRoute: () => <div>User page</div>,
+}));
 vi.mock("@/pages/CreatorPage", () => ({ CreatorPage: () => <div>Creator page</div> }));
 vi.mock("@/pages/SettingsPage", () => ({ SettingsPage: () => <div>Settings page</div> }));
 vi.mock("@/pages/MintDetailPage", () => ({ MintDetailPage: () => <div>Mint page</div> }));
-vi.mock("@/pages/UserPage", () => ({ UserPage: () => <div>User page</div> }));
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: Object.assign(
     (selector: (value: typeof settingsState) => unknown) => selector(settingsState),

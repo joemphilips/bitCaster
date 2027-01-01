@@ -473,12 +473,24 @@ describe("Portfolio", () => {
   });
 
   describe("Full Dashboard", () => {
-    it("renders profile card with display name", () => {
+    it("shows no profile of its own, because My page shows the profile above it", () => {
       renderPortfolio();
-      expect(screen.getByText("SatoshiTrader")).toBeInTheDocument();
-      expect(screen.getByText("Independent Bitcoin market researcher.")).toBeVisible();
-      expect(screen.queryByRole("button", { name: /upload avatar/i })).toBeNull();
-      expect(screen.queryByText(/joined/i)).toBeNull();
+      expect(screen.queryByText("SatoshiTrader")).toBeNull();
+      expect(screen.queryByText("Independent Bitcoin market researcher.")).toBeNull();
+    });
+
+    it("shows the balance with its chart, then deposit and withdraw, then the tabs", () => {
+      renderPortfolio();
+      const order = (first: Element, second: Element) =>
+        first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING;
+      const deposit = screen.getByRole("button", { name: "Deposit" });
+      const tabs = screen.getByTestId("portfolio-tabs");
+      expect(order(screen.getByRole("button", { name: "1W" }), deposit)).toBeTruthy();
+      expect(order(deposit, screen.getByRole("button", { name: "Withdraw" }))).toBeTruthy();
+      expect(order(deposit, tabs)).toBeTruthy();
+      for (const name of ["Positions", "Funds", "Activity"])
+        expect(within(tabs).getByRole("tab", { name })).toBeVisible();
+      expect(order(tabs, screen.getByTestId("liked-markets"))).toBeTruthy();
     });
 
     it("renders the stats row without a Score card", () => {
@@ -586,11 +598,11 @@ describe("Portfolio", () => {
         .find((element) => element.textContent?.includes("Log in with Nostr to see"));
       expect(notice).toHaveTextContent("Log in with Nostr to see the value of your positions.");
       expect(screen.queryByText(/Could not load the value/)).not.toBeInTheDocument();
-      // The profile button is the one login action on the page.
+      // The button below the notice is the one login action on the page.
       expect(within(notice!).queryByRole("button")).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Log in with Nostr" }));
       expect(login).toHaveBeenCalledOnce();
-      // The profile login button is plain, not the gradient call to action.
+      // The login button is plain, not the gradient call to action.
       expect(screen.getByRole("button", { name: "Log in with Nostr" })).not.toHaveClass(
         "bg-gradient-to-r",
       );
