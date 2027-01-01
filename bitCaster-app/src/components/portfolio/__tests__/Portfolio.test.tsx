@@ -10,7 +10,6 @@ import { PositionRow } from "../PositionRow";
 import * as wallet from "@/stores/wallet";
 import type {
   PortfolioProps,
-  UserProfile,
   PLChartData,
   PortfolioStats,
   Position,
@@ -37,12 +36,6 @@ vi.mock("@/hooks/useWalletRecoveryStatus", () => ({
 function currentRead<T>(value: readonly T[]) {
   return { kind: "ok", tag: recovery.tag, afterPassSeq: 1, value } as const;
 }
-
-const mockProfile: UserProfile = {
-  displayName: "SatoshiTrader",
-  avatarUrl: null,
-  bio: "Independent Bitcoin market researcher.",
-};
 
 const mockPLData: PLChartData = {
   "1D": [
@@ -189,7 +182,6 @@ function renderPortfolio(overrides: Partial<PortfolioProps> = {}) {
     walletState: "ready",
     baseCurrency: "BTC",
     selectedTimeRange: "ALL",
-    profile: mockProfile,
     plChartData: mockPLData,
     stats: mockStats,
     positions,
@@ -461,7 +453,6 @@ describe("Portfolio", () => {
       renderPortfolio({ walletState: "none" });
       expect(screen.getByText("Welcome to bitCaster")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /get started/i })).toBeInTheDocument();
-      expect(screen.queryByText("SatoshiTrader")).not.toBeInTheDocument();
     });
 
     it("calls onGetStarted when CTA is clicked", async () => {
@@ -473,12 +464,6 @@ describe("Portfolio", () => {
   });
 
   describe("Full Dashboard", () => {
-    it("shows no profile of its own, because My page shows the profile above it", () => {
-      renderPortfolio();
-      expect(screen.queryByText("SatoshiTrader")).toBeNull();
-      expect(screen.queryByText("Independent Bitcoin market researcher.")).toBeNull();
-    });
-
     it("shows the balance with its chart, then deposit and withdraw, then the tabs", () => {
       renderPortfolio();
       const order = (first: Element, second: Element) =>
@@ -1173,7 +1158,6 @@ describe("Portfolio", () => {
             walletState="ready"
             baseCurrency="BTC"
             selectedTimeRange="ALL"
-            profile={mockProfile}
             plChartData={mockPLData}
             stats={{ positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 }}
             positions={[]}

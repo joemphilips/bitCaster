@@ -1,6 +1,5 @@
 import type { WalletRecoveryHoldingsRead } from "@bitcaster/client-sdk/walletRecoveryStatus";
 import type { NumericFacts } from "@/lib/numericMarket";
-import type { NostrProfileFetchStatus } from "./settings";
 
 // =============================================================================
 // Wallet & Currency Types
@@ -25,16 +24,6 @@ export interface PLChartData {
   "1W": PLChartDataPoint[];
   "1M": PLChartDataPoint[];
   ALL: PLChartDataPoint[];
-}
-
-// =============================================================================
-// User Profile Types
-// =============================================================================
-
-export interface UserProfile {
-  displayName: string;
-  avatarUrl: string | null;
-  bio?: string;
 }
 
 // =============================================================================
@@ -283,10 +272,6 @@ export interface PortfolioProps {
 
   /** Currently selected P/L time range */
   selectedTimeRange: PLTimeSelector;
-
-  /** User profile information */
-  profile: UserProfile;
-  profileFetchStatus?: NostrProfileFetchStatus;
 
   /** Estimated portfolio-value history for each time range */
   plChartData: PLChartData;

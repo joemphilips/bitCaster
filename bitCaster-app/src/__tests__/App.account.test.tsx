@@ -271,7 +271,6 @@ afterEach(() => {
       walletBackupState: "none",
     });
     usePendingTradesStore.setState({ byOrderId: {} });
-    useSettingsStore.setState({ activeCategory: "general" });
     useLoginDialogStore.setState({ isOpen: false });
   });
   window.localStorage.clear();

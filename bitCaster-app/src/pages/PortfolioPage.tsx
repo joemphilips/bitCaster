@@ -597,7 +597,6 @@ export function PortfolioPage() {
   const handleConnectNostr = useLoginDialogStore((s) => s.openLogin);
 
   const nostrConnectionStatus = useSettingsStore((s) => s.signerConnectionStatus);
-  const nostrProfileFetchStatus = useSettingsStore((s) => s.nostrProfileFetchStatus);
   const showConnectNostrCta = nostrConnectionStatus === "disconnected";
 
   // The same number as in the header of a desktop. A phone has no header balance.
@@ -617,10 +616,6 @@ export function PortfolioPage() {
         walletState={state.walletState}
         baseCurrency={state.baseCurrency}
         selectedTimeRange={state.selectedTimeRange}
-        profile={state.profile}
-        profileFetchStatus={
-          nostrConnectionStatus === "connected" ? nostrProfileFetchStatus : undefined
-        }
         plChartData={state.plChartData}
         plChartLoading={state.plChartLoading}
         stats={state.stats}

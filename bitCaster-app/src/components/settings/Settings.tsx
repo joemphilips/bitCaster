@@ -224,7 +224,6 @@ export function Settings({
         {signerConnected && (
           <div>
             <IdentityProfile
-              compact
               profile={{
                 displayName: nostr.profile?.displayName ?? "",
                 avatarUrl: nostr.profile?.avatar ?? null,

@@ -20,10 +20,6 @@ vi.mock("../usePortfolioState", () => ({
       walletState: "ready",
       baseCurrency: "BTC",
       selectedTimeRange: "ALL",
-      profile: {
-        displayName: "Activity wallet",
-        avatarUrl: null,
-      },
       plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
       stats: { positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 },
       positions: [],

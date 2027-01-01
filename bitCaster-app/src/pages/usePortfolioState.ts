@@ -42,7 +42,6 @@ import type {
   PLChartData,
   PLChartDataPoint,
   PortfolioStats,
-  UserProfile,
   Position,
   Fund,
   ActivityDisplayItem,
@@ -137,7 +136,6 @@ interface PortfolioState {
   walletState: WalletState;
   baseCurrency: BaseCurrency;
   selectedTimeRange: PLTimeSelector;
-  profile: UserProfile;
   plChartData: PLChartData;
   /** Only the chart waits: the history of the selected range is loading. */
   plChartLoading: boolean;
@@ -152,8 +150,6 @@ interface PortfolioState {
 }
 
 const EMPTY_PL_CHART_DATA: PLChartData = { "1D": [], "1W": [], "1M": [], ALL: [] };
-
-const DEFAULT_PROFILE: UserProfile = { displayName: "", avatarUrl: null, bio: "" };
 
 export function computeStats(positions: Position[], funds: Fund[]): PortfolioStats {
   const activePositions = positions.filter((p) => p.status === "active");
@@ -654,14 +650,6 @@ export function usePortfolioState(): PortfolioState & {
 
   const nostrProfile = useSettingsStore((s) => s.nostrProfile);
   const connectionStatus = useSettingsStore((s) => s.signerConnectionStatus);
-  const profile: UserProfile = useMemo(() => {
-    if (connectionStatus !== "connected" || !nostrProfile) return DEFAULT_PROFILE;
-    return {
-      displayName: nostrProfile.displayName,
-      avatarUrl: nostrProfile.avatar || null,
-      bio: nostrProfile.bio,
-    };
-  }, [connectionStatus, nostrProfile]);
 
   const activityItems = useActivityLogStore((s) => s.items);
   const [createdMarkets] = useState<CreatedMarket[]>([]);
@@ -1448,7 +1436,6 @@ export function usePortfolioState(): PortfolioState & {
     walletState,
     baseCurrency,
     selectedTimeRange,
-    profile,
     plChartData,
     plChartLoading:
       chartShown && !retainingDisplay && rangeHistory === undefined && monitoringError === null,

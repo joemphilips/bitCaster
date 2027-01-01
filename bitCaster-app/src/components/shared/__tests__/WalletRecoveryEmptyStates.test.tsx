@@ -161,7 +161,6 @@ function portfolioProps(overrides: Partial<PortfolioProps> = {}): PortfolioProps
     walletState: "ready",
     baseCurrency: "BTC",
     selectedTimeRange: "ALL",
-    profile: { displayName: "Anonymous", avatarUrl: null, bio: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats,
     positions: [],

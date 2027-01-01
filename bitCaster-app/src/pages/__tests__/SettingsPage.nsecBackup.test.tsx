@@ -177,7 +177,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
     useSettingsStore.setState({
-      activeCategory: "general",
       nostrSignerMode: "none",
       signerConnectionStatus: "disconnected",
       signerSource: "none",
@@ -558,7 +557,6 @@ describe("SettingsPage explicit wallet setup", () => {
     locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
     useSettingsStore.setState({
-      activeCategory: "cashu",
       nostrSignerMode: "none",
       signerConnectionStatus: "disconnected",
       signerSource: "none",

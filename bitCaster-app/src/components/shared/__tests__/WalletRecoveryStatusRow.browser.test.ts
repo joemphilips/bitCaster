@@ -163,7 +163,6 @@ function portfolio(overrides: Partial<PortfolioProps> = {}): PortfolioProps {
     walletState: "ready",
     baseCurrency: "BTC",
     selectedTimeRange: "ALL",
-    profile: { displayName: "Anonymous", avatarUrl: null, bio: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats: {
       positionsValueMsat: 0,
@@ -215,7 +214,7 @@ function ShellWithHeader({ balance, children }: { balance: number; children?: Re
   return createElement(AppShell, {
     navigationItems: [
       { label: i18n.t("nav.markets"), href: "/markets", isActive: false },
-      { label: i18n.t("nav.portfolio"), href: "/portfolio", isActive: true },
+      { label: i18n.t("nav.myPage"), href: "/portfolio", isActive: true },
     ],
     user: { name: "Anonymous", balance: useWalletHeaderBalance(balance) },
     isLoggedIn: true,

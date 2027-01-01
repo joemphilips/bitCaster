@@ -52,7 +52,6 @@
     "predictions": "Predictions",
     "futures": "Futures",
     "searchMarkets": "Search markets...",
-    "portfolio": "Portfolio",
     "settings": "Settings",
     "docs": "Docs",
     "login": "Log in",
@@ -943,7 +942,6 @@
     },
     "nip07ConnectionFailed": "Could not connect to the Nostr extension. Check its permissions and try again.",
     "nostrConnecting": "Connecting to Nostr…",
-    "profileAbsent": "No public profile was found.",
     "profileAnonymous": "Anon",
     "profileEditAction": "Edit profile",
     "mintSupportsCtf": "CTF supported",
@@ -958,7 +956,6 @@
     "localNsecBackupHint": "Back up this nsec if you want to recover this Nostr identity outside this browser.",
     "removeRelay": "Remove relay",
     "profileFetching": "Fetching profile…",
-    "profileReadUnavailable": "The profile could not be refreshed. Check your selected relays and retry.",
     "profileRefresh": "Refresh",
     "profileTitle": "Public profile"
   },

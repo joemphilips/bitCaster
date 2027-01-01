@@ -52,7 +52,6 @@
     "predictions": "予測",
     "futures": "先物",
     "searchMarkets": "マーケットを検索...",
-    "portfolio": "ポートフォリオ",
     "settings": "設定",
     "docs": "ドキュメント",
     "login": "ログイン",
@@ -934,7 +933,6 @@
     },
     "nip07ConnectionFailed": "Nostr拡張機能に接続できませんでした。拡張機能の権限を確認して、もう一度お試しください。",
     "nostrConnecting": "Nostrに接続中…",
-    "profileAbsent": "公開プロフィールが見つかりません。",
     "profileAnonymous": "名前未設定",
     "profileEditAction": "プロフィールを編集",
     "mintSupportsCtf": "CTF対応",
@@ -949,7 +947,6 @@
     "localNsecBackupHint": "このNostr IDをこのブラウザー以外で復元する場合は、このnsecをバックアップしてください。",
     "removeRelay": "リレーを削除",
     "profileFetching": "プロフィールを取得中…",
-    "profileReadUnavailable": "プロフィールを更新できませんでした。選択したリレーを確認して再試行してください。",
     "profileRefresh": "更新",
     "profileTitle": "公開プロフィール"
   },

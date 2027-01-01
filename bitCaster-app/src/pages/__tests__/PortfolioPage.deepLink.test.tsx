@@ -26,7 +26,6 @@ vi.mock("../usePortfolioState", async () => {
         walletState: "ready",
         baseCurrency: "BTC",
         selectedTimeRange: "ALL",
-        profile: { displayName: "Deep link wallet", avatarUrl: null, bio: "" },
         plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
         stats: { positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 },
         positions: controlled.positions,
