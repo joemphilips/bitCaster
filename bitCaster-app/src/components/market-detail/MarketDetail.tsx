@@ -100,6 +100,26 @@ function MarketActions({
   onSell: (selection: TradeSelection) => void;
 }) {
   const { t } = useTranslation();
+  // The line of a trade in progress stands above this bar. The bar states its height
+  // to the page, less the see-through edge at its top. The height has the inset of
+  // the phone once.
+  const bar = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = bar.current;
+    if (element === null || typeof ResizeObserver === "undefined") return;
+    const page = document.documentElement.style;
+    const observer = new ResizeObserver(() => {
+      // A wide window hides the bar, and a hidden bar has no height.
+      if (element.offsetHeight > 0)
+        page.setProperty("--page-actions-space", `${element.offsetHeight - 16}px`);
+      else page.removeProperty("--page-actions-space");
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      page.removeProperty("--page-actions-space");
+    };
+  }, []);
   const face = parseMarketDivisibility(market.divisibility);
   /** The shares of one side that the wallet can sell, as the value of the position. */
   const held = (side: "hi" | "lo" | "yes" | "no") => {
@@ -141,6 +161,7 @@ function MarketActions({
         : null;
   return (
     <div
+      ref={bar}
       data-testid="market-actions"
       className="fixed inset-x-0 bottom-0 z-30 animate-enter-rise bg-gradient-to-t from-slate-50 via-slate-50 to-transparent px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-6 dark:from-slate-950 dark:via-slate-950 lg:hidden"
     >
@@ -409,8 +430,12 @@ export function MarketDetail({
   );
 
   return (
-    // Between the phone and the wide window, the shell keeps no room for the fixed actions.
-    <div className={`mx-auto max-w-7xl ${isTradingDisabled ? "" : "md:max-lg:pb-28"}`}>
+    // The end of the page stays clear of the fixed actions. On a phone the shell keeps the
+    // room of its navigation, and the page adds what its bar is higher. Between the phone
+    // and the wide window the shell keeps no room.
+    <div
+      className={`mx-auto max-w-7xl ${isTradingDisabled ? "" : "max-md:pb-[calc(var(--page-actions-space,var(--shell-nav-space))_-_var(--shell-nav-space))] md:max-lg:pb-[calc(var(--page-actions-space,6rem)_+_1rem)]"}`}
+    >
       <div className="relative lg:p-6">
         <div className="lg:mr-[404px]">
           <MarketHeader market={market} onShare={onShare} icon={headerIcon} extra={headerExtra} />

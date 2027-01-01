@@ -26,7 +26,11 @@ export function useCardView(card: HTMLElement | null) {
   return view;
 }
 
-/** One line over the page for a trade whose card is out of view. A press shows the card. */
+/**
+ * One line over the page for a trade whose card is out of view. A press shows the card.
+ * It stands above the navigation of a phone, or above the actions of a page that
+ * states their height as `--page-actions-space`.
+ */
 export function TradePill({
   side,
   display,
@@ -41,7 +45,7 @@ export function TradePill({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="pointer-events-none fixed inset-x-4 bottom-[var(--shell-nav-space)] z-40 flex animate-enter-rise justify-center md:bottom-3">
+    <div className="pointer-events-none fixed inset-x-4 bottom-[var(--page-actions-space,var(--shell-nav-space))] z-40 flex animate-enter-rise justify-center md:bottom-[var(--page-actions-space,0.75rem)]">
       <button
         type="button"
         data-testid="trade-pill"
