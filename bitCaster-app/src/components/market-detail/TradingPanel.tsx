@@ -1259,18 +1259,21 @@ export function TradingPanel({
   } | null>(null);
   const oneKey = JSON.stringify([market.id, tradeSelection?.side]);
   const one = reviewOfOne?.key === oneKey ? reviewOfOne : null;
-  // The sats that buy one share: its price limit and the fees of the order. A review at
-  // this price that asked for more counts too, so the form asks for no second one.
+  // The sats that buy one share. The review of one share at this price states them: the
+  // order pays no more, and the form asks for no second review. At another price they are
+  // the price limit with the fees of that review, and before a review the price limit.
   const smallestSpend =
     shareLimitPrice === null
       ? 0
-      : Math.max(
-          Math.ceil((shareLimitPrice + (one?.fees ?? 0)) / 1_000),
-          one !== null && one.price === sidePrice ? Math.ceil(one.cash / 1_000) : 0,
+      : Math.ceil(
+          (one !== null && one.price === sidePrice
+            ? one.cash
+            : shareLimitPrice + (one?.fees ?? 0)) / 1_000,
         );
   const sharesFor = (sats: number) => {
     if (shareLimitPrice === null || sats < smallestSpend) return 0;
-    return Math.floor((sats * 1_000) / shareLimitPrice);
+    // A review can state less than the price limit of the page for one share.
+    return Math.max(1, Math.floor((sats * 1_000) / shareLimitPrice));
   };
   const spendCostSats = sidePrice === null ? null : Math.ceil((tradeAmount * sidePrice) / 1_000);
   // The shares that this form asked for. Zero from outside then means: sent, or cleared.

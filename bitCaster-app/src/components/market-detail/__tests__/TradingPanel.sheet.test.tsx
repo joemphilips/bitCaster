@@ -746,6 +746,25 @@ describe("TradingPanel as the order sheet of a phone: a Futures purchase", () =>
     expect(confirm()).toHaveTextContent("Buy 528 sats of Long");
   });
 
+  it("takes the smallest order from the review of one share, also below the page's limit", () => {
+    // The page shows 508 sats, so its price limit is 513 sats. The engine reviews one share
+    // at 510 sats: with the fees of 15 sats the order pays 525 sats at most.
+    const { page } = renderForm(reviewAt(510_000));
+    press("5", "1", "3");
+
+    expect(page.amount).toBe(0);
+    expect(screen.getByTestId("trade-spend-minimum")).toHaveTextContent(
+      "The smallest order is 525 sats.",
+    );
+
+    press("back", "back", "2", "5");
+
+    expect(page.amount).toBe(1);
+    expect(screen.queryByTestId("trade-spend-minimum")).not.toBeInTheDocument();
+    expect(confirm()).toBeEnabled();
+    expect(confirm()).toHaveTextContent("Buy 525 sats of Long");
+  });
+
   it("asks for no second review of one share that costs more than the stated sats", () => {
     // The engine is 3 sats ahead of the price on the page: one share may pay 516 sats.
     const { page } = renderForm(reviewAt(516_000));
