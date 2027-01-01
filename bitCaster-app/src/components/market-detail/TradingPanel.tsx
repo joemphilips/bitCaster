@@ -1632,6 +1632,8 @@ export function TradingPanel({
           role="tab"
           aria-selected={activeTab === side}
           data-testid={`trade-tab-${side.toLowerCase()}`}
+          // An order on its way keeps its form, with its progress and its Stop.
+          disabled={isTradeSubmitting}
           onClick={() => selectTradeTab(side)}
           className={
             numericSheet
@@ -1656,6 +1658,7 @@ export function TradingPanel({
           role="tab"
           aria-selected={activeTab === "Liquidity"}
           data-testid="trade-tab-liquidity"
+          disabled={isTradeSubmitting}
           onClick={selectLiquidityTab}
           className={`border-b-2 border-transparent py-2.5 text-sm font-semibold transition-colors ${
             activeTab === "Liquidity"

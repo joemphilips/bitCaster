@@ -1205,6 +1205,28 @@ describe("TradingPanel as the order sheet of a phone: a purchase counted in shar
     ).toEqual(["trade-tab-buy", "trade-tab-sell", "trade-tab-liquidity"]);
   });
 
+  it("keeps the form of an order on its way: no other tab, and the Stop stays", () => {
+    const onCancelQuoteRefresh = vi.fn();
+    renderForm({
+      market: yesNoMarket,
+      start: { selection: { side: "yes" }, amount: 5 },
+      isTradeSubmitting: true,
+      quoteRefreshWait: "waiting",
+      onCancelQuoteRefresh,
+    });
+
+    for (const tab of ["buy", "sell", "liquidity"])
+      expect(screen.getByTestId(`trade-tab-${tab}`)).toBeDisabled();
+    fireEvent.click(screen.getByTestId("trade-tab-liquidity"));
+    expect(screen.queryByTestId("detail-deposit-step")).not.toBeInTheDocument();
+    fireEvent.click(
+      within(screen.getByTestId("trade-quotes-refreshing")).getByRole("button", {
+        name: "Stop waiting",
+      }),
+    );
+    expect(onCancelQuoteRefresh).toHaveBeenCalledOnce();
+  });
+
   it("shows no keypad before a side is selected", () => {
     renderForm({ market: yesNoMarket, start: { selection: null } });
 
