@@ -197,7 +197,7 @@ shows **Updating your wallet…**. This includes the refund of a failed trade.
 
 When bitCaster reports that the settlement of your order is confirmed, the
 wallet applies the result at once. Your balance, your positions, and the
-Portfolio Funds tab then update. You do not need to reload the page. If the
+**Funds** tab of My page then update. You do not need to reload the page. If the
 result is not ready yet, the wallet checks again after short delays, then at
 a longer interval.
 

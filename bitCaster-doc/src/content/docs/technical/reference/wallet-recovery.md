@@ -31,11 +31,11 @@ Settings does. **Later**, or a close of the dialog, keeps the "needs backup"
 state. After either choice, this browser does not show the dialog of that
 secret again. A confirmation does not prove that you made an external backup.
 
-In Settings, view or copy the secret first. Select **I wrote it down** to confirm a written backup.
+On the **Security** page of Settings, view or copy the secret first. Select **I wrote it down** to confirm a written backup.
 Closing without confirmation leaves the backup state unchanged.
 
 The app shows no other backup reminder. Top-up and deposit screens show none.
-Settings, then Cashu, shows a warning while the recovery phrase is in the
+The **Security** page of Settings shows a warning while the recovery phrase is in the
 "needs backup" state. Logout warns if the key or phrase has no backup. An
 imported or restored secret gets no dialog. A new key or a new wallet gets its
 own dialog. A key or a recovery phrase that already exists when this version
@@ -73,12 +73,13 @@ restore the copy and spend your funds.
 You need a wallet, user verification, and the WebAuthn `prf` extension.
 Only one tab can start passkey setup at a time. Finish any pending setup first.
 Select **Also save with passkey** in either backup dialog.
-You can also select **Back up with passkey** under Cashu or Nostr in Settings.
+You can also select **Back up with passkey** on the **Security** page of Settings.
 Normally, the app creates the passkey and saves the backup in one step.
 It reads the backup, decrypts it, and checks the contents before it shows
 **Saved with passkey**. This does not confirm your written backup.
 
 If setup is incomplete, the app shows **Finish your passkey backup**.
+In Settings, only the **Security** page and its **Passkeys** page show it. The other pages stay usable.
 If the app has not saved the backup, select **Save backup** and use the
 same passkey. If the app could not verify the backup, select **Check again**.
 The app checks for an existing copy before it tries to save again.
@@ -89,7 +90,7 @@ select **Cancel setup** again to stop. This does not delete an existing backup.
 
 ### Manage passkeys
 
-In Settings, **Passkeys** lists only the passkeys that this browser recorded
+In Settings, **Security** → **Passkeys** lists only the passkeys that this browser recorded
 for the current account. For a device-bound passkey, the app shows
 **This passkey works only on this device**.
 
@@ -201,7 +202,7 @@ activity log names. It never checks every market of the mint.
 
 Each time the app opens a wallet, it checks the wallet. While the app checks
 or recovers the wallet, one status row shows above the Positions, Funds, and
-Activity tabs of Portfolio, and on the Sell tab. The row shows one of these
+Activity tabs of My page, and on the Sell tab. The row shows one of these
 states:
 
 - **Checking wallet…**: the app checks the wallet.
@@ -212,11 +213,11 @@ states:
 - **Recovery resumes at** and a time: the recovery waits until that time. The
   row shows the date too when the time is not today.
 
-The row disappears when the check finishes. Portfolio shows **No funds** or
+The row disappears when the check finishes. My page shows **No funds** or
 **No active positions** only after the check finishes. Until then, balances
 that the app already knows stay visible. Funds that the app did not read from
-the wallet in this browser show in gray. The balance in the header shows
-**—** while the holdings are unknown.
+the wallet in this browser show in gray. The balance in the header of a wide
+window and **Balance** on My page show **—** while the holdings are unknown.
 
 After an error, the recovery waits and then tries again. If the recovery fails
 again and again, the row shows **Wallet recovery failed.** and **Retry**. If
@@ -242,7 +243,7 @@ The restore tells the mint which outputs belong to this recovery phrase. The
 mint can link these outputs and can learn which markets the wallet traded. The
 mint does not receive your Nostr identity or your matching-engine account.
 
-When the restore is done, Portfolio shows the line **Missing funds? Use
+When the restore is done, My page shows the line **Missing funds? Use
 `bitcaster wallet recover-seed --gap-limit 3000`.** The restore of one keyset
 stops after 300 unused outputs in a row, for example after many orders that did
 not fill. The CLI command with a larger `--gap-limit` finds funds after such a
@@ -250,9 +251,9 @@ run. Close the line when you do not need it.
 
 Without a wallet backup, for example when the old browser never wrote one, the
 restore cannot find the markets that only the backup lists. The same applies
-while the matching engine is unavailable. Then Portfolio also shows **Some
+while the matching engine is unavailable. Then My page also shows **Some
 positions may be missing. Use `bitcaster wallet recover-seed --all-conditions`.**
-This line stays while the restore is partial. Portfolio does not show
+This line stays while the restore is partial. My page does not show
 **No funds** or **No active positions** as final. After an
 unavailable matching engine, **Retry** reads the backup again, and so does the
 next opening of the wallet.
@@ -359,7 +360,7 @@ uses user-approved asset, amount, condition, and activity metadata.
 The history chart shows changes in estimated portfolio value. These changes
 can include cash flows. They do not measure profit or investment return.
 
-The portfolio's Funds tab reads regular funds from the wallet in this browser,
+The **Funds** tab of My page reads regular funds from the wallet in this browser,
 not from asset monitoring. It groups them by mint and asset and shows money in
 sats. Different mints remain separate. Funds that an unfinished trade or
 payment reserves do not appear. The tab updates as soon as a deposit, trade,
@@ -395,7 +396,7 @@ An action that needs a signature offers **Log in with my Nostr key** or
 **Create a new Nostr identity for this wallet**. The identity stays with the wallet until logout.
 If only the key remains, choose **Restore Wallet** or **Create New Wallet**.
 
-In Portfolio, **Restore Wallet** can replace only an unused phrase that this browser generated.
+On My page, **Restore Wallet** can replace only an unused phrase that this browser generated.
 You must confirm the replacement. The app keeps the Nostr key.
 A zero balance is insufficient. The wallet must have no reserved counters,
 snapshot attempts, passkeys, unfinished passkey setup or pending work.
@@ -422,11 +423,15 @@ and you can remove it again.
 
 ## Log out
 
-Select **Log out** in the user menu or Settings. One dialog shows the risks. You decide.
+Select **Log out** in Settings or in the user menu of a wide window. One dialog shows the risks. You decide.
 
 - If the key or the seed phrase has no written copy or verified passkey backup, the button is **Log out without a backup (dangerous)**.
 - If orders or payments are unfinished, you could lose their funds. This includes an on-chain address that can still receive a payment.
 - If a check fails, for example because the engine or your Nostr signer does not answer, the dialog says so. You can still log out.
+
+If a backup is missing, the dialog has **Back up key**, **Back up seed phrase** or **Back up key and seed phrase**.
+Each opens the **Security** page of Settings. **Back up key and seed phrase** shows the key first and,
+after you confirm it, the recovery phrase.
 
 If a passkey setup is unfinished, finish it or select **Cancel setup** first.
 

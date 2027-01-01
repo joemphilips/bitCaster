@@ -15,7 +15,7 @@ When you trade, you can attach a comment to your order. The comment appears only
 
 By default, bitCaster can also post your super chat to public Nostr relays after a confirmed fill. The note uses your Nostr key. It shows your comment, the market link, the side and the outcome. For a buy, it shows the most you agree to pay. For a sale, it shows the least you agree to receive. The note rounds this amount down to whole sats. The final trade value can be different.
 
-To keep future comments in bitCaster only, turn off **Post super chats to Nostr** in **Settings** → **Nostr Settings** before you submit the order. The globe beside the comment shows this setting. The comment is still public in bitCaster. bitCaster keeps it permanently. You cannot delete it. If an operator hides it, a relay or a reader can still keep a copy of the note.
+To keep future comments in bitCaster only, turn off **Post super chats to Nostr** in **Settings** → **Profile and account** before you submit the order. The globe beside the comment shows this setting. The comment is still public in bitCaster. bitCaster keeps it permanently. You cannot delete it. If an operator hides it, a relay or a reader can still keep a copy of the note.
 
 ## Moderation
 

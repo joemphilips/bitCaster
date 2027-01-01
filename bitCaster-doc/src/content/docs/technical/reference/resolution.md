@@ -198,7 +198,7 @@ A restored refusal record can lack verified losing evidence. The wallet keeps
 these conditional tokens and shows their retained amount. You cannot claim,
 sell, or remove tokens in this retained, unverified state.
 
-Open Portfolio and select Cash out for a winning position. A claim can finish
+Open My page and select Cash out for a winning position. A claim can finish
 in parts. Each completed payout stays in your wallet if another part fails.
 
 If the claim is pending, keep the wallet data and select Cash out again. The pending

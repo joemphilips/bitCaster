@@ -16,6 +16,7 @@ site gets another language.
 | Complete a trade's exchange of assets                         | settlement            | 決済                       |
 | Pay an amount                                                 | payment               | 支払い                     |
 | Receive a payout                                              | claim payout          | 報酬受取                   |
+| Own page with the profile, the funds and the positions        | My page               | マイページ                 |
 | Winning portfolio position                                    | Won                   | 当たり😋                   |
 | Losing portfolio position                                     | Lost                  | ハズレ😭                   |
 | Unit for a count of shares                                    | shares                | 枚                         |
