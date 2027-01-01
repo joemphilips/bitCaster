@@ -641,7 +641,7 @@ export function Settings({
           onLogout={onDisconnectNostr}
         />
       ) : (
-        <div key={page} className="mx-auto max-w-xl animate-enter-fade px-4 pb-8 md:py-6">
+        <div className="mx-auto max-w-xl px-4 pb-8 md:py-6">
           {/* A phone has the way back in the top row of the page. */}
           <button
             type="button"
@@ -651,10 +651,13 @@ export function Settings({
             <ChevronLeft className="h-4 w-4" aria-hidden="true" />
             {t(parent ? PAGE_TITLES[parent] : "settings.title")}
           </button>
-          <h1 className="text-3xl font-bold text-slate-900 dark:text-white">
-            {t(PAGE_TITLES[page])}
-          </h1>
-          <div className="mt-6 space-y-6">{bodies[page]}</div>
+          {/* Only the page fades in. The way back above it stays, and keeps the focus. */}
+          <div key={page} className="animate-enter-fade">
+            <h1 className="text-3xl font-bold text-slate-900 dark:text-white">
+              {t(PAGE_TITLES[page])}
+            </h1>
+            <div className="mt-6 space-y-6">{bodies[page]}</div>
+          </div>
         </div>
       )}
       {!pendingSetup && backup && backupSecret && (
