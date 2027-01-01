@@ -1119,7 +1119,7 @@ describe("Portfolio", () => {
       });
 
       expect(screen.getByRole("note")).toHaveTextContent(
-        "Live updates cover the first page. Reload Portfolio and load later pages again to update their values.",
+        "Live updates cover the first page. Reload My page and load later pages again to update their values.",
       );
       expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
       expect(screen.queryByRole("status")).not.toBeInTheDocument();

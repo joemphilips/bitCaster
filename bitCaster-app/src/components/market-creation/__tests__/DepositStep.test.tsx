@@ -237,8 +237,8 @@ describe("DepositStep", () => {
   };
 
   it.each([
-    ["creation", "en", "This payment was refused.", "Portfolio"],
-    ["detail", "ja", "この支払いは受け付けられませんでした。", "ポートフォリオ"],
+    ["creation", "en", "This payment was refused.", "My page"],
+    ["detail", "ja", "この支払いは受け付けられませんでした。", "マイページ"],
   ] as const)("shows one line and one link for a refused payment (%s, %s)", async (...texts) => {
     const [presentation, language, line, link] = texts;
     await i18n.changeLanguage(language);

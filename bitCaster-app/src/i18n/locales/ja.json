@@ -626,7 +626,6 @@
     }
   },
   "portfolio": {
-    "title": "ポートフォリオ",
     "welcomeTitle": "bitCasterへようこそ",
     "welcomeDesc": "bitCasterを使うには、まずログインしてください。",
     "positions": "ポジション",
@@ -661,7 +660,7 @@
     "unvalued": "価格を推定できません",
     "unvaluedReason": "このポジションの現在の価格を取得できていません。",
     "chartNoData": "データがありません",
-    "liveUpdatesCoverFirstPage": "ライブ更新は最初のページが対象です。ポートフォリオを再読み込みし、後続ページをもう一度読み込むと、その評価額も更新されます。",
+    "liveUpdatesCoverFirstPage": "ライブ更新は最初のページが対象です。マイページを再読み込みし、後続ページをもう一度読み込むと、その評価額も更新されます。",
     "loadMoreAssets": "さらに読み込む",
     "loadingMoreAssets": "読み込み中…",
     "assetPageUnavailable": "追加のポートフォリオ資産を取得できません。現在の行を表示しています。",
@@ -1646,6 +1645,6 @@
     "removeConfirm": "このミントをウォレットから削除しますか？",
     "removeBlockedBalance": "このミントには{{amount}}があります。ミントを削除する前に出金してください。",
     "removeBlockedPositions": "このミントにはあなたのポジションがあります。ミントを削除する前に換金するか売却してください。",
-    "removeBlockedTransfer": "完了していない入出金があります。完了を待つか、先にポートフォリオでEcashを残高に戻してください。"
+    "removeBlockedTransfer": "完了していない入出金があります。完了を待つか、先にマイページでEcashを残高に戻してください。"
   }
 }

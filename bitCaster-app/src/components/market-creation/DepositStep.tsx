@@ -500,7 +500,7 @@ export function DepositStep({
             to="/portfolio?tab=closed"
             className="mt-2 inline-block text-blue-400 hover:underline"
           >
-            {t("portfolio.title")}
+            {t("nav.myPage")}
           </Link>
         </div>
         {skipButton}

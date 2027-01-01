@@ -633,7 +633,6 @@
     }
   },
   "portfolio": {
-    "title": "Portfolio",
     "welcomeTitle": "Welcome to bitCaster",
     "welcomeDesc": "Log in to start using bitCaster.",
     "positions": "Positions",
@@ -669,7 +668,7 @@
     "unvalued": "Price estimate unavailable",
     "unvaluedReason": "A current price is not available for this position.",
     "chartNoData": "No data",
-    "liveUpdatesCoverFirstPage": "Live updates cover the first page. Reload Portfolio and load later pages again to update their values.",
+    "liveUpdatesCoverFirstPage": "Live updates cover the first page. Reload My page and load later pages again to update their values.",
     "loadMoreAssets": "Load more",
     "loadingMoreAssets": "Loading…",
     "assetPageUnavailable": "More portfolio assets are unavailable. Current rows are shown.",
@@ -1661,6 +1660,6 @@
     "removeConfirm": "Remove this mint from your wallet?",
     "removeBlockedBalance": "This mint holds {{amount}}. Withdraw it before you remove the mint.",
     "removeBlockedPositions": "This mint holds your positions. Cash out or sell them before you remove the mint.",
-    "removeBlockedTransfer": "This mint has an unfinished transfer. Wait for it, or take the Ecash back in your Portfolio first."
+    "removeBlockedTransfer": "This mint has an unfinished transfer. Wait for it, or take the Ecash back on My page first."
   }
 }
