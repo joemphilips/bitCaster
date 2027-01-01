@@ -247,8 +247,10 @@ export function MarketCard({
   const isBookmarked = useBookmarkStore((s) => s.markets.includes(market.id));
   const toggleBookmark = useBookmarkStore((s) => s.toggle);
   const resolutionState = marketResolutionState(market.state, market.finalOutcome);
+  const yesNo = market.type === "yesno" ? (market as YesNoMarket) : null;
   const chanceFlash = useChangeFlash<HTMLSpanElement>(
-    market.type === "yesno" ? (market as YesNoMarket).currentOdds.yes : null,
+    yesNo?.currentOdds.yes,
+    yesNo ? formatNullablePrice(yesNo.currentOdds.yes, yesNo.divisibility) : "",
   );
 
   const handleCardClick = (e: React.MouseEvent) => {

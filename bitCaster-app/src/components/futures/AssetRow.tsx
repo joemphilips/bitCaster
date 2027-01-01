@@ -61,7 +61,8 @@ export function AssetRow({
   const market = markets[0]!;
   const { points } = useIndexHistory(asset, market.id, "7d");
   const change = dayChange(points);
-  const indexFlash = useChangeFlash<HTMLSpanElement>(market.index);
+  const index = market.index === null ? "—" : formatIndexValue(market.index, market);
+  const indexFlash = useChangeFlash<HTMLSpanElement>(market.index, index, market.id);
   const name = t(`futures.assets.${asset}`);
   const volume = markets.reduce(
     (sum, { volumeLifetimeSubunits }) => sum + volumeLifetimeSubunits,
@@ -116,7 +117,7 @@ export function AssetRow({
       </span>
       <span className="shrink-0 text-right tabular-nums">
         <span ref={indexFlash} className="block font-semibold text-slate-900 dark:text-white">
-          {market.index === null ? "—" : formatIndexValue(market.index, market)}{" "}
+          {index}{" "}
           <span className="text-xs font-normal text-slate-500 dark:text-slate-400">sats</span>
         </span>
         {change !== null && (

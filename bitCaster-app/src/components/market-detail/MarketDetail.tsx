@@ -467,6 +467,7 @@ export function MarketDetail({
               outcomes={market.type === "categorical" ? outcomes : undefined}
               currentDisplay={currentDisplay}
               currentValue={currentValue(market)}
+              currentValueOf={market.id}
               emptyDisplay={
                 market.type !== "numeric" &&
                 market.latestConfirmedTradesValid === true &&

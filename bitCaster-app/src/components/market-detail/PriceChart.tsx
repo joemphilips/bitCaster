@@ -23,8 +23,10 @@ interface PriceChartProps {
   outcomePriceHistories?: Record<string, PriceHistory>;
   outcomes?: Outcome[];
   currentDisplay?: string;
-  /** The number that `currentDisplay` shows. The display flashes when the number changes. */
+  /** The number that `currentDisplay` shows. The display flashes when its text changes. */
   currentValue?: number | null;
+  /** The market of `currentValue`. The first value of another market does not flash. */
+  currentValueOf?: string;
   emptyDisplay?: string;
   comments?: Comment[];
   divisibility?: number;
@@ -66,6 +68,7 @@ export function PriceChart({
   outcomes,
   currentDisplay,
   currentValue,
+  currentValueOf,
   emptyDisplay,
   comments = EMPTY_COMMENTS,
   formatValue = formatPercent,
@@ -241,7 +244,11 @@ export function PriceChart({
   useEffect(() => {
     setCursorTime(null);
   }, [chartTimeframe, hasChartData]);
-  const valueFlash = useChangeFlash<HTMLDivElement>(currentValue);
+  const valueFlash = useChangeFlash<HTMLDivElement>(
+    currentValue,
+    currentDisplay ?? "",
+    currentValueOf,
+  );
   const timeframeIndex = TIMEFRAMES.indexOf(chartTimeframe);
   return (
     <div>
