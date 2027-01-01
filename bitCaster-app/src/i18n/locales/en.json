@@ -353,6 +353,13 @@
   "futures": {
     "none": "No futures are open right now.",
     "leverage": "Leverage",
+    "categories": {
+      "label": "Category",
+      "all": "All",
+      "fx": "FX",
+      "crypto": "Crypto",
+      "commodity": "Commodities"
+    },
     "openCurrent": "Go to the current {{leverage}}x market",
     "notFound": "This market does not exist.",
     "roll": {

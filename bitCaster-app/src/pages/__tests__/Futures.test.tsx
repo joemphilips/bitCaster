@@ -332,14 +332,58 @@ it("lists each asset with its price, its change of one day, and its leverages", 
   show("/futures");
   const card = await screen.findByTestId("futures-asset-usd");
   expect(card).toHaveTextContent("US dollar");
+  expect(card).toHaveTextContent("1 USD");
   expect(card).toHaveTextContent("2,200.00 sats");
-  await waitFor(() => expect(card).toHaveTextContent("+10.00%"));
+  await waitFor(() => expect(card).toHaveTextContent("▲+10.00%"));
   expect(card).toHaveTextContent("10x1x");
+  // A market without a trade has no volume to show.
+  expect(card).not.toHaveTextContent("Volume");
   expect(within(card).getByRole("link", { name: "US dollar" })).toHaveAttribute(
     "href",
     "/futures/usd",
   );
   expect(screen.getAllByTestId(/^futures-asset-/)).toHaveLength(1);
+});
+
+it("shows a fall of the index and the volume of all markets of the asset", async () => {
+  const end = Date.now();
+  history = [
+    { time: end - 86_400_000, index: 2_750_000 },
+    { time: end, index: INDEX },
+  ];
+  open = [
+    entry(NEXT_ID, { volumeLifetimeSubunits: 4_000_000 }, { slot: "w202703261500" }),
+    entry(ID, { volumeLifetimeSubunits: 50_000_000 }),
+  ];
+  show("/futures");
+  const row = await screen.findByTestId("futures-asset-usd");
+  await waitFor(() => expect(row).toHaveTextContent("▼-20.00%"));
+  expect(row).toHaveTextContent("Volume 54,000 sats");
+});
+
+it("offers the groups of the assets only when more than one has an open market", async () => {
+  show("/futures");
+  await screen.findByTestId("futures-asset-usd");
+  expect(screen.queryByRole("group", { name: "Category" })).not.toBeInTheDocument();
+  cleanup();
+
+  open = [entry(ID), entry(NEXT_ID, {}, { feed: "eth1" })];
+  useFuturesStore.setState({ markets: null });
+  show("/futures");
+  const groups = within(await screen.findByRole("group", { name: "Category" }));
+  expect(groups.getAllByRole("button").map((chip) => chip.textContent)).toEqual([
+    "All",
+    "FX",
+    "Crypto",
+  ]);
+  expect(groups.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getAllByTestId(/^futures-asset-/)).toHaveLength(2);
+
+  fireEvent.click(groups.getByRole("button", { name: "Crypto" }));
+  expect(screen.getByTestId("futures-asset-eth")).toHaveTextContent("Ether");
+  expect(screen.queryByTestId("futures-asset-usd")).not.toBeInTheDocument();
+  fireEvent.click(groups.getByRole("button", { name: "All" }));
+  expect(screen.getAllByTestId(/^futures-asset-/)).toHaveLength(2);
 });
 
 it("opens the market of the leverage that the user presses in the list", async () => {

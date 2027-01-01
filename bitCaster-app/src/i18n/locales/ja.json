@@ -352,6 +352,13 @@
   "futures": {
     "none": "現在、取引できる先物はありません。",
     "leverage": "レバレッジ",
+    "categories": {
+      "label": "カテゴリ",
+      "all": "すべて",
+      "fx": "為替",
+      "crypto": "暗号資産",
+      "commodity": "コモディティ"
+    },
     "openCurrent": "現在の{{leverage}}xマーケットへ",
     "notFound": "このマーケットは存在しません。",
     "roll": {
