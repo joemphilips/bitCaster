@@ -148,7 +148,11 @@ export function ShellRoutes({
       navigationItems={navigationItems}
       onPortfolio={location.pathname.startsWith("/portfolio")}
       // One market: the page has its own way back and its own actions at the bottom.
-      immersive={/^\/(markets|futures)\/[^/]+\/?$/.test(location.pathname)}
+      immersive={
+        /^\/(markets|futures)\/[^/]+\/?$/.test(location.pathname) ||
+        // The settings are pages behind My page, with their own way back.
+        location.pathname === "/settings"
+      }
       user={user}
       isLoggedIn={isLoggedIn}
       hasAccount={hasSeed || hasSigner}

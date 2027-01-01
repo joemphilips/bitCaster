@@ -56,16 +56,13 @@ export function SettingSwitch({
 }
 
 /**
- * The bookmark and notice settings of the logged-in account (ADR-059 decisions 1, 4, 5 and 8).
- * The account switches apply to every browser of the account; they show only after the engine
- * value loads, and the next mount reads again. The first notice switch is this browser only.
+ * The account settings of ADR-059 decision 8. They apply to every browser of the account.
+ * A switch shows only after the engine value loads, and the next mount reads again.
  */
-export function AccountSettings() {
+function useAccountSettings() {
   const { t } = useTranslation();
   const [values, setValues] = useState<Values | null>(null);
   const [saving, setSaving] = useState(false);
-  const push = usePushNotifications();
-  const guidance = useInstallGuidance();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -97,7 +94,7 @@ export function AccountSettings() {
     }
   };
 
-  const accountSwitch = (name: AccountSettingName, label: string) =>
+  return (name: AccountSettingName, label: string) =>
     values && (
       <SettingSwitch
         key={name}
@@ -107,45 +104,57 @@ export function AccountSettings() {
         onChange={() => void change(name, !values[name])}
       />
     );
+}
 
+/** The bookmark setting of the logged-in account (ADR-059 decision 1). */
+export function BookmarkSettings() {
+  const { t } = useTranslation();
+  const bookmark = useAccountSettings()("autoBookmark", t("settings.autoBookmark"));
+  if (!bookmark) return null;
+  return (
+    <div>
+      <h3 className={HEADING}>{t("settings.bookmarks")}</h3>
+      {bookmark}
+    </div>
+  );
+}
+
+/**
+ * The notice settings of the logged-in account (ADR-059 decisions 4, 5 and 8).
+ * The first switch is this browser only.
+ */
+export function NotificationSettings() {
+  const { t } = useTranslation();
+  const accountSwitch = useAccountSettings();
+  const push = usePushNotifications();
+  const guidance = useInstallGuidance();
   const { state } = push;
   return (
-    <>
-      {values && (
-        <div>
-          <h3 className={HEADING}>{t("settings.bookmarks")}</h3>
-          {accountSwitch("autoBookmark", t("settings.autoBookmark"))}
-        </div>
-      )}
-      <div>
-        <h3 className={HEADING}>{t("settings.notifications")}</h3>
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <SettingSwitch
-              label={t("settings.notificationsThisBrowser")}
-              checked={state === "subscribed"}
-              busy={state === "pending"}
-              disabled={state === "unsupported" || state === "denied" || state === "pending"}
-              onChange={() => void (state === "subscribed" ? push.turnOff() : push.turnOn())}
-            />
-            {state === "denied" && <p className={WARNING}>{t("settings.notificationsBlocked")}</p>}
-            {state === "unsupported" && guidance !== "ios" && (
-              <p className={WARNING}>{t("settings.notificationsUnsupported")}</p>
-            )}
-            <InstallGuidance />
-          </div>
-          {NOTICE_SETTINGS.map(([name, label]) => accountSwitch(name, t(label)))}
-          <button
-            type="button"
-            disabled={state === "pending"}
-            onClick={() => void push.turnOffEverywhere()}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-red-600 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:text-red-400 dark:hover:bg-slate-700"
-          >
-            <BellOff aria-hidden="true" className="h-4 w-4" />
-            {t("settings.notificationsOffAllBrowsers")}
-          </button>
-        </div>
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <SettingSwitch
+          label={t("settings.notificationsThisBrowser")}
+          checked={state === "subscribed"}
+          busy={state === "pending"}
+          disabled={state === "unsupported" || state === "denied" || state === "pending"}
+          onChange={() => void (state === "subscribed" ? push.turnOff() : push.turnOn())}
+        />
+        {state === "denied" && <p className={WARNING}>{t("settings.notificationsBlocked")}</p>}
+        {state === "unsupported" && guidance !== "ios" && (
+          <p className={WARNING}>{t("settings.notificationsUnsupported")}</p>
+        )}
+        <InstallGuidance />
       </div>
-    </>
+      {NOTICE_SETTINGS.map(([name, label]) => accountSwitch(name, t(label)))}
+      <button
+        type="button"
+        disabled={state === "pending"}
+        onClick={() => void push.turnOffEverywhere()}
+        className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-red-600 transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-600 dark:text-red-400 dark:hover:bg-slate-700"
+      >
+        <BellOff aria-hidden="true" className="h-4 w-4" />
+        {t("settings.notificationsOffAllBrowsers")}
+      </button>
+    </div>
   );
 }

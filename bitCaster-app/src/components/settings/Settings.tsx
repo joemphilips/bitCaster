@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   SettingsProps,
-  SettingsCategory,
   ThemeOption,
   MintConfig,
   RelayConnectionStatus,
@@ -11,18 +10,17 @@ import {
   Trash2,
   Plus,
   Eye,
-  ExternalLink,
-  ChevronDown,
-  Settings2,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Fingerprint,
   Landmark,
-  Radio,
   Loader2,
   AlertTriangle,
-  Fingerprint,
 } from "lucide-react";
+import { LANGUAGES } from "@/i18n";
 import { getRelayUrlValidationError } from "@/lib/walletOps";
 import { safeHostname } from "@/lib/url";
-import { DISCORD_URL } from "@/components/shell/UserMenu";
 import { AddMintForm } from "@/components/shared/AddMintForm";
 import { SecretBackupDialog } from "@/components/shared/SecretBackupDialogs";
 import { MintRemovalPanel, useMintRemoval } from "@/components/shared/MintRemoval";
@@ -31,8 +29,10 @@ import { usePasskeyAction, usePasskeyCard } from "@/hooks/usePasskeyBackup";
 import { IdentityProfile } from "@/components/shared/IdentityProfile";
 import { PasskeySettings } from "./PasskeySettings";
 import { PrimaryGradientButton } from "@/components/shared/PrimaryGradientButton";
-import { AccountSettings } from "./AccountSettings";
+import { BookmarkSettings, HEADING, NotificationSettings } from "./AccountSettings";
 import { AutomaticRollSetting } from "./AutomaticRollSetting";
+import { LANGUAGE_LABELS, SETTINGS_ROW, SettingsList } from "./SettingsList";
+import { settingsPageOf, type SettingsPageName } from "./settingsPages";
 
 //─── Segmented Control ──────────────────────────────────────────────────────
 
@@ -75,48 +75,16 @@ function StatusDot({ status }: { status: MintConfig["connectionStatus"] | RelayC
   return <span className={`inline-block w-2 h-2 rounded-full ${colors[status]}`} title={status} />;
 }
 
-// ─── Collapsible Category Card ──────────────────────────────────────────────
-
-function CategoryCard({
-  icon: Icon,
-  label,
-  category,
-  activeCategory,
-  onToggle,
-  children,
-}: {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  category: Exclude<SettingsCategory, null>;
-  activeCategory: SettingsCategory;
-  onToggle?: (cat: Exclude<SettingsCategory, null>) => void;
-  children: React.ReactNode;
-}) {
-  const isOpen = activeCategory === category;
-  return (
-    <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-      <button
-        onClick={() => onToggle?.(category)}
-        className="w-full flex items-center gap-3 px-5 py-4 text-left hover:bg-slate-50 dark:hover:bg-slate-700/30 transition-colors"
-      >
-        <Icon className="w-5 h-5 text-slate-500 dark:text-slate-400" />
-        <span className="flex-1 text-base font-semibold text-slate-900 dark:text-white">
-          {label}
-        </span>
-        <ChevronDown
-          className={`w-5 h-5 text-slate-400 transition-transform duration-200 ${
-            isOpen ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-      {isOpen && (
-        <div className="px-5 pb-5 pt-1 border-t border-slate-100 dark:border-slate-700 space-y-6">
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
+/** The title of each page. The list names its rows with the same words. */
+const PAGE_TITLES = {
+  nostr: "settings.account",
+  appearance: "settings.appearance",
+  language: "settings.language",
+  notifications: "settings.notifications",
+  security: "settings.security",
+  passkeys: "passkey.title",
+  cashu: "settings.wallet",
+} as const satisfies Record<SettingsPageName, string>;
 
 // ─── Main Settings Component ────────────────────────────────────────────────
 
@@ -128,7 +96,8 @@ export function Settings({
   localNsecSecret,
   keyBackupRequest,
   seedBackupRequest,
-  onCategoryToggle,
+  onCategoryChange,
+  onNavigate,
   onThemeChange,
   onAddMint,
   onRemoveMint,
@@ -136,6 +105,7 @@ export function Settings({
   onMintClick,
   onLogin,
   reconnect = false,
+  hasAccount = false,
   onConfirmSignerBackup,
   onConfirmWalletBackup,
   onDisconnectNostr,
@@ -145,7 +115,10 @@ export function Settings({
   onAddRelay,
   onRemoveRelay,
 }: SettingsProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const page = settingsPageOf(activeCategory);
+  // The security page opens the passkeys. Every other page opens from the list.
+  const parent = page === "passkeys" ? "security" : null;
   const mintRemoval = useMintRemoval((url) => onRemoveMint?.(url));
   const passkeyCard = usePasskeyCard();
   const passkeyAction = usePasskeyAction();
@@ -214,250 +187,35 @@ export function Settings({
     );
   }
 
-  return (
-    <div className="max-w-3xl mx-auto px-4 py-6 space-y-4">
-      <h1 className="text-2xl font-bold text-slate-900 dark:text-white mb-2">
-        {t("settings.title")}
-      </h1>
-
-      {/* ════════════════════════════════════════════════════════════════════ */}
-      {/* 1. General Settings                                                */}
-      {/* ════════════════════════════════════════════════════════════════════ */}
-      <CategoryCard
-        icon={Settings2}
-        label={t("settings.general")}
-        category="general"
-        activeCategory={activeCategory}
-        onToggle={onCategoryToggle}
+  // The app has one login dialog. A page that needs the account offers it.
+  const loginPrompt = !signerConnected && !connectionPending && (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm text-slate-600 dark:text-slate-400">{t("settings.nostrNotLoggedIn")}</p>
+      <button
+        type="button"
+        onClick={onLogin}
+        className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
       >
-        {/* Theme */}
-        <div>
-          <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-            {t("settings.theme")}
-          </h3>
-          <SegmentedControl<ThemeOption>
-            options={[
-              { label: t("settings.themeLight"), value: "light" },
-              { label: t("settings.themeDark"), value: "dark" },
-              { label: t("settings.themeSystem"), value: "system" },
-            ]}
-            value={general.theme}
-            onChange={onThemeChange}
-          />
-        </div>
+        {t(reconnect ? "login.reconnect" : "nav.login")}
+      </button>
+    </div>
+  );
 
-        {signerConnected && <AccountSettings />}
-        {signerConnected && <AutomaticRollSetting />}
-
-        {/* About */}
-        <div>
-          <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
-            {t("settings.about")}
-          </h3>
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm text-slate-600 dark:text-slate-400">
-                {t("common.version")}
-              </span>
-              <span className="text-sm font-mono text-slate-900 dark:text-white">
-                {general.appVersion}
-              </span>
-            </div>
-            <div className="border-t border-slate-100 dark:border-slate-700" />
-            {[
-              { label: t("settings.sourceCode"), href: "https://github.com/joemphilips/bitCaster" },
-              { label: t("settings.documentation"), href: "https://bitcasterdoc.com" },
-              { label: t("settings.support"), href: DISCORD_URL },
-            ].map((link) => (
-              <a
-                key={link.label}
-                href={link.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between py-1 group"
-              >
-                <span className="text-sm text-slate-600 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white transition-colors">
-                  {link.label}
-                </span>
-                <ExternalLink className="w-4 h-4 text-slate-400 group-hover:text-blue-500 transition-colors" />
-              </a>
-            ))}
-          </div>
-        </div>
-      </CategoryCard>
-
-      {/* ════════════════════════════════════════════════════════════════════ */}
-      {/* 2. Cashu Settings                                                  */}
-      {/* ════════════════════════════════════════════════════════════════════ */}
-      <CategoryCard
-        icon={Landmark}
-        label={t("settings.cashu")}
-        category="cashu"
-        activeCategory={activeCategory}
-        onToggle={onCategoryToggle}
-      >
-        {!hasWallet && onCreateWallet && (
-          <div className="mb-4" data-testid="settings-create-wallet">
-            <PrimaryGradientButton onClick={onCreateWallet} icon={Landmark}>
-              {t("wallet.createWallet")}
-            </PrimaryGradientButton>
-          </div>
+  const bodies: Record<SettingsPageName, React.ReactNode> = {
+    nostr: (
+      <>
+        {loginPrompt}
+        {/* The account stays in this browser until logout, also without its signer. */}
+        {loginPrompt && hasAccount && (
+          <button
+            type="button"
+            onClick={(event) => onDisconnectNostr?.(event.currentTarget)}
+            className="rounded-lg px-3 py-2 text-sm font-medium text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20"
+          >
+            {t("nav.logout")}
+          </button>
         )}
-        {/* Connected Mints */}
-        <div>
-          <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
-            {t("settings.connectedMints")}
-          </h3>
-          <div className="space-y-3">
-            {cashu.mints.map((mint) => (
-              <div key={mint.url} className="space-y-2">
-                <div
-                  className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-700/30 border border-slate-100 dark:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors"
-                  onClick={() => onMintClick?.(mint.url)}
-                >
-                  <StatusDot status={mint.connectionStatus} />
-                  {/* Mint thumbnail or initials */}
-                  <div className="w-8 h-8 overflow-hidden rounded-full bg-white dark:bg-slate-600 flex items-center justify-center flex-shrink-0 border border-slate-200 dark:border-slate-500">
-                    {mint.iconUrl ? (
-                      <img
-                        src={mint.iconUrl}
-                        alt=""
-                        className="h-full w-full object-cover"
-                        onError={(e) => {
-                          (e.currentTarget as HTMLImageElement).style.display = "none";
-                        }}
-                      />
-                    ) : (
-                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                        {(mint.name ?? safeHostname(mint.url)).slice(0, 2).toUpperCase()}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                        {mint.name ?? safeHostname(mint.url)}
-                      </span>
-                      <span
-                        className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                          mint.supportsCTF
-                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
-                            : "bg-slate-100 dark:bg-slate-600 text-slate-500 dark:text-slate-300"
-                        }`}
-                      >
-                        {mint.supportsCTF
-                          ? t("settings.mintSupportsCtf")
-                          : t("settings.mintEcashOnly")}
-                      </span>
-                    </div>
-                    <div className="font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
-                      {mint.url}
-                    </div>
-                  </div>
-                  {mint.isDefault && (
-                    <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 text-xs font-semibold">
-                      {t("settings.default")}
-                    </span>
-                  )}
-                  {!mint.isDefault && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void mintRemoval.request(mint.url);
-                      }}
-                      disabled={
-                        mintRemoval.removal.kind === "checking" &&
-                        mintRemoval.removal.mintUrl === mint.url
-                      }
-                      className="shrink-0 p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors disabled:opacity-50"
-                      title={t("settings.removeMint")}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-                {mintRemoval.removal.kind !== "idle" &&
-                  mintRemoval.removal.mintUrl === mint.url && (
-                    <MintRemovalPanel
-                      removal={mintRemoval.removal}
-                      onConfirm={mintRemoval.confirm}
-                      onCancel={mintRemoval.cancel}
-                    />
-                  )}
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-3">
-            <AddMintForm
-              onAddMint={async (url) => {
-                if (!onAddMint) return;
-                await onAddMint(url);
-              }}
-            />
-          </div>
-        </div>
-
-        {hasWallet && (
-          <div>
-            {/* Seed Backup */}
-            <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
-              {t("settings.seedBackup")}
-            </h3>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mb-3">
-              {t("settings.seedBackupDesc")}
-            </p>
-            {walletBackupState === "needs_backup" && (
-              <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-700/50 dark:bg-amber-900/20 dark:text-amber-300">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                {t("settings.seedBackupReminder")}
-              </div>
-            )}
-            <button
-              onClick={() => setBackup("seed")}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-900 dark:text-white text-sm font-medium transition-colors border border-slate-200 dark:border-slate-600"
-            >
-              <Eye className="w-4 h-4" />
-              {t("settings.viewSeedPhrase")}
-            </button>
-            <PasskeySaveButton
-              action={passkeyAction}
-              secret="seed"
-              variant="settings"
-              className="mt-3"
-            />
-          </div>
-        )}
-      </CategoryCard>
-
-      {/* ════════════════════════════════════════════════════════════════════ */}
-      {/* 3. Nostr Settings                                                  */}
-      {/* ════════════════════════════════════════════════════════════════════ */}
-      <CategoryCard
-        icon={Radio}
-        label={t("settings.nostr")}
-        category="nostr"
-        activeCategory={activeCategory}
-        onToggle={onCategoryToggle}
-      >
-        {/* The login dialog of the app bar menu is the one way to log in. */}
-        {!signerConnected && !connectionPending && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              {t("settings.nostrNotLoggedIn")}
-            </p>
-            <button
-              type="button"
-              onClick={onLogin}
-              className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
-            >
-              {t(reconnect ? "login.reconnect" : "nav.login")}
-            </button>
-          </div>
-        )}
-
         {connecting}
-
         {/* Profile Preview */}
         {signerConnected && (
           <div>
@@ -471,60 +229,16 @@ export function Settings({
             />
             <div className="mt-3 flex items-center gap-3">
               <button
-                onClick={() => onDisconnectNostr?.()}
+                onClick={(event) => onDisconnectNostr?.(event.currentTarget)}
                 className="flex items-center gap-2 px-3 py-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 text-sm font-medium transition-colors"
               >
                 {t("nav.logout")}
               </button>
             </div>
-            {nostr.signerMode === "nsec" && !nostr.canRevealLocalNsec && (
-              <PasskeySaveButton
-                action={passkeyAction}
-                secret="nostr-key"
-                variant="settings"
-                className="mt-4"
-              />
-            )}
-            {nostr.canRevealLocalNsec && (
-              <div
-                data-testid="settings-local-nostr-key"
-                className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-700/50 dark:bg-amber-900/20"
-              >
-                <div className="flex items-start gap-3">
-                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <div className="min-w-0 flex-1">
-                    <h4 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
-                      {t("settings.localNostrKey")}
-                    </h4>
-                    <p className="mt-1 text-sm text-amber-800 dark:text-amber-300">
-                      {t("settings.localNsecBackupHint")}
-                    </p>
-                    <div className="mt-3 flex flex-wrap items-start gap-3">
-                      <button
-                        onClick={() => setBackup("nostr-key")}
-                        className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700"
-                      >
-                        <Eye className="h-4 w-4" />
-                        {t("settings.viewNsec")}
-                      </button>
-                      <PasskeySaveButton
-                        action={passkeyAction}
-                        secret="nostr-key"
-                        variant="settings"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-            {nostr.signerMode === "nip07" && (
-              <p className="mt-4 text-sm text-slate-600 dark:text-slate-400">
-                {t("settings.externalSignerBackup")}
-              </p>
-            )}
           </div>
         )}
 
+        {signerConnected && <BookmarkSettings />}
         {/* Relay Management */}
         <div>
           <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
@@ -648,21 +362,296 @@ export function Settings({
             />
           </button>
         </div>
-      </CategoryCard>
+      </>
+    ),
+    appearance: (
+      <>
+        {/* Theme */}
+        <div>
+          <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
+            {t("settings.theme")}
+          </h3>
+          <SegmentedControl<ThemeOption>
+            options={[
+              { label: t("settings.themeLight"), value: "light" },
+              { label: t("settings.themeDark"), value: "dark" },
+              { label: t("settings.themeSystem"), value: "system" },
+            ]}
+            value={general.theme}
+            onChange={onThemeChange}
+          />
+        </div>
+      </>
+    ),
+    language: (
+      <ul className="divide-y divide-slate-200 dark:divide-white/10">
+        {LANGUAGES.map((lang) => {
+          const current = (i18n.resolvedLanguage ?? i18n.language) === lang.code;
+          const label = LANGUAGE_LABELS[lang.code];
+          return (
+            <li key={lang.code}>
+              <button
+                type="button"
+                aria-pressed={current}
+                onClick={() => void i18n.changeLanguage(lang.code)}
+                className={SETTINGS_ROW}
+              >
+                <span aria-hidden="true">{lang.flag}</span>
+                <span className="flex-1">{label ? t(label) : lang.label}</span>
+                {current && <Check className="h-5 w-5 text-blue-500" aria-hidden="true" />}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    ),
+    notifications: (
+      <>
+        {loginPrompt}
+        {connecting}
+        {signerConnected && <NotificationSettings />}
+      </>
+    ),
+    security: (
+      <>
+        {!hasWallet && loginPrompt}
+        {connecting}
+        {hasWallet && (
+          <div>
+            {/* Seed Backup */}
+            <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-2">
+              {t("settings.seedBackup")}
+            </h3>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mb-3">
+              {t("settings.seedBackupDesc")}
+            </p>
+            {walletBackupState === "needs_backup" && (
+              <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-700/50 dark:bg-amber-900/20 dark:text-amber-300">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {t("settings.seedBackupReminder")}
+              </div>
+            )}
+            <button
+              onClick={() => setBackup("seed")}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-900 dark:text-white text-sm font-medium transition-colors border border-slate-200 dark:border-slate-600"
+            >
+              <Eye className="w-4 h-4" />
+              {t("settings.viewSeedPhrase")}
+            </button>
+            <PasskeySaveButton
+              action={passkeyAction}
+              secret="seed"
+              variant="settings"
+              className="mt-3"
+            />
+          </div>
+        )}
+        {signerConnected && (
+          <div className="space-y-3">
+            {/* The box of a local key has this title itself. */}
+            {!nostr.canRevealLocalNsec && (
+              <h3 className={HEADING}>{t("settings.localNostrKey")}</h3>
+            )}
+            {nostr.signerMode === "nsec" && !nostr.canRevealLocalNsec && (
+              <PasskeySaveButton action={passkeyAction} secret="nostr-key" variant="settings" />
+            )}
+            {nostr.canRevealLocalNsec && (
+              <div
+                data-testid="settings-local-nostr-key"
+                className="rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-700/50 dark:bg-amber-900/20"
+              >
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <div className="min-w-0 flex-1">
+                    <h4 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+                      {t("settings.localNostrKey")}
+                    </h4>
+                    <p className="mt-1 text-sm text-amber-800 dark:text-amber-300">
+                      {t("settings.localNsecBackupHint")}
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-start gap-3">
+                      <button
+                        onClick={() => setBackup("nostr-key")}
+                        className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700"
+                      >
+                        <Eye className="h-4 w-4" />
+                        {t("settings.viewNsec")}
+                      </button>
+                      <PasskeySaveButton
+                        action={passkeyAction}
+                        secret="nostr-key"
+                        variant="settings"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+            {nostr.signerMode === "nip07" && (
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                {t("settings.externalSignerBackup")}
+              </p>
+            )}
+          </div>
+        )}
+        {/* The known passkey backups of this account have their own page. */}
+        {passkeyCard !== null && (
+          <button
+            type="button"
+            onClick={() => onCategoryChange?.("passkeys")}
+            className={`${SETTINGS_ROW} border-t border-slate-200 dark:border-white/10`}
+          >
+            <Fingerprint
+              className="h-[22px] w-[22px] shrink-0 text-slate-500 dark:text-slate-400"
+              aria-hidden="true"
+            />
+            <span className="flex-1">{t("passkey.title")}</span>
+            <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" aria-hidden="true" />
+          </button>
+        )}
+      </>
+    ),
+    passkeys: passkeyCard !== null && <PasskeySettings action={passkeyAction} card={passkeyCard} />,
+    cashu: (
+      <>
+        {!hasWallet && onCreateWallet && (
+          <div className="mb-4" data-testid="settings-create-wallet">
+            <PrimaryGradientButton onClick={onCreateWallet} icon={Landmark}>
+              {t("wallet.createWallet")}
+            </PrimaryGradientButton>
+          </div>
+        )}
+        {/* Connected Mints */}
+        <div>
+          <h3 className="text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
+            {t("settings.connectedMints")}
+          </h3>
+          <div className="space-y-3">
+            {cashu.mints.map((mint) => (
+              <div key={mint.url} className="space-y-2">
+                <div
+                  className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-700/30 border border-slate-100 dark:border-slate-700 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors"
+                  onClick={() => onMintClick?.(mint.url)}
+                >
+                  <StatusDot status={mint.connectionStatus} />
+                  {/* Mint thumbnail or initials */}
+                  <div className="w-8 h-8 overflow-hidden rounded-full bg-white dark:bg-slate-600 flex items-center justify-center flex-shrink-0 border border-slate-200 dark:border-slate-500">
+                    {mint.iconUrl ? (
+                      <img
+                        src={mint.iconUrl}
+                        alt=""
+                        className="h-full w-full object-cover"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).style.display = "none";
+                        }}
+                      />
+                    ) : (
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                        {(mint.name ?? safeHostname(mint.url)).slice(0, 2).toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {mint.name ?? safeHostname(mint.url)}
+                      </span>
+                      <span
+                        className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                          mint.supportsCTF
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                            : "bg-slate-100 dark:bg-slate-600 text-slate-500 dark:text-slate-300"
+                        }`}
+                      >
+                        {mint.supportsCTF
+                          ? t("settings.mintSupportsCtf")
+                          : t("settings.mintEcashOnly")}
+                      </span>
+                    </div>
+                    <div className="font-mono text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {mint.url}
+                    </div>
+                  </div>
+                  {mint.isDefault && (
+                    <span className="shrink-0 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 text-xs font-semibold">
+                      {t("settings.default")}
+                    </span>
+                  )}
+                  {!mint.isDefault && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void mintRemoval.request(mint.url);
+                      }}
+                      disabled={
+                        mintRemoval.removal.kind === "checking" &&
+                        mintRemoval.removal.mintUrl === mint.url
+                      }
+                      className="shrink-0 p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors disabled:opacity-50"
+                      title={t("settings.removeMint")}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                {mintRemoval.removal.kind !== "idle" &&
+                  mintRemoval.removal.mintUrl === mint.url && (
+                    <MintRemovalPanel
+                      removal={mintRemoval.removal}
+                      onConfirm={mintRemoval.confirm}
+                      onCancel={mintRemoval.cancel}
+                    />
+                  )}
+              </div>
+            ))}
+          </div>
 
-      {/* 4. Known passkey backups for this account. */}
-      {passkeyCard !== null && (
-        <CategoryCard
-          icon={Fingerprint}
-          label={t("passkey.title")}
-          category="passkeys"
-          activeCategory={activeCategory}
-          onToggle={onCategoryToggle}
-        >
-          <PasskeySettings action={passkeyAction} card={passkeyCard} />
-        </CategoryCard>
+          <div className="mt-3">
+            <AddMintForm
+              onAddMint={async (url) => {
+                if (!onAddMint) return;
+                await onAddMint(url);
+              }}
+            />
+          </div>
+        </div>
+
+        {signerConnected && <AutomaticRollSetting />}
+      </>
+    ),
+  };
+
+  return (
+    <>
+      {page === null ? (
+        <SettingsList
+          theme={general.theme}
+          appVersion={general.appVersion}
+          loggedIn={signerConnected || connectionPending}
+          hasAccount={hasAccount}
+          reconnect={reconnect}
+          onOpen={onCategoryChange}
+          onNavigate={onNavigate}
+          onLogin={onLogin}
+          onLogout={onDisconnectNostr}
+        />
+      ) : (
+        <div className="mx-auto max-w-xl px-4 pb-8 md:py-6">
+          {/* A phone has the way back in the top row of the page. */}
+          <button
+            type="button"
+            onClick={() => onCategoryChange?.(parent)}
+            className="mb-3 hidden items-center gap-1 text-sm font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white md:inline-flex"
+          >
+            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            {t(parent ? PAGE_TITLES[parent] : "settings.title")}
+          </button>
+          <h1 className="text-3xl font-bold text-slate-900 dark:text-white">
+            {t(PAGE_TITLES[page])}
+          </h1>
+          <div className="mt-6 space-y-6">{bodies[page]}</div>
+        </div>
       )}
-
       {backup && backupSecret && (
         <SecretBackupDialog
           settings
@@ -676,6 +665,6 @@ export function Settings({
           }}
         />
       )}
-    </div>
+    </>
   );
 }

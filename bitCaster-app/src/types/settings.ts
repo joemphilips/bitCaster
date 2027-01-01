@@ -2,7 +2,22 @@
 // Settings Category
 // =============================================================================
 
-export type SettingsCategory = "general" | "cashu" | "nostr" | "passkeys" | null;
+/**
+ * One page of the settings, as `/settings?category=<name>` names it. Null is the list.
+ * "nostr" is the profile and account page and "cashu" is the wallet page. The security
+ * page opens the "passkeys" page. "general" was a card of the former layout: a link
+ * with it opens the list.
+ */
+export type SettingsCategory =
+  | "general"
+  | "cashu"
+  | "nostr"
+  | "passkeys"
+  | "appearance"
+  | "language"
+  | "notifications"
+  | "security"
+  | null;
 
 // =============================================================================
 // General Settings Types
@@ -92,7 +107,7 @@ export interface SettingsState {
 // =============================================================================
 
 export interface SettingsProps {
-  /** Which category group is currently expanded */
+  /** The page to show. Null shows the list of all pages. */
   activeCategory: SettingsCategory;
 
   /** All settings state */
@@ -107,8 +122,10 @@ export interface SettingsProps {
   keyBackupRequest?: string;
   seedBackupRequest?: string;
 
-  /** Called when user toggles a category group */
-  onCategoryToggle?: (category: SettingsCategory) => void;
+  /** The user opens a page from the list, or goes back to the list (null). */
+  onCategoryChange?: (category: SettingsCategory) => void;
+  /** A row of the list opens another page of the app. */
+  onNavigate?: (href: string) => void;
 
   // General callbacks
   onThemeChange?: (theme: ThemeOption) => void;
@@ -123,9 +140,12 @@ export interface SettingsProps {
   onLogin?: () => void;
   /** The account of this browser only needs its signer again. */
   reconnect?: boolean;
+  /** This browser holds a seed or a signer. The list offers log out, also without a signer. */
+  hasAccount?: boolean;
   onConfirmSignerBackup?: () => void;
   onConfirmWalletBackup?: () => void;
-  onDisconnectNostr?: () => void;
+  /** Receives the control that asked, so focus can return to it after a dialog. */
+  onDisconnectNostr?: (returnFocusTo?: HTMLElement | null) => void;
   onCancelExtension?: () => void;
   onTradeNotesChange?: (enabled: boolean) => void;
   onProfileIndexerChange?: (enabled: boolean) => void;

@@ -63,7 +63,8 @@ async function renderSettingsPage(category = "nostr") {
       <AccountDialog />
     </MemoryRouter>,
   );
-  await screen.findByRole("heading", { name: "Settings", level: 1 });
+  // Each page has its own title.
+  await screen.findByRole("heading", { level: 1 });
   return view;
 }
 
@@ -258,13 +259,13 @@ describe("SettingsPage local Nostr-key backup", () => {
     const expectedNsec = useSettingsStore.getState().nsecSecret ?? "";
 
     await rehydrateSettingsStore();
-    const view = await renderSettingsPage();
+    const view = await renderSettingsPage("security");
     await finishRevealAndDismiss(expectedNsec);
     view.unmount();
 
     await locks.manager.request("bitcaster-secret-writer", async () => {});
     await clearMemoryAndRestorePersistedNsec(expectedNsec);
-    await renderSettingsPage();
+    await renderSettingsPage("security");
     expect(await screen.findByRole("button", { name: /view nsec/i })).toBeInTheDocument();
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
     expectNoSecretText();
@@ -284,9 +285,9 @@ describe("SettingsPage local Nostr-key backup", () => {
       nostrProfileFetchStatus: "not-found",
       nsecSecret: makeNsec(),
     });
-    await renderSettingsPage();
+    await renderSettingsPage("security");
 
-    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Security" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /view nsec/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
     expectNoSecretText();
@@ -302,9 +303,9 @@ describe("SettingsPage local Nostr-key backup", () => {
       nostrProfileFetchStatus: "not-found",
       nsecSecret: null,
     });
-    await renderSettingsPage();
+    await renderSettingsPage("security");
 
-    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Security" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /view nsec/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
     expectNoSecretText();

@@ -368,10 +368,12 @@ describe("PasskeySaveButton", () => {
     useProvider(new FakePasskeyAuthenticator({ prfAtCreate: true }));
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     render(
-      <>
-        <Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />
-        <Settings activeCategory="nostr" settings={settingsState()} localNsecSecret={NSEC} />
-      </>,
+      <Settings
+        activeCategory="security"
+        settings={settingsState()}
+        seedPhrase={SEED}
+        localNsecSecret={NSEC}
+      />,
     );
     fireEvent.click((await screen.findAllByRole("button", { name: "Back up with passkey" }))[0]!);
     await waitFor(() => expect(screen.getAllByText("Saved with passkey")).toHaveLength(2));
@@ -382,7 +384,7 @@ describe("PasskeySaveButton", () => {
   it("shows that a device-bound passkey works only on this device", async () => {
     useProvider(new FakePasskeyAuthenticator({ backupEligible: false }));
     await setDevice({ mnemonic: SEED });
-    render(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
+    render(<Settings activeCategory="security" settings={settingsState()} seedPhrase={SEED} />);
 
     fireEvent.click(await button("Back up with passkey"));
     fireEvent.click(await button("Save backup"));
@@ -453,9 +455,9 @@ describe("PasskeySaveButton", () => {
 
   it("shows nothing when the browser offers no passkey or the device has no such secret", async () => {
     await setDevice({ mnemonic: SEED });
-    render(<Settings activeCategory="nostr" settings={settingsState()} />);
+    render(<Settings activeCategory="security" settings={settingsState()} />);
     harness.runtime = null;
-    render(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
+    render(<Settings activeCategory="security" settings={settingsState()} seedPhrase={SEED} />);
     await act(async () => {});
     expect(screen.queryByRole("button", { name: "Back up with passkey" })).toBeNull();
   });
@@ -523,25 +525,32 @@ describe("passkey save placement", () => {
 
   it("shows Back up with passkey under View Seed Phrase and beside View nsec in Settings", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
-    render(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
-    const seedBackup = await button("Back up with passkey");
+    render(
+      <Settings
+        activeCategory="security"
+        settings={settingsState()}
+        seedPhrase={SEED}
+        localNsecSecret={NSEC}
+      />,
+    );
+    const [seedBackup, keyBackup] = await screen.findAllByRole("button", {
+      name: "Back up with passkey",
+    });
     expect(
-      screen.getByRole("button", { name: "View Seed Phrase" }).compareDocumentPosition(seedBackup) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      screen
+        .getByRole("button", { name: "View Seed Phrase" })
+        .compareDocumentPosition(seedBackup!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    cleanup();
-
-    render(<Settings activeCategory="nostr" settings={settingsState()} localNsecSecret={NSEC} />);
-    const keyBackup = await button("Back up with passkey");
-    expect(keyBackup.closest("[data-testid='settings-local-nostr-key']")).not.toBeNull();
+    expect(seedBackup!.closest("[data-testid='settings-local-nostr-key']")).toBeNull();
+    expect(keyBackup!.closest("[data-testid='settings-local-nostr-key']")).not.toBeNull();
     expect(screen.getByRole("button", { name: "View nsec" })).toBeVisible();
   });
 
-  it("shows Back up with passkey in the Nostr card for an imported key", async () => {
+  it("shows Back up with passkey on the security page for an imported key", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     render(
       <Settings
-        activeCategory="nostr"
+        activeCategory="security"
         settings={settingsState({ signerSource: "user-nsec", canRevealLocalNsec: false })}
       />,
     );
@@ -593,8 +602,9 @@ describe("Passkeys card", () => {
     );
   }
 
-  /** The open card. The card header is the first child of the card. */
-  const card = async () => (await button("Passkeys")).parentElement!;
+  /** The passkeys page. Its title is a child of the page. */
+  const card = async () =>
+    (await screen.findByRole("heading", { level: 1, name: "Passkeys" })).parentElement!;
 
   /** The settled render after the offer of the runtime. */
   async function settled() {
@@ -602,6 +612,31 @@ describe("Passkeys card", () => {
       await Promise.resolve();
     });
   }
+
+  it("opens from the security page, and goes back to it", async () => {
+    await setDevice({ nsec: NSEC, mnemonic: SEED });
+    const onCategoryChange = vi.fn();
+    const view = render(
+      <Settings
+        activeCategory="security"
+        settings={settingsState()}
+        onCategoryChange={onCategoryChange}
+      />,
+    );
+    fireEvent.click(await button("Passkeys"));
+    expect(onCategoryChange).toHaveBeenCalledExactlyOnceWith("passkeys");
+
+    view.rerender(
+      <Settings
+        activeCategory="passkeys"
+        settings={settingsState()}
+        onCategoryChange={onCategoryChange}
+      />,
+    );
+    expect(await card()).toBeVisible();
+    fireEvent.click(await button("Security"));
+    expect(onCategoryChange).toHaveBeenLastCalledWith("security");
+  });
 
   it("starts discoverable Test restore without a local credential", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
@@ -626,7 +661,14 @@ describe("Passkeys card", () => {
         extension ? { mode: "nip07", mnemonic: SEED } : { nsec: NSEC, mnemonic: SEED },
       );
       if (extension) useSettingsStore.getState().confirmNostrIdentity(PUBLIC_KEY);
-      renderCard(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase={SEED} />);
+      // The security page shows the seed backup. An extension signer has no key backup there.
+      renderCard(
+        <Settings
+          activeCategory="security"
+          settings={settingsState({ signerMode: "nip07", canRevealLocalNsec: false })}
+          seedPhrase={SEED}
+        />,
+      );
       const remove = await button("Remove");
       expect(await screen.findByText("Saved with passkey")).toBeVisible();
       fireEvent.click(remove);
@@ -682,7 +724,7 @@ describe("Passkeys card", () => {
     await startPasskeyEnrollment();
     await confirmPasskeyEnrollment();
     renderCard(
-      <Settings activeCategory="nostr" settings={settingsState()} localNsecSecret={NSEC} />,
+      <Settings activeCategory="security" settings={settingsState()} localNsecSecret={NSEC} />,
     );
 
     fireEvent.click(await button("Remove"));
@@ -713,7 +755,7 @@ describe("Passkeys card", () => {
   it("discards a pending enrollment at once when no snapshot write started, also after a reload", async () => {
     await setDevice({ nsec: NSEC, mnemonic: SEED });
     const settings = (
-      <Settings activeCategory="nostr" settings={settingsState()} localNsecSecret={NSEC} />
+      <Settings activeCategory="security" settings={settingsState()} localNsecSecret={NSEC} />
     );
     render(settings);
     fireEvent.click(await button("Back up with passkey"));

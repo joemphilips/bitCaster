@@ -144,7 +144,7 @@ describe("Settings local nsec reveal", () => {
   it("shows local key backup for an implicit signer without a relay profile", () => {
     render(
       <Settings
-        activeCategory="nostr"
+        activeCategory="security"
         settings={settingsState({
           signerMode: "nsec",
           signerSource: "implicit-generated",
@@ -162,7 +162,7 @@ describe("Settings local nsec reveal", () => {
   it("hides the reveal affordance for NIP-07 signers", () => {
     render(
       <Settings
-        activeCategory="nostr"
+        activeCategory="security"
         settings={settingsState({
           signerMode: "nip07",
           signerSource: "nip07",
@@ -184,7 +184,7 @@ describe("Settings generated nsec reveal modal (P22 Link E)", () => {
     const onConfirmSignerBackup = vi.fn();
     render(
       <Settings
-        activeCategory="nostr"
+        activeCategory="security"
         settings={settingsState({
           signerMode: "nsec",
           signerSource: "implicit-generated",
@@ -216,7 +216,7 @@ describe("Settings generated nsec reveal modal (P22 Link E)", () => {
     vi.useFakeTimers();
     render(
       <Settings
-        activeCategory="nostr"
+        activeCategory="security"
         settings={settingsState({
           signerMode: "nsec",
           signerSource: "implicit-generated",
@@ -238,7 +238,7 @@ describe("Settings generated nsec reveal modal (P22 Link E)", () => {
 
     render(
       <Settings
-        activeCategory="nostr"
+        activeCategory="security"
         settings={settingsState({
           signerMode: "nsec",
           signerSource: "implicit-generated",
@@ -267,7 +267,7 @@ describe("Settings wallet seed backup visibility", () => {
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
   it("hides seed backup controls when no wallet exists", () => {
-    render(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase="" />);
+    render(<Settings activeCategory="security" settings={settingsState()} seedPhrase="" />);
 
     expect(screen.queryByText("Seed Backup")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /view seed phrase/i })).not.toBeInTheDocument();
@@ -275,16 +275,16 @@ describe("Settings wallet seed backup visibility", () => {
   });
 
   it.each([
-    ["cashu", /view seed phrase/i, "Wallet seed phrase backup"],
-    ["nostr", /view nsec/i, "Nostr private-key backup"],
+    ["seed", /view seed phrase/i, "Wallet seed phrase backup"],
+    ["nostr-key", /view nsec/i, "Nostr private-key backup"],
   ] as const)(
-    "confirms the written backup in %s only with I wrote it down",
-    (category, view, title) => {
+    "confirms the written backup of the %s only with I wrote it down",
+    (secret, view, title) => {
       const onConfirmWalletBackup = vi.fn();
       const onConfirmSignerBackup = vi.fn();
       render(
         <Settings
-          activeCategory={category}
+          activeCategory="security"
           settings={settingsState({
             signerMode: "nsec",
             signerSource: "implicit-generated",
@@ -304,7 +304,7 @@ describe("Settings wallet seed backup visibility", () => {
       // The user cannot have written down a secret that was never shown or copied.
       expect(screen.getByRole("button", { name: "I wrote it down" })).toBeDisabled();
       fireEvent.click(screen.getByRole("button", { name: "Show" }));
-      if (category === "cashu") {
+      if (secret === "seed") {
         expect(screen.getAllByText("abandon", { selector: "span" })).toHaveLength(11);
         expect(screen.getByText("about", { selector: "span" })).toBeInTheDocument();
       }
@@ -317,20 +317,24 @@ describe("Settings wallet seed backup visibility", () => {
       fireEvent.click(screen.getByRole("button", { name: "Show" }));
       fireEvent.click(screen.getByRole("button", { name: "I wrote it down" }));
       expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument();
-      expect(onConfirmWalletBackup).toHaveBeenCalledTimes(category === "cashu" ? 1 : 0);
-      expect(onConfirmSignerBackup).toHaveBeenCalledTimes(category === "nostr" ? 1 : 0);
+      expect(onConfirmWalletBackup).toHaveBeenCalledTimes(secret === "seed" ? 1 : 0);
+      expect(onConfirmSignerBackup).toHaveBeenCalledTimes(secret === "nostr-key" ? 1 : 0);
     },
   );
 
   it("hides the open seed modal when the wallet disappears", () => {
     const { rerender } = render(
-      <Settings activeCategory="cashu" settings={settingsState()} seedPhrase={walletSeedPhrase} />,
+      <Settings
+        activeCategory="security"
+        settings={settingsState()}
+        seedPhrase={walletSeedPhrase}
+      />,
     );
 
     fireEvent.click(screen.getByRole("button", { name: /view seed phrase/i }));
     expect(screen.getByRole("heading", { name: "Wallet seed phrase backup" })).toBeVisible();
 
-    rerender(<Settings activeCategory="cashu" settings={settingsState()} seedPhrase="" />);
+    rerender(<Settings activeCategory="security" settings={settingsState()} seedPhrase="" />);
 
     expect(
       screen.queryByRole("heading", { name: "Wallet seed phrase backup" }),
@@ -373,7 +377,7 @@ describe("Settings automatic bookmark (ADR-059 decision 8)", () => {
   });
 
   it("shows the account value after login and changes it on the engine", async () => {
-    render(<Settings activeCategory="general" settings={settingsState({ signerMode: "nsec" })} />);
+    render(<Settings activeCategory="nostr" settings={settingsState({ signerMode: "nsec" })} />);
     const toggle = await screen.findByRole("switch", { name: "Bookmark markets I trade in" });
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toHaveAttribute("aria-checked", "false");
@@ -396,7 +400,7 @@ describe("Settings automatic bookmark (ADR-059 decision 8)", () => {
       "fetch",
       vi.fn(async () => new Response(null, { status: 503 })),
     );
-    render(<Settings activeCategory="general" settings={settingsState({ signerMode: "nsec" })} />);
+    render(<Settings activeCategory="nostr" settings={settingsState({ signerMode: "nsec" })} />);
 
     await waitFor(() =>
       expect(useToastStore.getState().toasts.map(({ message }) => message)).toEqual([
@@ -407,7 +411,7 @@ describe("Settings automatic bookmark (ADR-059 decision 8)", () => {
   });
 
   it("has no switch without login", () => {
-    render(<Settings activeCategory="general" settings={settingsState()} />);
+    render(<Settings activeCategory="nostr" settings={settingsState()} />);
     expect(screen.queryByRole("switch", { name: "Bookmark markets I trade in" })).toBeNull();
   });
 });
@@ -425,7 +429,6 @@ describe("Settings wallet setup entry", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Create Wallet" }));
     expect(onCreateWallet).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("button", { name: /view seed phrase/i })).not.toBeInTheDocument();
     view.rerender(
       <Settings
         activeCategory="cashu"
@@ -435,7 +438,6 @@ describe("Settings wallet setup entry", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: "Create Wallet" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /view seed phrase/i })).toBeInTheDocument();
   });
 });
 
@@ -485,10 +487,10 @@ describe("Settings language", () => {
     },
   ];
 
-  it("shows the Cashu settings in Japanese", async () => {
+  it("shows the wallet and the security page in Japanese", async () => {
     await i18n.changeLanguage("ja");
     try {
-      render(
+      const view = render(
         <Settings
           activeCategory="cashu"
           settings={{ ...settingsState(), cashu: { mints } }}
@@ -496,25 +498,28 @@ describe("Settings language", () => {
           walletBackupState="needs_backup"
         />,
       );
+      expect(screen.getByRole("heading", { level: 1, name: "ウォレット" })).toBeInTheDocument();
+      for (const text of ["接続済みミント", "CTF対応", "デフォルト"])
+        expect(screen.getByText(text)).toBeInTheDocument();
+      expect(screen.queryByText(/Wallet|Connected Mints|CTF supported|Default/)).toBeNull();
+
+      view.rerender(
+        <Settings
+          activeCategory="security"
+          settings={settingsState()}
+          seedPhrase={walletSeedPhrase}
+          walletBackupState="needs_backup"
+        />,
+      );
+      expect(screen.getByRole("heading", { level: 1, name: "セキュリティ" })).toBeInTheDocument();
       for (const text of [
-        "設定",
-        "一般設定",
-        "Cashu設定",
-        "Nostr設定",
-        "接続済みミント",
-        "CTF対応",
-        "デフォルト",
         "シードバックアップ",
         "ウォレットのシードフレーズをバックアップします。このフレーズを持つ人は誰でも資産にアクセスできます。",
         "このブラウザーに頼る前に、このフレーズを保存してください。",
       ])
         expect(screen.getByText(text)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "シードフレーズを表示" })).toBeInTheDocument();
-      expect(
-        screen.queryByText(
-          /General Settings|Cashu Settings|Nostr Settings|Connected Mints|CTF supported|Seed Backup|View Seed Phrase|Default/,
-        ),
-      ).toBeNull();
+      expect(screen.queryByText(/Security|Seed Backup|View Seed Phrase/)).toBeNull();
     } finally {
       await i18n.changeLanguage("en");
     }
