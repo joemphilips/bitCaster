@@ -692,27 +692,41 @@ function formatFeeAmount(
   }
 }
 
+/** True when `longer` is `shorter` with one sign more: one key of a keyboard. */
+function oneSignMore(shorter: string, longer: string): boolean {
+  if (longer.length !== shorter.length + 1) return false;
+  let same = 0;
+  while (same < shorter.length && shorter[same] === longer[same]) same += 1;
+  return shorter.slice(same) === longer.slice(same + 1);
+}
+
+/**
+ * The digits of typed or pasted text that states a whole number, without zeros at its start.
+ * Null for other text and for more digits than the field has: such text must not become
+ * another number. A grouping sign stands before three digits, so "10.50" is no whole
+ * number, also in a browser that groups digits with ".". One key in the shown text moves
+ * its signs out of place, so that text needs only digits and signs.
+ */
+function wholeNumberDigits(text: string, maxDigits: number, shown: string): string | null {
+  // A browser groups the digits of a number with its own sign. People type "," and blanks.
+  const grouping = new Set([...(1_000_000).toLocaleString().replace(/[0-9]/g, ""), ","]);
+  const groups = [""];
+  for (const sign of text.trim()) {
+    if (sign >= "0" && sign <= "9") groups[groups.length - 1] += sign;
+    else if (grouping.has(sign) || sign.trim() === "") groups.push("");
+    else return null;
+  }
+  const oneKey = oneSignMore(shown, text) || oneSignMore(text, shown);
+  const signsInPlace = groups[0] !== "" && groups.slice(1).every((group) => group.length === 3);
+  if (groups.length > 1 && !oneKey && !signsInPlace) return null;
+  const digits = groups.join("");
+  return digits.length > maxDigits ? null : digits.replace(/^0+/, "");
+}
+
 /**
  * The cash of a reviewed order with its fees: the most that a purchase pays,
  * or the least that a sale brings.
  */
-/**
- * The digits of typed or pasted text that states a whole number, without zeros at its start.
- * Null for other text, such as "10.50", and for more digits than the field has: such text
- * must not become another number.
- */
-function wholeNumberDigits(text: string, maxDigits: number): string | null {
-  // A browser groups the digits of a number with its own sign. People type "," and blanks.
-  const grouping = new Set([...(1_000_000).toLocaleString().replace(/[0-9]/g, ""), ","]);
-  let digits = "";
-  for (const sign of text) {
-    if (sign >= "0" && sign <= "9") digits += sign;
-    else if (!grouping.has(sign) && sign.trim() !== "") return null;
-  }
-  digits = digits.replace(/^0+/, "");
-  return digits.length > maxDigits ? null : digits;
-}
-
 function reviewedCashSubunits(
   isSell: boolean,
   quotePaymentSubunits: string | number,
@@ -1281,7 +1295,7 @@ export function TradingPanel({
   const answerKey = (before: string, text: string) =>
     play(amountMark.current, wholeNumberText(text) === before ? "shake" : "pop");
   const typeSpend = (text: string) => {
-    const next = wholeNumberDigits(text, 9);
+    const next = wholeNumberDigits(text, 9, sheet ? spendShown : spendText);
     if (next === null) return;
     adopt(false);
     setSpendText(next);
@@ -1377,7 +1391,7 @@ export function TradingPanel({
     isFullyEmptyBook &&
     (!tradeSelection || (sheet && tradeAmount === 0 && !isTradeSubmitting && !tradeSubmitStatus));
   const typeShares = (text: string) => {
-    const next = wholeNumberDigits(text, 9);
+    const next = wholeNumberDigits(text, 9, sharesShown);
     if (next === null) return;
     setTradeAmountText(next);
     onAmountChange?.(next === "" ? 0 : Number(next));
