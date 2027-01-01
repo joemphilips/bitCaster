@@ -207,6 +207,7 @@ describe("read-only settlement progress", () => {
     );
     // The success notice closes after a bounded delay. A fake clock owns it.
     vi.useFakeTimers();
+    const shown = [{ ...entries[0], recordedAtMs: Date.now() }];
     let finish!: (value: { lifecycleState: "terminal" }) => void;
     mocks.readJournal.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -216,9 +217,9 @@ describe("read-only settlement progress", () => {
     view.rerender({ page: [] });
     expect(mocks.readJournal).toHaveBeenCalledExactlyOnceWith("scope-1", "operation-1");
     await act(async () => finish({ lifecycleState: "terminal" }));
-    expect(view.result.current.completed).toEqual([entries[0]]);
+    expect(view.result.current.completed).toEqual(shown);
     await act(async () => vi.advanceTimersByTime(SETTLEMENT_COMPLETION_NOTICE_MS - 1));
-    expect(view.result.current.completed).toEqual([entries[0]]);
+    expect(view.result.current.completed).toEqual(shown);
     await act(async () => vi.advanceTimersByTime(1));
     expect(view.result.current.completed).toEqual([]);
   });
