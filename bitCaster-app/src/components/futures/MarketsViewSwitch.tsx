@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useFuturesStore } from "@/stores/futures";
+import { MarketsViewIcon } from "./MarketsViewIcon";
 
 /** On a phone, one navigation item opens both views. The desktop header names them. */
 export function MarketsViewSwitch({
@@ -15,19 +16,20 @@ export function MarketsViewSwitch({
   if (!hasFutures && active === "predictions") return null;
   return (
     <nav
-      className={`grid grid-cols-2 gap-1 rounded-lg bg-slate-200 p-1 text-center text-sm font-medium dark:bg-slate-800 md:hidden ${className}`}
+      className={`grid grid-cols-2 gap-1 rounded-lg bg-slate-200 p-1 text-sm font-medium dark:bg-slate-800 md:hidden ${className}`}
     >
       {(["predictions", "futures"] as const).map((view) => (
         <Link
           key={view}
           to={view === "futures" ? "/futures" : "/markets"}
           aria-current={view === active ? "page" : undefined}
-          className={`rounded-md py-2 ${
+          className={`flex items-center justify-center gap-2 rounded-md py-2 ${
             view === active
               ? "bg-white text-slate-900 dark:bg-slate-600 dark:text-white"
               : "text-slate-600 dark:text-slate-400"
           }`}
         >
+          <MarketsViewIcon view={view} />
           {t(`nav.${view}`)}
         </Link>
       ))}
