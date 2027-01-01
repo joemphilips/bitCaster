@@ -46,8 +46,8 @@ it.each(["en", "ja"])("floats over the end of the page on a phone (%s)", async (
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
   }
   await expect
-    .poll(() => document.getElementById("page")!.getBoundingClientRect().bottom)
-    .toBeLessThan(bar.top);
+    .poll(() => bar.top - document.getElementById("page")!.getBoundingClientRect().bottom)
+    .toBe(16);
 
   // The notification panel is inside the nav, and it must still fill the page.
   await userEvent.click(page.getByRole("button", { name: i18n.t("nav.notifications") }));
@@ -57,4 +57,7 @@ it.each(["en", "ja"])("floats over the end of the page on a phone (%s)", async (
   expect(panel.left).toBe(0);
   expect(panel.width).toBe(360);
   expect(panel.bottom).toBe(740);
+  expect(document.activeElement).toBe(
+    page.getByRole("button", { name: i18n.t("notification.close") }).element(),
+  );
 });

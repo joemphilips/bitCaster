@@ -184,6 +184,8 @@ export function NotificationBell({ onNavigate, variant = "desktop" }: Notificati
                 <button
                   onClick={() => setIsOpen(false)}
                   className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded"
+                  // The panel of a phone covers the button that opened it.
+                  autoFocus={variant === "mobile"}
                   aria-label={t("notification.close")}
                 >
                   <X className="w-4 h-4" />

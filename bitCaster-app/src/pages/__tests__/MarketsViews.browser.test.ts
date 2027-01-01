@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, useLocation } from "react-router";
+import { Link, MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import "@/index.css";
@@ -20,7 +20,7 @@ vi.mock("../MarketsPage", () => ({
 }));
 vi.mock("../FuturesPage", () => ({
   FuturesPage: () =>
-    createElement("div", { "data-testid": "futures", style: { height: 300 } }, "Futures"),
+    createElement("div", { "data-testid": "futures", style: { height: 3000 } }, "Futures"),
 }));
 
 let root: Root;
@@ -37,6 +37,7 @@ async function open(path: string, hasFutures = true) {
       { initialEntries: [path] },
       createElement("header", { style: { position: "sticky", top: 0, height: 57 } }),
       createElement(MarketsViews),
+      createElement(Link, { to: "/markets?search=new", id: "search" }, "Search"),
       createElement(() =>
         createElement("output", { "data-testid": "address" }, useLocation().pathname),
       ),
@@ -96,8 +97,7 @@ it("brings the other view beside the finger and then opens it at its top", async
   await expect.poll(address).toBe("/futures");
   await expect.poll(() => view("predictions")).toBeNull();
   const opened = view("futures")!.getBoundingClientRect();
-  expect(opened.left).toBe(0);
-  expect(opened.top).toBeGreaterThanOrEqual(57);
+  expect([opened.left, opened.top]).toEqual([0, 57]);
   expect(document.documentElement.scrollWidth).toBe(390);
 
   (
@@ -140,6 +140,39 @@ it.each([
   await wait(300);
   expect(address()).toBe("/markets");
   expect(view("futures")).toBeNull();
+});
+
+it("keeps the movement of the first finger when a second one comes", async () => {
+  await open("/markets");
+  const release = await swipe([
+    [300, 400],
+    [150, 400],
+  ]);
+  for (const type of ["pointerdown", "pointermove", "pointerup"])
+    view("markets-views")!.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, pointerType: "touch", isPrimary: false }),
+    );
+  await wait(300);
+  expect(view("futures")!.getBoundingClientRect().left).toBe(240);
+  expect(view("futures")!.closest("[inert]")).not.toBeNull();
+  release();
+  await expect.poll(address).toBe("/futures");
+  expect(view("futures")!.closest("[inert]")).toBeNull();
+});
+
+it("does not open the other view after another navigation during the slide", async () => {
+  await open("/markets");
+  (
+    await swipe([
+      [300, 400],
+      [100, 400],
+    ])
+  )();
+  document.getElementById("search")!.click();
+  await wait(400);
+  expect(address()).toBe("/markets");
+  expect(view("futures")).toBeNull();
+  expect(view("predictions")!.getBoundingClientRect().left).toBe(0);
 });
 
 it("leaves the movement to a row that scrolls and to a slider", async () => {

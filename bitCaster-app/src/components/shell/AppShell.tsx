@@ -172,7 +172,7 @@ export function AppShell({
       {/* Floating navigation of a phone */}
       <nav className="fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 mx-auto h-14 max-w-md md:hidden">
         {/* A blur on the nav itself would hold the fixed notification panel inside the nav. */}
-        <div className="absolute inset-0 -z-10 rounded-full border border-slate-900/10 bg-white/60 shadow-lg backdrop-blur-lg dark:border-white/15 dark:bg-slate-900/50" />
+        <div className="absolute inset-0 -z-10 rounded-full border border-slate-900/10 bg-white/70 shadow-lg backdrop-blur-lg dark:border-white/15 dark:bg-slate-900/60" />
         <div className="grid h-full grid-cols-5 p-1">
           <MobileNavItem
             label={t("nav.markets")}

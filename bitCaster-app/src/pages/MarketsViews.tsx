@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { MARKETS_VIEW_PATHS, MarketsViewSwitch } from "@/components/futures/MarketsViewSwitch";
 import type { GetMarketsResult } from "@/lib/markets";
@@ -17,7 +17,8 @@ const SLIDE_MS = 200;
 /** Predictions and Futures. On a touch screen, a swipe moves from one to the other. */
 export function MarketsViews() {
   const navigate = useNavigate();
-  const active = useLocation().pathname === MARKETS_VIEW_PATHS.futures ? "futures" : "predictions";
+  const { pathname, key } = useLocation();
+  const active = pathname.startsWith(MARKETS_VIEW_PATHS.futures) ? "futures" : "predictions";
   const other = active === "futures" ? "predictions" : "futures";
   const hasFutures = useFuturesStore((s) => !!s.markets?.length);
   const canSwipe = hasFutures || active === "futures";
@@ -32,19 +33,22 @@ export function MarketsViews() {
   /** The sign of the movement that brings the other view. */
   const way = other === "futures" ? -1 : 1;
 
-  // The other view took the place of this one. It must not move on the screen.
+  // After a swipe, the opened view must not move on the screen. Each other
+  // navigation ends a swipe that is not complete.
   useLayoutEffect(() => {
     if (openedTop.current) window.scrollBy(0, -openedTop.current);
     openedTop.current = 0;
     place(track.current!, 0);
     setBeside(null);
-  }, [active]);
-  useEffect(() => () => clearTimeout(slide.current), []);
+    return () => clearTimeout(slide.current);
+  }, [key]);
 
   const onPointerDown = (event: PointerEvent) => {
+    // A second finger does not change the movement of the first one.
+    if (!event.isPrimary) return;
     touch.current = null;
     const { clientX: x, clientY: y, timeStamp: at } = event;
-    if (!canSwipe || beside !== null || event.pointerType !== "touch" || !event.isPrimary) return;
+    if (!canSwipe || beside !== null || event.pointerType !== "touch") return;
     if (x < EDGE_PX || x > window.innerWidth - EDGE_PX) return;
     if (!ownsSwipe(event.target as Element, event.currentTarget))
       touch.current = { x, y, at, moves: false };
@@ -66,6 +70,7 @@ export function MarketsViews() {
     place(track.current!, Math.max(0, x * way) * way);
   };
   const end = (event: PointerEvent) => {
+    if (!event.isPrimary) return;
     const start = touch.current;
     touch.current = null;
     if (!start?.moves) return;
@@ -97,6 +102,7 @@ export function MarketsViews() {
         {(beside === null ? [active] : [active, other]).map((view) => (
           <div
             key={view}
+            inert={view !== active}
             className={
               view === active
                 ? undefined

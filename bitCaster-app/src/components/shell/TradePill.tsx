@@ -18,7 +18,7 @@ export function useCardView(card: HTMLElement | null) {
         setView(({ seenAtMs }) => ({ inView, seenAtMs: left ? Date.now() : seenAtMs }));
       },
       // The header and the bottom navigation cover the edges of the page.
-      { rootMargin: "-64px 0px" },
+      { rootMargin: "-68px 0px" },
     );
     observer.observe(card);
     return () => observer.disconnect();
