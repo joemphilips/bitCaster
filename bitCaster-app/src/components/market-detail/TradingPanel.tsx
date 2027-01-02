@@ -8,6 +8,7 @@ import {
   Globe,
   GlobeOff,
   X,
+  ArrowUpDown,
   ChevronUp,
   ChevronDown,
   Loader2,
@@ -58,6 +59,7 @@ import { NumberPad } from "./NumberPad";
 import { PartSlider } from "./PartSlider";
 import { SlideToConfirm } from "./SlideToConfirm";
 import { SpendSlider } from "./SpendSlider";
+import { useOrderUnitStore } from "@/stores/orderUnit";
 import { tradeFeasibilityMessageKey } from "./tradeFeasibilityMessage";
 import { WalletRecoveryStatusRow } from "@/components/shared/WalletRecoveryStatusRow";
 import { useWalletProfileExpected, useWalletRecoveryStatus } from "@/hooks/useWalletRecoveryStatus";
@@ -1234,20 +1236,44 @@ export function TradingPanel({
     tradeAmount > 0 ? String(tradeAmount) : "",
   );
   const [isTradeAmountFocused, setIsTradeAmountFocused] = useState(false);
-  // A purchase in a numeric market states the sats to pay. The order itself has whole shares.
-  const sidePrice =
-    market.type === "numeric" && (tradeSelection?.side === "hi" || tradeSelection?.side === "lo")
-      ? market.quote[tradeSelection.side]
+  // A purchase states the sats to pay. The order itself has whole shares. A prediction
+  // market also takes the shares themselves, when the person chooses that unit.
+  const orderUnit = useOrderUnitStore((state) => state.unit);
+  const setOrderUnit = useOrderUnitStore((state) => state.setUnit);
+  const predictionSpend = market.type !== "numeric" && !isSell && orderUnit === "sats";
+  const spendMode = !isSell && (market.type === "numeric" || predictionSpend);
+  // The best price of one share in the book of a prediction market, in the subunits of a sat.
+  const capacityFacts =
+    tradeCapacityPreview?.status === "ready" ? tradeCapacityPreview.response : null;
+  const bookPrice =
+    capacityFacts?.referencePrice != null && divisibility > 0
+      ? Math.ceil(
+          (capacityFacts.referencePrice * divisibility) /
+            (capacityFacts.priceDenominator ?? divisibility),
+        )
       : null;
-  const spendMode = market.type === "numeric" && !isSell;
+  const sidePrice =
+    market.type === "numeric"
+      ? tradeSelection?.side === "hi" || tradeSelection?.side === "lo"
+        ? market.quote[tradeSelection.side]
+        : null
+      : predictionSpend && tradeSelection != null
+        ? bookPrice
+        : null;
   // A numeric market without its index, or without the price of the selected side.
   const priceMissing =
     market.type === "numeric" &&
     (market.index === null || (tradeSelection != null && sidePrice === null));
   const [spendText, setSpendText] = useState(initialSpend > 0 ? String(initialSpend) : "");
   const spendSats = Number(spendText);
-  // The order may pay the price limit of each share, so the stated sats cover the limit.
-  const shareLimitPrice = sidePrice === null ? null : numericPriceLimit("Buy", sidePrice);
+  // A numeric order may pay the price limit of each share, so the stated sats cover the
+  // limit. An order of a prediction market has no room above its reviewed price.
+  const shareLimitPrice =
+    sidePrice === null
+      ? null
+      : market.type === "numeric"
+        ? numericPriceLimit("Buy", sidePrice)
+        : sidePrice;
   // The review of an order of one share: its fees, and all that it pays at that price.
   // It holds for one market and one side, until the order is sent or cleared. The page knows
   // the Score purchase only while the order has shares, so the review must not depend on it.
@@ -1257,7 +1283,9 @@ export function TradingPanel({
     fees: number;
     cash: number;
   } | null>(null);
-  const oneKey = JSON.stringify([market.id, tradeSelection?.side]);
+  // The chosen token. A market with several outcomes has a YES and a NO for each of them.
+  const chosen = tradeSelection ? `${tradeSelection.side} ${tradeSelection.outcomeId ?? ""}` : "";
+  const oneKey = JSON.stringify([market.id, chosen]);
   const one = reviewOfOne?.key === oneKey ? reviewOfOne : null;
   // The sats that buy one share. The review of one share at this price states them: the
   // order pays no more, and the form asks for no second review. At another price they are
@@ -1270,10 +1298,16 @@ export function TradingPanel({
             ? one.cash
             : shareLimitPrice + (one?.fees ?? 0)) / 1_000,
         );
+  // The most whole shares that the book of a prediction market gives one order.
+  const bookShares =
+    predictionSpend && capacityFacts?.maxFaceAmountSubunits != null && divisibility > 0
+      ? Math.floor(capacityFacts.maxFaceAmountSubunits / divisibility)
+      : null;
   const sharesFor = (sats: number) => {
     if (shareLimitPrice === null || sats < smallestSpend) return 0;
     // A review can state less than the price limit of the page for one share.
-    return Math.max(1, Math.floor((sats * 1_000) / shareLimitPrice));
+    const shares = Math.max(1, Math.floor((sats * 1_000) / shareLimitPrice));
+    return bookShares === null ? shares : Math.min(shares, bookShares);
   };
   const spendCostSats = sidePrice === null ? null : Math.ceil((tradeAmount * sidePrice) / 1_000);
   // The shares that this form asked for. Zero from outside then means: sent, or cleared.
@@ -1304,13 +1338,15 @@ export function TradingPanel({
     setSpendText(next);
     ask(sharesFor(Number(next)));
   };
-  const spendSide = useRef(tradeSelection?.side);
+  const spendSide = useRef(chosen);
   useEffect(() => {
     const amountChanged = seenAmount.current !== tradeAmount;
     seenAmount.current = tradeAmount;
     if (!spendMode) return;
-    const sideChanged = spendSide.current !== tradeSelection?.side;
-    spendSide.current = tradeSelection?.side;
+    const sideChanged = spendSide.current !== chosen;
+    // The book of a prediction market states the price of another side a moment later.
+    // The change counts in the run that has this price.
+    if (market.type === "numeric" || shareLimitPrice !== null) spendSide.current = chosen;
     // New shares that this form did not ask for come from another part of the app.
     const written = amountChanged && tradeAmount > 0 && tradeAmount !== asked.current;
     if (written) {
@@ -1349,8 +1385,9 @@ export function TradingPanel({
     spendMode,
     shareLimitPrice,
     smallestSpend,
+    bookShares,
     adopted,
-    tradeSelection?.side,
+    chosen,
     tradeAmount,
     isTradeSubmitting,
   ]);
@@ -1381,12 +1418,25 @@ export function TradingPanel({
   const coarsePointer = useMediaQuery("(pointer: coarse)");
   const numericSheet = sheet && market.type === "numeric";
   const spendSheet = numericSheet && spendMode;
+  // The purchase of a prediction market in the sheet of a phone, typed in sats.
+  const predictionSpendSheet = sheet && predictionSpend;
+  const switchOrderUnit = () => {
+    if (orderUnit === "shares") {
+      // The sats follow the shares of the order until the person types an amount.
+      if (tradeAmount > 0) {
+        asked.current = tradeAmount;
+        adopt(true);
+      }
+      return setOrderUnit("sats");
+    }
+    setOrderUnit("shares");
+  };
   // The sheet states why the market refuses the amount next to the amount, above the keypad.
   const sheetRefusal =
     spendSheet && tradeAmount > 0 && tradePreview?.status === "ready" ? tradeRefusal || null : null;
   // A Futures sale states a part of the position and its sats in a wide window too.
   const sellSheet = isSell && (sheet || market.type === "numeric");
-  const shareSheet = sheet && !isSell && market.type !== "numeric";
+  const shareSheet = sheet && !isSell && market.type !== "numeric" && !predictionSpend;
   // A market without liquidity says so in place of its outcomes and its form. A wide window
   // says it until a side is chosen. The action of a phone opens the sheet with a side, so
   // the sheet says it until an order starts.
@@ -1485,16 +1535,51 @@ export function TradingPanel({
   const saleSats = reviewedCash !== null && reviewedCash > 0n ? reviewedCash / 1_000n : 0n;
   const saleBringsNothing =
     isSell && market.type === "numeric" && reviewedCash !== null && reviewedCash <= 0n;
+  // The price of the shares of a prediction market, without the fees of the wallet.
+  const sharesPrice =
+    market.type !== "numeric" &&
+    tradePreview?.status === "ready" &&
+    previewResponse?.fullFillAvailable === true &&
+    previewResponse.quotePaymentSubunits != null
+      ? BigInt(previewResponse.quotePaymentSubunits)
+      : null;
+  // A wallet states the fees of a review a moment after the engine, and the stated sats pay
+  // them too. Until then no amount counts, so each order is counted once. The price of the
+  // shares alone counts without a wallet, and when the wallet cannot pay the order.
+  const fitCash =
+    reviewedCash ??
+    (predictionSpend && (!walletReady || tradeFeasibility?.canBack === false) ? sharesPrice : null);
+  // The search for the most shares of a prediction market that the stated sats pay. It
+  // holds for one amount at one price: the largest order that fitted and the smallest that
+  // did not, each with the sats of its review, and the steps up so far.
+  const fit = useRef<{
+    of: string;
+    under: [number, bigint] | null;
+    over: [number, bigint] | null;
+    raises: number;
+  }>({ of: "", under: null, over: null, raises: 0 });
   // The fees count against the stated sats too. An order above them gives up shares until it fits.
   useEffect(() => {
-    if (!spendMode || reviewedCash === null || reviewedQuotePayment == null) return;
-    if (tradeAmount <= 0 || spendText === "") return;
-    if (tradeAmount === 1 && sidePrice !== null) {
+    if (!spendMode || fitCash === null) return;
+    if (market.type === "numeric" && reviewedQuotePayment == null) return;
+    if (tradeAmount <= 0) return;
+    // An order that came in shares keeps them: its review states the sats.
+    if (predictionSpend && adoptedNow.current)
+      return setSpendText(String((fitCash + 999n) / 1_000n));
+    if (spendText === "") return;
+    // Without a wallet the review of a prediction market has no fees.
+    const feesOfOne =
+      reviewedCash === null
+        ? 0n
+        : reviewedQuotePayment != null
+          ? reviewedCash - BigInt(reviewedQuotePayment)
+          : null;
+    if (tradeAmount === 1 && sidePrice !== null && feesOfOne !== null) {
       const next = {
         key: oneKey,
         price: sidePrice,
-        fees: Number(reviewedCash - BigInt(reviewedQuotePayment)),
-        cash: Number(reviewedCash),
+        fees: Number(feesOfOne),
+        cash: Number(fitCash),
       };
       setReviewOfOne((last) =>
         last !== null &&
@@ -1507,12 +1592,73 @@ export function TradingPanel({
       );
     }
     const stated = BigInt(spendSats) * 1_000n;
-    if (reviewedCash <= stated) return;
-    if (adoptedNow.current) return setSpendText(String((reviewedCash + 999n) / 1_000n));
+    const search = predictionSpend && !adoptedNow.current ? fit.current : null;
+    if (search !== null) {
+      const of = JSON.stringify([oneKey, spendText, sidePrice]);
+      if (search.of !== of) Object.assign(search, { of, under: null, over: null, raises: 0 });
+      // The two ends stay in order when the book changes at the same best price.
+      if (fitCash <= stated) {
+        search.under = [tradeAmount, fitCash];
+        if (search.over !== null && search.over[0] <= tradeAmount) search.over = null;
+      } else {
+        search.over = [tradeAmount, fitCash];
+        if (search.under !== null && search.under[0] >= tradeAmount) search.under = null;
+      }
+    }
+    if (fitCash <= stated) {
+      // A larger order takes worse prices of the book, so a share costs more with each share.
+      // A straight line from this order to the one above the stated sats therefore ends at
+      // an order that fits. A few such steps reach the largest one.
+      const over = search?.over;
+      if (!search || !over || over[0] - tradeAmount < 2 || search.raises >= 3) return;
+      const more = Number(
+        ((stated - fitCash) * BigInt(over[0] - tradeAmount)) / (over[1] - fitCash),
+      );
+      if (more < 1) return;
+      search.raises += 1;
+      return ask(Math.min(over[0] - 1, tradeAmount + more));
+    }
+    if (adoptedNow.current) return setSpendText(String((fitCash + 999n) / 1_000n));
     // Fewer shares until the order fits. The last share goes only after its own review.
-    const fitting = Number((BigInt(tradeAmount) * stated) / reviewedCash);
-    ask(tradeAmount === 1 ? 0 : Math.max(1, Math.min(tradeAmount - 1, fitting)));
-  }, [spendMode, reviewedCash, reviewedQuotePayment, tradeAmount, spendText, adopted]);
+    // The fees of a prediction market do not grow when the order gets smaller, so only the
+    // price of its shares is scaled.
+    const fixed =
+      search !== null && reviewedCash !== null && reviewedQuotePayment != null
+        ? reviewedCash - BigInt(reviewedQuotePayment)
+        : 0n;
+    const fitting =
+      stated > fixed && fitCash > fixed
+        ? Number((BigInt(tradeAmount) * (stated - fixed)) / (fitCash - fixed))
+        : 0;
+    const least = search?.under?.[0] ?? 1;
+    ask(tradeAmount === 1 ? 0 : Math.max(least, Math.min(tradeAmount - 1, fitting)));
+  }, [spendMode, fitCash, reviewedCash, reviewedQuotePayment, tradeAmount, spendText, adopted]);
+  // The other unit of a purchase in a prediction market. A press types in that unit.
+  const otherUnitAmount = predictionSpend
+    ? t("trade.shareCount", { count: tradeAmount, formattedCount: tradeAmount.toLocaleString() })
+    : `${(tradeAmount > 0 && (reviewedCash ?? sharesPrice) !== null
+        ? ((reviewedCash ?? sharesPrice ?? 0n) + 999n) / 1_000n
+        : BigInt(Math.ceil((tradeAmount * (bookPrice ?? 0)) / 1_000))
+      ).toLocaleString()} sats`;
+  const unitSwitch = market.type !== "numeric" && !isSell && (
+    <button
+      type="button"
+      data-testid="trade-unit-switch"
+      aria-label={`${otherUnitAmount}. ${t("trade.switchUnit")}`}
+      disabled={tradingDisabled || isTradeSubmitting}
+      onClick={switchOrderUnit}
+      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-slate-200/70 px-3 text-[13px] font-semibold text-slate-600 transition-colors hover:text-slate-900 disabled:opacity-50 dark:bg-white/10 dark:text-slate-300 dark:hover:text-white"
+    >
+      <ArrowUpDown aria-hidden="true" className="h-3.5 w-3.5" />
+      <span className="font-mono">{otherUnitAmount}</span>
+    </button>
+  );
+  // The book did not answer, so typed sats buy no share. The form offers the read again.
+  const bookFailed =
+    predictionSpend &&
+    spendText !== "" &&
+    tradeAmount <= 0 &&
+    tradeCapacityPreview?.status === "error";
   const backingBlocked = walletReady && tradeFeasibility?.canBack === false;
   const backingBlockReason = tradeFeasibility?.reason ?? (isSell ? "outcome-tokens" : "funds");
   const backingBlockMessage = t(tradeFeasibilityMessageKey(backingBlockReason));
@@ -1528,7 +1674,8 @@ export function TradingPanel({
     // Sats of a purchase are no shares of a sale. The sheet starts each direction empty.
     // The Liquidity tab keeps the direction that was open before it.
     const from = activeTab === "Liquidity" ? tradeSide : activeTradeSide;
-    if (side !== from && (sheet || market.type === "numeric")) onAmountChange?.(0);
+    if (side !== from && (sheet || market.type === "numeric" || orderUnit === "sats"))
+      onAmountChange?.(0);
     setLocalActiveTab(side);
     onTradeTabChange?.(side);
     onTradeSideChange?.(side);
@@ -1586,6 +1733,13 @@ export function TradingPanel({
     // A typed amount buys no share without a price. The button says why.
     if (priceMissing && spendMode && spendText !== "" && tradeAmount <= 0)
       return t("trade.priceUnavailable");
+    // The book of a prediction market states the price. The amount waits for its answer.
+    if (predictionSpend && spendText !== "" && tradeAmount <= 0 && sidePrice === null)
+      return t(
+        capacityFacts === null && tradeCapacityPreview?.status !== "error"
+          ? "trade.previewLoading"
+          : "trade.priceUnavailable",
+      );
     if (!tradeAmount || tradeAmount <= 0)
       return t(spendMode ? "trade.enterSpend" : "trade.enterAmount");
     // A Futures sale names sats: what its review brings, or before it the price of its shares.
@@ -1969,6 +2123,48 @@ export function TradingPanel({
                 />
               </div>
             </div>
+          ) : predictionSpendSheet ? (
+            <div className="mb-3">
+              <p className="text-center text-sm text-slate-500 dark:text-slate-400">
+                {t("trade.spend")}
+              </p>
+              <label ref={amountMark} className="mt-1 flex items-baseline justify-center gap-2">
+                <input
+                  data-testid="trade-spend-input"
+                  aria-label={t("trade.spend")}
+                  type="text"
+                  inputMode="none"
+                  disabled={tradingDisabled}
+                  value={spendShown}
+                  onChange={(e) => typeSpend(e.target.value)}
+                  placeholder="0"
+                  style={{ width: spendWidth }}
+                  className="min-w-0 bg-transparent p-0 text-center text-5xl font-bold tabular-nums [@media(max-height:780px)]:text-4xl tracking-tight text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-white dark:placeholder:text-slate-600"
+                />
+                <span className="text-xl font-medium text-slate-500 dark:text-slate-400">sats</span>
+              </label>
+              <div className="mt-2 flex justify-center">{unitSwitch}</div>
+              {sidePrice !== null && spendText !== "" && tradeAmount === 0 && (
+                <p
+                  data-testid="trade-spend-minimum"
+                  className="mt-2 text-center text-sm text-slate-500"
+                >
+                  {t("trade.spendMinimum", {
+                    amount: smallestSpend.toLocaleString(),
+                  })}
+                </p>
+              )}
+              <div className="mt-2">
+                <NumberPad
+                  value={spendText}
+                  onChange={(text) => {
+                    answerKey(spendText, text);
+                    typeSpend(text);
+                  }}
+                  disabled={tradingDisabled}
+                />
+              </div>
+            </div>
           ) : shareSheet ? (
             <div className="mb-3">
               <p className="text-center text-sm text-slate-500 dark:text-slate-400">
@@ -1991,6 +2187,7 @@ export function TradingPanel({
                   {t("trade.shareUnit")}
                 </span>
               </label>
+              <div className="mt-2 flex justify-center">{unitSwitch}</div>
               <p className="mt-2 text-center text-xs text-slate-400 dark:text-slate-500">
                 {t("trade.wholeShareValue", { amount: wholeShareLabel })}
               </p>
@@ -2182,6 +2379,8 @@ export function TradingPanel({
                 </div>
               )}
 
+              {unitSwitch && <div className="mb-3">{unitSwitch}</div>}
+
               {/* Quick Amount / Percentage Buttons */}
               <div className="flex gap-2 mb-4">
                 {isSell
@@ -2268,7 +2467,9 @@ export function TradingPanel({
 
           {/* The engine preview is authoritative for both market and limit FOK. */}
           {sheetRefusal === null &&
-            (tradeAmount > 0 || (spendText !== "" && tradePreview?.status === "error")) && (
+            (tradeAmount > 0 ||
+              bookFailed ||
+              (spendText !== "" && tradePreview?.status === "error")) && (
               <FokOrderPreviewSection
                 key={JSON.stringify([
                   market.id,
@@ -2276,7 +2477,11 @@ export function TradingPanel({
                   tradeSelection?.outcomeId,
                   tradeSelection?.side,
                 ])}
-                preview={tradePreview}
+                preview={
+                  bookFailed && tradeCapacityPreview
+                    ? { ...tradeCapacityPreview, response: null }
+                    : tradePreview
+                }
                 capacityPreview={tradeCapacityPreview}
                 divisibility={divisibility}
                 baseAsset={baseAsset}

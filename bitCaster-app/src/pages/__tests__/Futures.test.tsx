@@ -624,6 +624,8 @@ it("buys with the accepted limit and the shown fees, then waits for the settleme
   const notice = await screen.findByTestId("trade-submit-status");
   expect(spend()).toHaveValue("");
   expect(confirm()).toHaveTextContent("Enter an amount");
+  // The engine accepted the order: the sheet of a phone gives way to the page.
+  expect(sheetIsOpen()).toBe(false);
   const settling = notice.textContent;
   act(() =>
     useOrderSettlementObservations.setState({

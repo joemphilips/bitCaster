@@ -582,6 +582,7 @@
     "position": "Position",
     "confirmSpend": "Buy {{amount}} sats of {{side}}",
     "spendMinimum": "The smallest order is {{amount}} sats.",
+    "switchUnit": "Switch between sats and shares",
     "confirmSellReceive": "Sell {{side}} for {{amount}} sats",
     "available": "Available",
     "zeroAt": "Worth 0 at",

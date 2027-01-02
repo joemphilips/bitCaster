@@ -47,6 +47,7 @@ import { db } from "@/stores/proof-db";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useOrderSettlementObservations } from "@/stores/orderSettlementObservations";
 import { requestTradeRetry, useTradeRetryRequest } from "@/stores/tradeRetryRequest";
+import { useOrderUnitStore } from "@/stores/orderUnit";
 import en from "@/i18n/locales/en.json";
 import {
   joinMarket,
@@ -897,6 +898,9 @@ function getFeeBreakdownRow(testId: string): HTMLElement {
   if (disclosure && !disclosure.open) fireEvent.click(disclosure.querySelector("summary")!);
   return row;
 }
+
+// These tests state an order in shares. The order form has its own tests of a purchase in sats.
+beforeEach(() => useOrderUnitStore.setState({ unit: "shares" }));
 
 describe("fetchMarketDetailWithBooks", () => {
   beforeEach(() => {
@@ -6203,6 +6207,102 @@ describe("MarketDetailPage live market status", () => {
           }),
         }),
       );
+      // The engine accepted the order: the sheet gives way to the page.
+      await waitFor(() => expectSheet("closed"));
+    });
+
+    it("orders the shares that the typed sats buy", async () => {
+      useOrderUnitStore.setState({ unit: "sats" });
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+      expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("number-pad-2"));
+
+      expect(screen.getByTestId("trade-spend-input")).toHaveValue("2");
+      // Two sats at the best price of the book, 0.4 sats a share.
+      await waitFor(() =>
+        expect(mocks.previewFokOrder.mock.calls.at(-1)?.[0]).toMatchObject({
+          marketId: "condition-yesno-Yes",
+          side: "Buy",
+          tokenSide: "Outcome",
+          faceAmountSubunits: 5_000,
+        }),
+      );
+      expect(screen.getByTestId("trade-unit-switch")).toHaveTextContent("5 shares");
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Buy 2 sats of YES");
+      fireEvent.click(screen.getByTestId("trade-confirm"));
+
+      await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1));
+      expect(submitBrowserCtfRangeOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ticket: expect.objectContaining({
+            request: expect.objectContaining({ side: "Buy", amountSubunits: 5_000 }),
+          }),
+        }),
+      );
+    });
+
+    it("keeps the order sheet open when the accepted order ended without a trade", async () => {
+      vi.mocked(submitBrowserCtfRangeOrder).mockResolvedValue({
+        orderId: "cancelled-order",
+        status: "cancelled",
+        remainingAmountSubunits: 1_000,
+        fills: [],
+        baseAsset: "sat",
+        divisibility: 1_000,
+        activeSettlementGroup: null,
+      });
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+      fireEvent.click(screen.getByTestId("number-pad-1"));
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      fireEvent.click(screen.getByTestId("trade-confirm"));
+
+      await waitFor(() =>
+        expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.fokCancelled),
+      );
+      // The person can try again from the same form.
+      expectSheet("open");
+    });
+
+    it("keeps the sheet and a draft that the person typed while the order was sent", async () => {
+      type Accepted = Awaited<ReturnType<typeof submitBrowserCtfRangeOrder>>;
+      let accept: (order: Accepted) => void = () => {};
+      vi.mocked(submitBrowserCtfRangeOrder).mockImplementation(
+        () => new Promise<Accepted>((resolve) => (accept = resolve)),
+      );
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+      fireEvent.click(screen.getByTestId("number-pad-1"));
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      fireEvent.click(screen.getByTestId("trade-confirm"));
+      await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1));
+
+      // The next order, before the answer of the engine.
+      fireEvent.click(screen.getByTestId("number-pad-2"));
+      expect(screen.getByTestId("trade-amount-input")).toHaveValue("12");
+      await act(async () =>
+        accept({
+          orderId: "order-sent-first",
+          status: "filled",
+          remainingAmountSubunits: 0,
+          fills: [],
+          baseAsset: "sat",
+          divisibility: 1_000,
+          activeSettlementGroup: null,
+        }),
+      );
+
+      await waitFor(() =>
+        expect(screen.getByTestId("trade-confirm")).not.toHaveTextContent("Submitting order..."),
+      );
+      expectSheet("open");
+      expect(screen.getByTestId("trade-amount-input")).toHaveValue("12");
     });
 
     it("keeps the draft of a closed sheet and shows it again", async () => {

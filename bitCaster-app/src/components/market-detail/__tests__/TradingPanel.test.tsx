@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ComponentProps } from "react";
 import { TradingPanel } from "../TradingPanel";
+import { useOrderUnitStore } from "@/stores/orderUnit";
 import type {
   CategoricalMarketDetail,
   FokOrderPreviewState,
@@ -202,6 +203,9 @@ function getFeeBreakdownRow(testId: string): HTMLElement {
 }
 
 describe("TradingPanel", () => {
+  // The person chose to count shares. The sheet tests cover the purchase in sats.
+  beforeEach(() => useOrderUnitStore.setState({ unit: "shares" }));
+
   it.each(["Buy", "Sell", "Liquidity"] as const)(
     "asks for the mint of the markets instead of a %s form, and says when the switch fails",
     async (tradeTab) => {

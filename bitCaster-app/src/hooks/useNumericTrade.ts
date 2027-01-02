@@ -125,6 +125,7 @@ export function useNumericTrade({
   const draft = useRef(draftKey);
   draft.current = draftKey;
   const [submitted, setSubmitted] = useState<SubmittedTradeOrder | null>(null);
+  const [acceptedOrderId, setAcceptedOrderId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [quoteRefreshWait, setQuoteRefreshWait] = useState<
@@ -313,16 +314,16 @@ export function useNumericTrade({
         divisibility: NUMERIC_MARKET_DIVISIBILITY,
         requestedAmountSubunits: ticket.request.amountSubunits,
       });
+      const ended = settledOrderNotice(order.status, t);
       // The user can write the next order during the submission.
-      if (draft.current === draftKey) setShares(0);
+      if (draft.current === draftKey) {
+        setShares(0);
+        // An order that settles or is complete needs no form. One that ended without a trade
+        // keeps the form for the next attempt, and so does a newer draft.
+        if (ended === null || ended.kind === "success") setAcceptedOrderId(order.orderId);
+      }
       // The settled status replaces this notice after the mint commit or a settlement failure.
-      setNotice(
-        settledOrderNotice(order.status, t) ?? {
-          kind: "info",
-          message: t("trade.orderSettling"),
-          settling: accepted,
-        },
-      );
+      setNotice(ended ?? { kind: "info", message: t("trade.orderSettling"), settling: accepted });
     } catch (error) {
       // The user stopped the order, and the engine refused nothing.
       if (
@@ -396,6 +397,7 @@ export function useNumericTrade({
     sellHoldings,
     tradeSubmitStatus: notice,
     isTradeSubmitting: submitting,
+    acceptedOrderId,
     quoteRefreshWait,
     onCancelQuoteRefresh: () => {
       setQuoteRefreshWait("stopping");

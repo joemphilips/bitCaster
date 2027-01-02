@@ -1260,6 +1260,7 @@ export function MarketDetailPage() {
   // The final order notice replaces the settling notice before the wallet
   // applies the result. Keep this identity for the recovery notice.
   const [submittedTradeOrder, setSubmittedTradeOrder] = useState<SubmittedTradeOrder | null>(null);
+  const [acceptedOrderId, setAcceptedOrderId] = useState<string | null>(null);
   const tradeRecovery = useMarketTradeRecovery({
     mnemonic: walletMnemonic,
     conditionId: currentRouteId,
@@ -2545,13 +2546,16 @@ export function MarketDetailPage() {
           divisibility: acceptedDivisibility,
           requestedAmountSubunits: ticket.request.amountSubunits,
         });
+        const notice = settledOrderNotice(response.status, t);
         // Acceptance consumes only the draft that supplied this ticket. The
         // selected outcome remains available for the next order.
         if (tradeInputGenerationRef.current === inputGeneration) {
           setTradeAmount(0);
           setTradeComment("");
+          // An order that settles or is complete needs no form. One that ended without a
+          // trade keeps the form for the next attempt, and so does a newer draft.
+          if (notice === null || notice.kind === "success") setAcceptedOrderId(response.orderId);
         }
-        const notice = settledOrderNotice(response.status, t);
         // Without a final status the order is reserved, not complete. The settled status
         // replaces this notice after the mint commit or a settlement failure.
         setTradeSubmitStatus(
@@ -3105,6 +3109,7 @@ export function MarketDetailPage() {
         tradeFeasibility={tradeFeasibility}
         onTradeFeasibilityRetry={() => setFeeFactsRefreshGeneration((current) => current + 1)}
         isTradeSubmitting={isTradeSubmitting}
+        acceptedOrderId={acceptedOrderId}
         quoteRefreshWait={quoteRefreshWait}
         onCancelQuoteRefresh={() => {
           setQuoteRefreshWait("stopping");

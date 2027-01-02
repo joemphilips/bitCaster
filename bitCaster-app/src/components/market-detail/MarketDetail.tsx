@@ -256,6 +256,7 @@ export function MarketDetail({
   tradeFeasibility,
   onTradeFeasibilityRetry,
   isTradeSubmitting,
+  acceptedOrderId,
   quoteRefreshWait,
   onCancelQuoteRefresh,
   onShare,
@@ -365,13 +366,26 @@ export function MarketDetail({
     if (selection) onTradeSelect?.(selection);
     setSheetOpen(true);
   };
-  const closeSheet = () => {
-    // An order on its way shows its progress, its stop and its result in the form.
-    if (isTradeSubmitting) return;
+  const hideSheet = () => {
     setSheetOpen(false);
     // The buttons of the page show the prices of a purchase.
     if (activeTradeTab === "Sell") direction("Buy");
   };
+  const closeSheet = () => {
+    // An order on its way shows its progress and its stop in the form.
+    if (isTradeSubmitting) return;
+    hideSheet();
+  };
+  // The sheet gives way to the page when the engine accepts the order. The line over the
+  // page shows the progress of the order and its end. A wide window keeps its form.
+  const hideShownSheet = useRef(hideSheet);
+  hideShownSheet.current = sheetShown ? hideSheet : () => {};
+  const sheetHiddenFor = useRef(acceptedOrderId ?? null);
+  useEffect(() => {
+    if (acceptedOrderId == null || sheetHiddenFor.current === acceptedOrderId) return;
+    sheetHiddenFor.current = acceptedOrderId;
+    hideShownSheet.current();
+  }, [acceptedOrderId]);
   const closeSheetNow = useRef(closeSheet);
   closeSheetNow.current = closeSheet;
   useEffect(() => {

@@ -576,6 +576,7 @@
     "position": "ポジション",
     "confirmSpend": "{{side}} を {{amount}} sats 分買う",
     "spendMinimum": "{{amount}} sats から注文できます。",
+    "switchUnit": "sats と枚数を切り替える",
     "confirmSellReceive": "{{side}} を売って {{amount}} sats 受け取る",
     "available": "利用可能額",
     "zeroAt": "0 になる価格",

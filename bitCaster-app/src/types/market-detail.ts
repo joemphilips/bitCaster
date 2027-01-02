@@ -394,6 +394,8 @@ export interface MarketDetailProps {
 
   /** True while an order submit is in flight. Disables duplicate confirms. */
   isTradeSubmitting?: boolean;
+  /** The last order that the engine accepted and that settles or is complete. */
+  acceptedOrderId?: string | null;
   quoteRefreshWait?: "quoting" | "waiting" | "stopping" | null;
   onCancelQuoteRefresh?: () => void;
 

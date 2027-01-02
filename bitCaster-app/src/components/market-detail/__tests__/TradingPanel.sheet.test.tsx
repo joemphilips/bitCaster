@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
 import { TradingPanel } from "../TradingPanel";
+import { useOrderUnitStore } from "@/stores/orderUnit";
 import type {
   CategoricalMarketDetail,
   FokOrderPreviewState,
@@ -211,6 +212,8 @@ function touchScreen() {
 
 beforeEach(() => {
   wallet.msat = 0;
+  // The person chose to count shares. The purchase in sats has its own tests below.
+  useOrderUnitStore.setState({ unit: "shares" });
 });
 
 afterEach(() => {
@@ -1379,6 +1382,361 @@ describe("TradingPanel as the order sheet of a phone: a purchase counted in shar
     press("1", "5");
 
     expect(confirm()).toHaveTextContent("Buy 15 YES shares");
+  });
+});
+
+describe("TradingPanel as the order sheet of a phone: a purchase in a prediction market in sats", () => {
+  /** The book sells the first share at this price, in thousandths of its face of one sat. */
+  const book = (
+    referencePrice: number | null,
+    /** The most that the book gives one order, in shares. */
+    shares = 1_000,
+  ): PanelProps["tradeCapacityPreview"] => ({
+    status: "ready",
+    requestKey: "capacity-request",
+    response: {
+      status: "ready",
+      referencePrice,
+      effectiveLimitPrice: referencePrice,
+      maxFaceAmountSubunits: shares * 1_000,
+      quotePaymentSubunits: 0,
+      worstPrice: referencePrice,
+      priceDenominator: 1_000,
+      previewRevision: "capacity-revision",
+    },
+    retryAfterSeconds: null,
+    refresh: vi.fn(),
+  });
+  const yes = { market: yesNoMarket, start: { selection: { side: "yes" } as const } };
+  /** A wallet that pays no fees for its orders. */
+  const free = {
+    tradeFeeFacts: {
+      ...fees,
+      settlementInputFeeSubunits: "0",
+      sourcePreparationFeeSubunits: "0",
+      consolidationFeeSubunits: "0",
+    },
+    feeConsentCurrent: true,
+  };
+  const unitSwitch = () => screen.getByTestId("trade-unit-switch");
+
+  beforeEach(() => useOrderUnitStore.setState({ unit: "sats" }));
+
+  it("states sats until the person chooses shares", () => {
+    expect(useOrderUnitStore.getInitialState().unit).toBe("sats");
+  });
+
+  it("asks for the shares that the typed sats buy at the best price of the book", () => {
+    const { page } = renderForm({ ...yes, tradeCapacityPreview: book(400) });
+
+    const input = screen.getByRole("textbox", { name: "Amount" });
+    expect(input).toBe(spendInput());
+    expect(input).toHaveAttribute("inputmode", "none");
+    expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+    // The lines of a Futures position belong to a numeric market.
+    expect(screen.queryByTestId("trade-position")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trade-spend-slider")).not.toBeInTheDocument();
+
+    press("1", "0", "0");
+
+    // 100 sats at 0.4 sats a share.
+    expect(page.amount).toBe(250);
+    expect(input).toHaveValue("100");
+    expect(unitSwitch()).toHaveTextContent("250 shares");
+  });
+
+  it("gives up shares until the price of the whole order fits the typed sats", () => {
+    // A larger order takes worse prices of the book: 0.42 sats a share on average.
+    const { page } = renderForm({
+      ...yes,
+      ...free,
+      tradeCapacityPreview: book(400),
+      review: (shares) => (shares > 0 ? reviewed(shares * 420) : null),
+    });
+
+    press("1", "0", "0");
+
+    expect(page.amount).toBe(238);
+    expect(spendInput()).toHaveValue("100");
+  });
+
+  it.each([
+    ["a person without a wallet", { walletReady: false }],
+    [
+      "a wallet that cannot pay the order",
+      { tradeFeasibility: { canBack: false, reason: "funds" } as const },
+    ],
+  ])("counts the price of the shares alone for %s", (_, props) => {
+    const { page } = renderForm({
+      ...yes,
+      ...props,
+      tradeCapacityPreview: book(400),
+      review: (shares) => (shares > 0 ? reviewed(shares * 420) : null),
+    });
+
+    press("1", "0", "0");
+
+    expect(page.amount).toBe(238);
+  });
+
+  it("counts an order once, with the fees that the wallet states after the review of the engine", () => {
+    const { page, update } = renderForm({
+      ...yes,
+      tradeCapacityPreview: book(400),
+      review: (shares) => (shares > 0 ? reviewed(shares * 400) : null),
+    });
+
+    press("1", "0", "0");
+
+    // The engine reviewed 250 shares at 100 sats. The wallet has not stated its fees yet.
+    expect(page.amount).toBe(250);
+
+    update({ tradeFeeFacts: fees, feeConsentCurrent: true });
+
+    // 15 sats of fees: 85 sats pay 212 shares.
+    expect(page.amount).toBe(212);
+    const asked = page.amounts.length;
+
+    // The wallet reads the fees of the smaller order. Its price alone is below the typed sats.
+    update({});
+    update({ tradeFeeFacts: fees, feeConsentCurrent: true });
+
+    expect(page.amounts.length).toBe(asked);
+    expect(page.amount).toBe(212);
+    expect(confirm()).toHaveTextContent("Buy 100 sats of YES");
+  });
+
+  it("finds the largest order that the typed sats pay when each share costs more than the last", () => {
+    // The first share costs 0.4 sats, and each share 0.002 sats more than the one before.
+    const cost = (shares: number) => shares * 400 + shares * shares;
+    const { page } = renderForm({
+      ...yes,
+      ...free,
+      tradeCapacityPreview: book(400),
+      review: (shares) => (shares > 0 ? reviewed(cost(shares)) : null),
+    });
+    press("1", "0");
+    const before = page.amounts.length;
+
+    press("0");
+
+    expect(cost(page.amount)).toBeLessThanOrEqual(100_000);
+    expect(cost(page.amount + 1)).toBeGreaterThan(100_000);
+    // The shares at the best price, one step down, and three steps up.
+    expect(page.amounts.slice(before)).toEqual([250, 153, 172, 173, 174]);
+    expect(spendInput()).toHaveValue("100");
+  });
+
+  it("orders no more than the book gives, and names the payment of that order on the button", () => {
+    const { page } = renderForm({
+      ...yes,
+      tradeCapacityPreview: book(400, 100),
+      ...reviewAt(400),
+    });
+
+    press("1", "0", "0", "0");
+
+    // 100 shares at 0.4 sats and 15 sats of fees.
+    expect(page.amount).toBe(100);
+    expect(spendInput()).toHaveValue("1,000");
+    expect(confirm()).toHaveTextContent("Buy 55 sats of YES");
+    expect(confirm()).toBeEnabled();
+  });
+
+  it("counts the typed sats again for the other side when the book states its price", () => {
+    const no = { side: "no" } as const;
+    const { page, update } = renderForm({ ...yes, tradeCapacityPreview: book(800) });
+    press("1", "0", "0");
+    expect(page.amount).toBe(125);
+
+    // The price of NO comes a moment after the choice.
+    update({ tradeSelection: no, tradeCapacityPreview: null });
+    expect(page.amount).toBe(125);
+
+    update({ tradeSelection: no, tradeCapacityPreview: book(200) });
+    expect(page.amount).toBe(500);
+    expect(spendInput()).toHaveValue("100");
+  });
+
+  it("counts the typed sats again for another outcome of the same market", () => {
+    const of = (outcomeId: string) => ({ side: "yes", outcomeId }) as const;
+    const { page, update } = renderForm({
+      market: categoricalMarket,
+      start: { selection: of("outcome-0") },
+      tradeCapacityPreview: book(500),
+    });
+    press("1", "0", "0");
+    expect(page.amount).toBe(200);
+
+    update({ tradeSelection: of("outcome-1"), tradeCapacityPreview: book(250) });
+
+    expect(page.amount).toBe(400);
+  });
+
+  it("ends at no share when the one share of the typed sats costs more than them", () => {
+    const { page } = renderForm({
+      market: { ...yesNoMarket, divisibility: 1_000_000 },
+      start: yes.start,
+      // Without a wallet the review has no fees. One share of 1,000 sats costs 401 sats.
+      walletReady: false,
+      tradeCapacityPreview: book(400),
+      review: (shares) => (shares > 0 ? reviewed(shares * 401_000) : null),
+    });
+
+    press("4", "0", "0");
+
+    expect(page.amounts).toEqual([1, 0]);
+    expect(screen.getByTestId("trade-spend-minimum")).toHaveTextContent(
+      "The smallest order is 401 sats.",
+    );
+  });
+
+  it("says that the price is unavailable when the book did not answer, and reads it again", () => {
+    const refresh = vi.fn();
+    renderForm({
+      ...yes,
+      tradeCapacityPreview: {
+        status: "error",
+        requestKey: "capacity-request",
+        response: null,
+        retryAfterSeconds: null,
+        refresh,
+      },
+    });
+
+    press("5", "0");
+
+    expect(confirm()).toHaveTextContent("Price unavailable");
+    fireEvent.click(screen.getByTestId("fok-preview-retry"));
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("states the sats of the review after a switch from shares while the book has no price", () => {
+    useOrderUnitStore.setState({ unit: "shares" });
+    const { page } = renderForm({ ...yes, tradeCapacityPreview: null, ...reviewAt(400) });
+    press("2", "5", "0");
+
+    fireEvent.click(unitSwitch());
+
+    // 250 shares at 0.4 sats and 15 sats of fees.
+    expect(spendInput()).toHaveValue("115");
+    expect(page.amount).toBe(250);
+  });
+
+  it("follows a lower review of the shares that the person kept at the switch", () => {
+    useOrderUnitStore.setState({ unit: "shares" });
+    const { page, update } = renderForm({ ...yes, tradeCapacityPreview: null, ...reviewAt(400) });
+    press("2", "5", "0");
+    fireEvent.click(unitSwitch());
+    expect(spendInput()).toHaveValue("115");
+
+    update({ ...reviewAt(380) });
+
+    // 250 shares at 0.38 sats and 15 sats of fees.
+    expect(spendInput()).toHaveValue("110");
+    expect(page.amount).toBe(250);
+    expect(confirm()).toHaveTextContent("Buy 110 sats of YES");
+  });
+
+  it("starts a purchase in sats empty after a sale in a wide window", () => {
+    const { page } = renderForm({
+      sheet: false,
+      market: yesNoMarket,
+      start: { side: "Sell", selection: { side: "yes" }, amount: 50 },
+      sellHoldings: holdings({ Yes: 100_000 }),
+      tradeCapacityPreview: book(400),
+    });
+
+    fireEvent.click(screen.getByTestId("trade-tab-buy"));
+
+    expect(page.amount).toBe(0);
+    expect(spendInput()).toHaveValue("");
+  });
+
+  it("names the other amount of the switch for a screen reader", () => {
+    renderForm({ ...yes, tradeCapacityPreview: book(400) });
+    press("1", "0", "0");
+
+    expect(unitSwitch()).toHaveAccessibleName("250 shares. Switch between sats and shares");
+  });
+
+  it("counts the fees of the wallet against the typed sats, and names the payment on the button", () => {
+    const { page } = renderForm({ ...yes, tradeCapacityPreview: book(400), ...reviewAt(400) });
+
+    press("1", "0", "0");
+
+    // 212 shares at 0.4 sats and 15 sats of fees: 99.8 sats.
+    expect(page.amount).toBe(212);
+    expect(confirm()).toHaveTextContent("Buy 100 sats of YES");
+    expect(confirm()).toBeEnabled();
+  });
+
+  it("says that the amount waits for the price, and that a book without an offer has none", () => {
+    const { update } = renderForm({ ...yes, tradeCapacityPreview: null });
+    press("5", "0");
+    expect(confirm()).toHaveTextContent("Checking the current market preview...");
+
+    update({ tradeCapacityPreview: book(null) });
+    expect(confirm()).toHaveTextContent("Price unavailable");
+
+    update({ tradeCapacityPreview: book(500) });
+    expect(unitSwitch()).toHaveTextContent("100 shares");
+  });
+
+  it("says the smallest order when the typed sats buy no share", () => {
+    const { page } = renderForm({ ...yes, tradeCapacityPreview: book(999) });
+    fireEvent.change(spendInput(), { target: { value: "0" } });
+    expect(page.amount).toBe(0);
+
+    const { page: other } = renderForm({
+      market: { ...yesNoMarket, divisibility: 1_000_000 },
+      start: yes.start,
+      tradeCapacityPreview: book(400),
+    });
+    fireEvent.change(screen.getAllByTestId("trade-spend-input")[1], { target: { value: "300" } });
+    // One share of 1,000 sats costs 400 sats.
+    expect(other.amount).toBe(0);
+    expect(screen.getByTestId("trade-spend-minimum")).toHaveTextContent(
+      "The smallest order is 400 sats.",
+    );
+  });
+
+  it("switches to shares with the shares of the order, and back with their price", () => {
+    const { page } = renderForm({ ...yes, tradeCapacityPreview: book(400) });
+    press("1", "0", "0");
+
+    fireEvent.click(unitSwitch());
+
+    expect(useOrderUnitStore.getState().unit).toBe("shares");
+    expect(sharesInput()).toHaveValue("250");
+    expect(screen.queryByTestId("trade-spend-input")).not.toBeInTheDocument();
+    expect(unitSwitch()).toHaveTextContent("100 sats");
+
+    press("0");
+    expect(page.amount).toBe(2_500);
+    expect(unitSwitch()).toHaveTextContent("1,000 sats");
+
+    fireEvent.click(unitSwitch());
+
+    expect(useOrderUnitStore.getState().unit).toBe("sats");
+    expect(page.amount).toBe(2_500);
+    expect(spendInput()).toHaveValue("1,000");
+    expect(unitSwitch()).toHaveTextContent("2,500 shares");
+  });
+
+  it("offers no other unit for a Futures purchase and for a sale", () => {
+    renderForm();
+    expect(screen.queryByTestId("trade-unit-switch")).not.toBeInTheDocument();
+    expect(spendInput()).toBeInTheDocument();
+    cleanup();
+
+    renderForm({
+      market: yesNoMarket,
+      start: { selection: { side: "yes" }, side: "Sell" },
+      sellHoldings: holdings({ Yes: 5_000 }),
+    });
+    expect(screen.getByTestId("trade-sell-slider")).toBeInTheDocument();
+    expect(screen.queryByTestId("trade-unit-switch")).not.toBeInTheDocument();
   });
 });
 

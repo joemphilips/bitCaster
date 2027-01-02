@@ -1178,12 +1178,59 @@ describe("MarketDetail on a phone: the actions and the order sheet", () => {
 
     close();
 
-    // The form shows the progress of the order, its stop and its result.
+    // The form shows the progress of the order and its stop.
     expectSheetOpen();
 
     view.rerender(page());
     close();
     expectSheetClosed();
+  });
+
+  it("closes the sheet when the engine accepts the order, and only then", () => {
+    const view = render(page());
+    fireEvent.click(screen.getByTestId("market-action-yes"));
+    view.rerender(page({ isTradeSubmitting: true }));
+    expectSheetOpen();
+
+    // An order that the engine refused, or that ended without a trade, keeps the form.
+    view.rerender(page());
+    expectSheetOpen();
+
+    view.rerender(page({ isTradeSubmitting: true }));
+    view.rerender(page({ acceptedOrderId: "order-1" }));
+    expectSheetClosed();
+    expect(screen.getByTestId("market-actions")).toBeInTheDocument();
+
+    // The same order closes no later sheet.
+    fireEvent.click(screen.getByTestId("market-action-no"));
+    view.rerender(page({ acceptedOrderId: "order-1" }));
+    expectSheetOpen();
+  });
+
+  it("shows the purchase actions again after an accepted sale", () => {
+    const onTradeSideChange = vi.fn();
+    const view = render(page({ tradeSide: "Sell", onTradeSideChange }));
+    fireEvent.click(screen.getByTestId("market-action-yes"));
+    onTradeSideChange.mockClear();
+
+    view.rerender(
+      page({ tradeSide: "Sell", tradeTab: "Sell", onTradeSideChange, acceptedOrderId: "order-2" }),
+    );
+
+    expectSheetClosed();
+    expect(onTradeSideChange).toHaveBeenCalledWith("Buy");
+  });
+
+  it("keeps the Sell tab of a wide window when the engine accepts a sale", () => {
+    wideWindow();
+    const onTradeSideChange = vi.fn();
+    const sale = { tradeSide: "Sell", tradeTab: "Sell", onTradeSideChange } as const;
+    const view = render(page(sale));
+
+    view.rerender(page({ ...sale, acceptedOrderId: "order-3" }));
+
+    // No sheet is shown there, so nothing closes and the form keeps its tab.
+    expect(onTradeSideChange).not.toHaveBeenCalled();
   });
 
   it("opens the sheet for an order that another part of the app asks for", () => {
