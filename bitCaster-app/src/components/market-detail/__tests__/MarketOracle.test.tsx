@@ -105,6 +105,16 @@ describe("MarketOracle", () => {
     expect(await screen.findByText("bitCaster")).toBeInTheDocument();
     expect(screen.queryByText("Identity unknown")).not.toBeInTheDocument();
     expect(screen.queryByText(shortOracleNpub)).not.toBeInTheDocument();
+    // Our mark stands in place of the icon that is generated from a key.
+    expect(screen.getByTestId("oracle-bitcaster-mark")).toBeInTheDocument();
+    expect(screen.queryByTestId("default-profile-icon")).not.toBeInTheDocument();
+  });
+
+  it("keeps the generated icon for the oracle of a market that a user created", async () => {
+    renderOracle(makeMarket());
+
+    expect(await screen.findByTestId("default-profile-icon")).toBeInTheDocument();
+    expect(screen.queryByTestId("oracle-bitcaster-mark")).not.toBeInTheDocument();
   });
 
   it("reports success only after the oracle clipboard write completes", async () => {

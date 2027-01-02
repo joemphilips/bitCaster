@@ -9,6 +9,7 @@ import {
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import { CopyNpubButton } from "@/components/shared/CopyNpubButton";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
+import { BitCasterMark } from "@/components/shell/BitCasterLogo";
 import { useAbortableLoad } from "@/hooks/useAbortableLoad";
 import { fetchPublicNostrProfile } from "@/lib/nostr";
 
@@ -34,14 +35,22 @@ export function MarketOracle({ market }: { market: MarketDetail }) {
     MAX_NOSTR_PROFILE_NAME_CHARACTERS,
     { singleLine: true },
   );
-  // Only our own oracle makes numeric markets. Its key has no Nostr profile.
+  // Only our own oracle makes numeric markets. Its key has no Nostr profile, so the row
+  // shows our name and our mark.
   const oracleName = profileName || (market.type === "numeric" ? "bitCaster" : "");
   const oracleLabel =
     oracleName || (oracleNpub ? formatShortNpub(oracleNpub) : t("market.oraclePubkeyUnavailable"));
 
   const identity = (
     <>
-      {oracleHex ? (
+      {market.type === "numeric" && !oracleProfile?.avatar ? (
+        <span
+          data-testid="oracle-bitcaster-mark"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-slate-900 ring-1 ring-slate-200 dark:bg-slate-800 dark:text-white dark:ring-white/10"
+        >
+          <BitCasterMark className="h-7 w-7" />
+        </span>
+      ) : oracleHex ? (
         <DefaultProfileIcon
           pubkey={oracleHex}
           loading={profile.status === "loading"}
