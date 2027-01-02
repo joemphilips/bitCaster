@@ -464,13 +464,13 @@ describe("Portfolio", () => {
   });
 
   describe("Full Dashboard", () => {
-    it("shows the balance with its chart, then deposit and withdraw, then the tabs", () => {
+    it("shows the balance, then deposit and withdraw, then the chart ranges, then the tabs", () => {
       renderPortfolio();
       const order = (first: Element, second: Element) =>
         first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING;
       const deposit = screen.getByRole("button", { name: "Deposit" });
       const tabs = screen.getByTestId("portfolio-tabs");
-      expect(order(screen.getByRole("button", { name: "1W" }), deposit)).toBeTruthy();
+      expect(order(deposit, screen.getByRole("button", { name: "1W" }))).toBeTruthy();
       expect(order(deposit, screen.getByRole("button", { name: "Withdraw" }))).toBeTruthy();
       expect(order(deposit, tabs)).toBeTruthy();
       for (const name of ["Positions", "Funds", "Activity"])

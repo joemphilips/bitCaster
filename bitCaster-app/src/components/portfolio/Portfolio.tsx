@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import type { PortfolioProps } from "@/types/portfolio";
 import { PLChart } from "./PLChart";
 import { StatsRow, shownTotalValueKnown } from "./StatsRow";
@@ -140,6 +141,10 @@ function LoadMoreAssets({
   );
 }
 
+// Deposit and withdraw under the balance. The arrows are those of the activity rows.
+const WALLET_ACTION =
+  "inline-flex h-11 items-center justify-center gap-1.5 rounded-full px-5 text-sm font-semibold transition-[transform,background-color] duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-950 sm:min-w-36";
+
 export function Portfolio(props: PortfolioProps) {
   const { t } = useTranslation();
   const [mainTab, setMainTab] = useState<MainTab>("positions");
@@ -227,6 +232,26 @@ export function Portfolio(props: PortfolioProps) {
           totalValueLoading={props.stats.totalValueLoading}
           loading={props.plChartLoading}
           onTimeRangeChange={props.onTimeRangeChange}
+          actions={
+            <div className="mb-4 grid grid-cols-2 gap-2 sm:flex sm:gap-3">
+              <button
+                type="button"
+                onClick={() => props.onDeposit?.()}
+                className={`${WALLET_ACTION} bg-blue-600 text-white hover:bg-blue-500`}
+              >
+                <ArrowDownLeft aria-hidden="true" className="size-4" />
+                {t("common.deposit")}
+              </button>
+              <button
+                type="button"
+                onClick={() => props.onWithdraw?.()}
+                className={`${WALLET_ACTION} bg-slate-100 text-slate-900 hover:bg-slate-200 dark:bg-white/10 dark:text-white dark:hover:bg-white/15`}
+              >
+                <ArrowUpRight aria-hidden="true" className="size-4" />
+                {t("common.withdraw")}
+              </button>
+            </div>
+          }
         />
         {/* The unavailable notice already says that the kept estimate can be old. */}
         {props.monitoring?.stale && !props.monitoring.error && (
@@ -234,22 +259,6 @@ export function Portfolio(props: PortfolioProps) {
             {t("portfolio.monitoringStale")}
           </p>
         )}
-      </div>
-
-      {/* Deposit / Withdraw Buttons */}
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          onClick={() => props.onDeposit?.()}
-          className="py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors"
-        >
-          {t("common.deposit")}
-        </button>
-        <button
-          onClick={() => props.onWithdraw?.()}
-          className="py-3 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-900 font-semibold transition-colors dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700"
-        >
-          {t("common.withdraw")}
-        </button>
       </div>
 
       <StatsRow
