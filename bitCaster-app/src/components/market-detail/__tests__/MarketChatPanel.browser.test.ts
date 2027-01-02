@@ -29,13 +29,16 @@ vi.mock("@/lib/marketChatRoom", async () => {
   };
 });
 vi.mock("@/lib/usePublicCommentProfiles", () => ({ usePublicCommentProfiles: () => new Map() }));
+// The wallet of a test holds this many shares of each side.
+const held = vi.hoisted(() => ({ shares: 0 }));
 // A fixed-height stand-in keeps the column taller than a short viewport.
 vi.mock("../TradingPanel", async () => {
   const { createElement: h } = await import("react");
   return {
     TradingPanel: () => h("div", { style: { height: "520px" } }, "Trade"),
     // The actions of a phone ask for the shares that the wallet can sell.
-    sellOutcomeAvailability: () => ({ status: "unavailable" }),
+    sellOutcomeAvailability: () =>
+      held.shares > 0 ? { status: "available", shares: held.shares } : { status: "unavailable" },
   };
 });
 vi.mock("../MarketHeader", () => ({ MarketHeader: () => null }));
@@ -102,6 +105,7 @@ afterEach(() => {
   host?.remove();
   host = undefined;
   document.documentElement.classList.remove("dark");
+  held.shares = 0;
 });
 
 async function renderMarketPage(width: number, height: number) {
@@ -379,3 +383,46 @@ it.each([
     expect(style.boxShadow).not.toBe("none");
   },
 );
+
+// A position adds a second row to the bar of the actions.
+it.each([
+  { size: "a phone", width: 390, height: 844, shares: 0 },
+  { size: "a phone", width: 390, height: 844, shares: 3 },
+  { size: "a tablet", width: 800, height: 1000, shares: 0 },
+  { size: "a tablet", width: 800, height: 1000, shares: 3 },
+])(
+  "keeps the focused composer of $size above the market actions with $shares shares held",
+  async ({ width, height, shares }) => {
+    held.shares = shares;
+    setRoom(40);
+    await renderMarketPage(width, height);
+    // The shell keeps the room of its navigation at the end of a phone's page.
+    host!.className = "pb-[calc(var(--shell-nav-space)+1rem)] md:pb-0";
+    // Content above the page keeps the composer below the first screen.
+    host!.style.paddingTop = "900px";
+    pageTab("chat").click();
+    const composer = host!.querySelector<HTMLInputElement>('input[aria-label="Chat message"]')!;
+    await expect.poll(() => inPage(composer)).toBe(true);
+    const actions = host!.querySelector<HTMLElement>('[data-testid="market-actions"]')!;
+    expect(host!.querySelector('[data-testid="market-position-yes"]') !== null).toBe(shares > 0);
+    // The bar has come to rest and has stated its height, less its see-through edge of 16 px.
+    await Promise.all(actions.getAnimations().map((animation) => animation.finished));
+    await expect
+      .poll(() => document.documentElement.style.getPropertyValue("--page-actions-space"))
+      .toBe(`${actions.offsetHeight - 16}px`);
+    composer.focus({ preventScroll: true });
+    // The end of the composer goes as near to the end of the window as its margin allows.
+    composer.scrollIntoView({ block: "end", behavior: "instant" });
+    await frame();
+    expect(composer.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      actions.getBoundingClientRect().top + 16,
+    );
+  },
+);
+
+it("gives the composer of a wide window no scroll margin", async () => {
+  setRoom(40);
+  await renderMarketPage(1024, 700);
+  const composer = host!.querySelector<HTMLInputElement>('input[aria-label="Chat message"]')!;
+  expect(getComputedStyle(composer).scrollMarginBottom).toBe("0px");
+});

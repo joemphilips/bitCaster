@@ -454,9 +454,10 @@ export function MarketChatPanel({
             placeholder={t("chat.placeholder")}
             aria-invalid={textError ? "true" : "false"}
             aria-describedby={textError ? errorId : undefined}
-            // Focus scrolls the input, not the form, into view. The margin keeps
-            // it above the phone's floating navigation with a small gap.
-            className={`min-w-0 flex-1 scroll-mb-[calc(var(--shell-nav-space)+0.5rem)] rounded-lg border md:scroll-mb-0 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
+            // Focus scrolls the input, not the form, into view. The margin keeps the
+            // focused input above the market actions. Without that bar it keeps the room
+            // of the phone's floating navigation.
+            className={`min-w-0 flex-1 scroll-mb-[calc(var(--page-actions-space,var(--shell-nav-space))+0.5rem)] rounded-lg border lg:scroll-mb-0 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
               textError ? "border-red-400" : "border-slate-200 dark:border-slate-700"
             }`}
           />
