@@ -602,7 +602,9 @@ describe("Portfolio", () => {
       const notice = screen
         .getAllByRole("status")
         .find((element) => element.textContent?.includes("Log in with Nostr to see"));
-      expect(notice).toHaveTextContent("Log in with Nostr to see the value of your positions.");
+      expect(notice).toHaveTextContent(
+        "Log in with Nostr to see the current value of the tokens you hold.",
+      );
       expect(screen.queryByText(/Could not load the value/)).not.toBeInTheDocument();
       // The button below the notice is the one login action on the page.
       expect(within(notice!).queryByRole("button")).not.toBeInTheDocument();
@@ -619,7 +621,7 @@ describe("Portfolio", () => {
         .getAllByRole("status")
         .find((element) => element.textContent?.includes("Could not load"));
       expect(notice).toHaveTextContent(
-        "Could not load the value of your positions. This page shows only this browser's wallet.",
+        "Could not load the current value of the tokens you hold. This page shows only this browser's wallet.",
       );
       expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
       expect(screen.queryByText(/Log in with Nostr to see/)).not.toBeInTheDocument();

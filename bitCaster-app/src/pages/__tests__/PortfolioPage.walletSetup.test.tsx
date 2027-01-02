@@ -124,7 +124,7 @@ describe("PortfolioPage wallet setup", () => {
       expect(screen.queryByRole("button", { name: "Log in with Nostr" }) !== null).toBe(
         status === "disconnected",
       );
-      expect(screen.queryByText(/Log in with Nostr to see the value/) !== null).toBe(
+      expect(screen.queryByText(/Log in with Nostr to see the current value/) !== null).toBe(
         status === "disconnected",
       );
       expect(screen.queryByText(/Connecting to Nostr/) !== null).toBe(status === "connecting");
