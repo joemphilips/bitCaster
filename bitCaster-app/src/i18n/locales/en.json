@@ -1133,7 +1133,7 @@
     "resumeCreation": "Try again",
     "discardCreation": "Discard this market",
     "creationOtherCreator": "This creation belongs to Nostr ID {{npub}}. Switch to that ID to resume it.",
-    "creationOracleKeyConflict": "This browser keeps oracle data of another Nostr ID. Switch back to that ID to create a market here.",
+    "creationOracleKeyConflict": "This browser keeps oracle data of another Nostr ID. Log in with that Nostr ID to create a market here.",
     "creationResumeRequired": "Resume the saved creation before starting another market.",
     "creationIncompleteError": "The market could not be listed. Try again in a few minutes.",
     "creationAnnouncementRelayUnavailable": "No Nostr relay accepted the announcement of your market. Check your relays in Settings, or try again in a few minutes.",
