@@ -575,7 +575,7 @@ describe("Portfolio", () => {
         expect(notice).not.toHaveTextContent(/last successful/);
         if (error) expect(notice).not.toHaveTextContent("Loading…");
         else expect(notice).toHaveTextContent("Loading…");
-        expect(notice).not.toHaveTextContent("only this browser's wallet");
+        expect(notice).not.toHaveTextContent("only the information in this browser's wallet");
         if (error) expect(notice).toHaveTextContent("Portfolio monitoring is unavailable.");
       },
     );
@@ -621,7 +621,7 @@ describe("Portfolio", () => {
         .getAllByRole("status")
         .find((element) => element.textContent?.includes("Could not load"));
       expect(notice).toHaveTextContent(
-        "Could not load the current value of the tokens you hold. This page shows only this browser's wallet.",
+        "Could not load the current value of the tokens you hold. This page shows only the information in this browser's wallet.",
       );
       expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
       expect(screen.queryByText(/Log in with Nostr to see/)).not.toBeInTheDocument();

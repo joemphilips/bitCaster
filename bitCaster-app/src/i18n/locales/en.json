@@ -673,7 +673,7 @@
     "loadingMoreAssets": "Loading…",
     "assetPageUnavailable": "More portfolio assets are unavailable. Current rows are shown.",
     "dismissAssetPageError": "Dismiss asset page error",
-    "monitoringUnavailable": "Could not load the current value of the tokens you hold. This page shows only this browser's wallet.",
+    "monitoringUnavailable": "Could not load the current value of the tokens you hold. This page shows only the information in this browser's wallet.",
     "monitoringLoginRequired": "Log in with Nostr to see the current value of the tokens you hold.",
     "dismissMonitoringError": "Dismiss portfolio monitoring error",
     "myMarkets": "My Markets ({{count}})",
