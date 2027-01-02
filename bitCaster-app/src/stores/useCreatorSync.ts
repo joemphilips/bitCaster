@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  creatorMarketsOf,
   fetchNip78CreatorMarkets,
   publishNip78CreatorMarkets,
   publicCreatorMarketsEqual,
@@ -17,11 +18,8 @@ const PUBLISH_DEBOUNCE_MS = 800;
  * `creator-markets` event on Nostr relays. Only active while an nsec-backed
  * Nostr identity is configured.
  *
- *  - On mount: fetch the remote set and merge it with the local set (most
- *    recent `createdAt` wins for duplicates). Publish back if the local set
- *    had entries missing from the remote.
- *  - On any subsequent local change: publish the updated set, debounced so
- *    rapid wizard completions collapse into a single relay round-trip.
+ * Merge and publish only markets announced by this identity. Replace mixed
+ * relay lists on initial sync and debounce subsequent public changes.
  *
  * Mount this once at the application root, alongside `useBookmarkSync`.
  */
@@ -63,11 +61,10 @@ export function useCreatorSync(): void {
       }
       if (cancelled) return;
 
-      const local = await mergeRemoteMarkets([]);
+      const local = creatorMarketsOf(await mergeRemoteMarkets([]), keys.publicKey);
       if (cancelled) return;
       if (remote === null) {
-        // No remote state — seed the relay with whatever we have locally.
-        lastPublished.current = [...local];
+        lastPublished.current = local;
         setInitialSyncDone(true);
         if (local.length > 0) {
           await publishNip78CreatorMarkets(keys.privateKeyHex, local, options).catch(() => {});
@@ -75,14 +72,19 @@ export function useCreatorSync(): void {
         return;
       }
 
-      const merged = await mergeRemoteMarkets(remote);
+      const ownRemote = creatorMarketsOf(remote, keys.publicKey);
+      const merged = creatorMarketsOf(await mergeRemoteMarkets(ownRemote), keys.publicKey);
       if (cancelled) return;
       lastPublished.current = merged;
       setInitialSyncDone(true);
 
-      const remoteIds = new Set(remote.map((m) => m.conditionId));
+      const remoteIds = new Set(ownRemote.map((m) => m.conditionId));
       const remoteHasAll = local.every((m) => remoteIds.has(m.conditionId));
-      if (!remoteHasAll || !publicCreatorMarketsEqual(remote, merged)) {
+      if (
+        ownRemote.length !== remote.length ||
+        !remoteHasAll ||
+        !publicCreatorMarketsEqual(ownRemote, merged)
+      ) {
         await publishNip78CreatorMarkets(keys.privateKeyHex, merged, options).catch(() => {});
       }
     };
@@ -103,9 +105,9 @@ export function useCreatorSync(): void {
     if (nostrSignerMode !== "nsec" || !initialSyncDone || relays.length === 0) return;
     const keys = keysRef.current;
     if (!keys) return;
-    if (lastPublished.current && publicCreatorMarketsEqual(lastPublished.current, markets)) return;
+    const snapshot = creatorMarketsOf(markets, keys.publicKey);
+    if (lastPublished.current && publicCreatorMarketsEqual(lastPublished.current, snapshot)) return;
 
-    const snapshot = [...markets];
     const controller = new AbortController();
     const handle = setTimeout(() => {
       lastPublished.current = snapshot;
