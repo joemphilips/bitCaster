@@ -402,7 +402,7 @@ describe("MarketDiscovery", () => {
     warning.mockRestore();
   });
 
-  it("renders SortBar (Row 1), TagBar (Row 2), and market grid", () => {
+  it("renders the sort, the categories and the market grid", () => {
     render(
       <MarketDiscovery
         categoryTags={testCategoryTags}
@@ -413,12 +413,10 @@ describe("MarketDiscovery", () => {
       />,
     );
 
-    // Row 1 — sort buttons live in their own bar
     expect(screen.getByTestId("market-sort-trending")).toBeInTheDocument();
     expect(screen.getByTestId("market-sort-popular")).toBeInTheDocument();
     expect(screen.getByTestId("market-sort-new")).toBeInTheDocument();
 
-    // Row 2 — category tags
     expect(screen.getByText("Sports")).toBeInTheDocument();
 
     // Cards rendered
@@ -529,7 +527,7 @@ describe("MarketDiscovery", () => {
     expect(row).toContainElement(sportsChip);
   });
 
-  it("stacks discovery controls on mobile and keeps tags in their own scroll lane", () => {
+  it("keeps sort and categories in one scroll lane, and the filter switch outside it", () => {
     render(
       <MarketDiscovery
         categoryTags={testCategoryTags}
@@ -540,10 +538,18 @@ describe("MarketDiscovery", () => {
       />,
     );
 
-    expect(screen.getByTestId("market-discovery-bar")).toHaveClass("flex-col");
-    expect(screen.getByTestId("market-discovery-bar")).toHaveClass("md:flex-row");
+    const bar = screen.getByTestId("market-discovery-bar");
+    const lane = screen.getByTestId("market-tag-scroller");
+    // One line at every width: a phone does not put the sort above the categories.
+    expect(bar).not.toHaveClass("flex-col");
     expect(screen.getByTestId("market-tag-bar")).toHaveClass("min-w-0");
-    expect(screen.getByTestId("market-tag-scroller")).toHaveClass("overflow-x-auto");
+    expect(lane).toHaveClass("overflow-x-auto");
+    expect(lane).toContainElement(screen.getByTestId("market-sort-bar"));
+    expect(lane).toContainElement(screen.getByText("Sports").closest("button"));
+    // The switch stays in view while the chips scroll.
+    const filters = screen.getByTitle("Show filters");
+    expect(bar).toContainElement(filters);
+    expect(lane).not.toContainElement(filters);
   });
 
   it("forwards SortBar interactions to onSortChange (T4.2.a)", async () => {

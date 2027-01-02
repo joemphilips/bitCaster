@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
 import { MarketCard } from "../MarketCard";
@@ -224,5 +224,75 @@ describe("MarketCard", () => {
     await user.click(screen.getByText("Will BTC reach 100K?"));
 
     expect(onViewMarket).toHaveBeenCalledWith("mkt-1");
+  });
+  describe("on a phone", () => {
+    // One column of cards: the window is narrower than the first breakpoint.
+    function phone() {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query === "(max-width: 639px)",
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+      }));
+    }
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("is as tall as its content and shows the chance once, beside the title", async () => {
+      phone();
+      const user = userEvent.setup();
+      const onViewMarket = vi.fn();
+      render(<MarketCard market={yesNoMarket} onViewMarket={onViewMarket} />);
+
+      expect(screen.getByTestId("market-card-mkt-1").style.height).toBe("");
+      expect(screen.getAllByText("65.0%")).toHaveLength(1);
+      await user.click(screen.getByRole("button", { name: "Buy NO" }));
+      expect(onViewMarket).toHaveBeenCalledExactlyOnceWith("mkt-1", { side: "no" });
+    });
+
+    it("keeps the fixed height in a list of several columns", () => {
+      render(<MarketCard market={yesNoMarket} />);
+
+      expect(screen.getByTestId("market-card-mkt-1").style.height).toBe("280px");
+    });
+
+    it("shows the three most likely outcomes of a market with several, and counts the rest", async () => {
+      phone();
+      const user = userEvent.setup();
+      const onViewMarket = vi.fn();
+      render(
+        <MarketCard
+          market={{
+            ...categoricalMarket,
+            outcomes: [
+              ...categoricalMarket.outcomes,
+              { id: "d", label: "Team D", odds: null },
+              { id: "e", label: "Team E", odds: 5_000 },
+            ],
+          }}
+          onViewMarket={onViewMarket}
+        />,
+      );
+
+      const rows = within(screen.getByTestId("market-card-outcomes"));
+      expect(rows.getAllByText(/^Team /).map((label) => label.textContent)).toEqual([
+        "Team E",
+        "Team A",
+        "Team B",
+      ]);
+      expect(rows.getByText("+2")).toBeInTheDocument();
+      await user.click(rows.getAllByRole("button", { name: "YES" })[0]);
+      expect(onViewMarket).toHaveBeenCalledExactlyOnceWith("mkt-2", {
+        side: "yes",
+        outcomeId: "e",
+      });
+    });
+
+    it("shows no chance beside the title after the result", () => {
+      phone();
+      render(<MarketCard market={{ ...yesNoMarket, state: "closed", finalOutcome: "Yes" }} />);
+
+      expect(screen.queryByText("65.0%")).not.toBeInTheDocument();
+      expect(screen.getByText("YES")).toBeInTheDocument();
+    });
   });
 });

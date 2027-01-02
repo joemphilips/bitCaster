@@ -111,7 +111,8 @@ function PagerButton({ side, ariaLabel, onClick }: PagerButtonProps) {
       aria-label={ariaLabel}
       data-testid={`horizontal-pager-${side}`}
       onClick={onClick}
-      className={`absolute ${positionClass} top-1/2 -translate-y-1/2 z-10 w-8 h-8 bg-white dark:bg-slate-800 shadow-lg rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors border border-slate-200 dark:border-slate-700`}
+      // A finger moves the lane itself. The buttons are for a mouse.
+      className={`absolute ${positionClass} top-1/2 -translate-y-1/2 z-10 w-8 h-8 [@media(pointer:coarse)]:hidden bg-white dark:bg-slate-800 shadow-lg rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors border border-slate-200 dark:border-slate-700`}
     >
       <Icon className="w-5 h-5" />
     </button>
