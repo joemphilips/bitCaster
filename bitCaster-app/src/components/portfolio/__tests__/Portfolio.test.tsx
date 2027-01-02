@@ -469,10 +469,14 @@ describe("Portfolio", () => {
       const order = (first: Element, second: Element) =>
         first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING;
       const deposit = screen.getByRole("button", { name: "Deposit" });
+      const withdraw = screen.getByRole("button", { name: "Withdraw" });
       const tabs = screen.getByTestId("portfolio-tabs");
-      expect(order(deposit, screen.getByRole("button", { name: "1W" }))).toBeTruthy();
-      expect(order(deposit, screen.getByRole("button", { name: "Withdraw" }))).toBeTruthy();
-      expect(order(deposit, tabs)).toBeTruthy();
+      expect(order(deposit, withdraw)).toBeTruthy();
+      for (const name of ["1D", "1W", "1M", "ALL"]) {
+        const range = screen.getByRole("button", { name });
+        expect(order(withdraw, range)).toBeTruthy();
+        expect(order(range, tabs)).toBeTruthy();
+      }
       for (const name of ["Positions", "Funds", "Activity"])
         expect(within(tabs).getByRole("tab", { name })).toBeVisible();
       expect(order(tabs, screen.getByTestId("liked-markets"))).toBeTruthy();
@@ -605,7 +609,7 @@ describe("Portfolio", () => {
       expect(notice).toHaveTextContent(
         "Log in with Nostr to see the current value of the tokens you hold.",
       );
-      expect(screen.queryByText(/Could not load the value/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Could not load the current value/)).not.toBeInTheDocument();
       // The button below the notice is the one login action on the page.
       expect(within(notice!).queryByRole("button")).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Log in with Nostr" }));

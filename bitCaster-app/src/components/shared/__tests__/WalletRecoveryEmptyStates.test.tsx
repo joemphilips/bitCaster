@@ -836,7 +836,9 @@ describe("the wallet recovery status row", () => {
     );
 
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByText(/could not get the value of your positions/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Could not load the current value of the tokens you hold/),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the Japanese row text", async () => {

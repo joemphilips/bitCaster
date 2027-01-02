@@ -237,7 +237,7 @@ export function Portfolio(props: PortfolioProps) {
               <button
                 type="button"
                 onClick={() => props.onDeposit?.()}
-                className={`${WALLET_ACTION} bg-blue-600 text-white hover:bg-blue-500`}
+                className={`${WALLET_ACTION} bg-blue-600 text-white hover:bg-blue-700`}
               >
                 <ArrowDownLeft aria-hidden="true" className="size-4" />
                 {t("common.deposit")}
@@ -245,7 +245,7 @@ export function Portfolio(props: PortfolioProps) {
               <button
                 type="button"
                 onClick={() => props.onWithdraw?.()}
-                className={`${WALLET_ACTION} bg-slate-100 text-slate-900 hover:bg-slate-200 dark:bg-white/10 dark:text-white dark:hover:bg-white/15`}
+                className={`${WALLET_ACTION} bg-slate-200/70 text-slate-900 hover:bg-slate-300 dark:bg-white/10 dark:text-white dark:hover:bg-white/20`}
               >
                 <ArrowUpRight aria-hidden="true" className="size-4" />
                 {t("common.withdraw")}
