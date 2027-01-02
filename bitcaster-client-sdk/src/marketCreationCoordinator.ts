@@ -1,3 +1,4 @@
+import { MintError } from './ctfRegistration.ts'
 import {
   CreateMarketError,
   assertMarketCreationThumbnailPresence,
@@ -27,6 +28,7 @@ export type MarketCreationFeeReadiness = 'ready' | 'pending' | 'already-spent'
 export interface MarketCreationCoordinatorAdapters {
   readonly store: MarketCreationStore
   prepareFee(record: MarketCreationRecord): Promise<MarketCreationFeeReadiness>
+  reclaimFee?(record: MarketCreationRecord): Promise<void>
   confirmFee(record: MarketCreationRecord): Promise<void>
   publishAnnouncement(record: MarketCreationRecord): Promise<void>
   /** NULL means confirmed absence. Unavailable or malformed lookups must throw. */
@@ -108,10 +110,18 @@ async function ensureMintRegistration(
       throw new Error('Mint registration returned a different condition.')
   } catch (error) {
     const reconciled = await adapters.lookupMint(record)
-    if (reconciled === null) throw error
+    if (reconciled === null) {
+      if (record.registration.feeOperationRef && isRegistrationFeeRefusal(error))
+        await adapters.reclaimFee?.(record)
+      throw error
+    }
     assertMintRegistrationMatches(reconciled, record)
   }
   return true
+}
+
+export function isRegistrationFeeRefusal(error: unknown): boolean {
+  return error instanceof MintError && error.code === 13044
 }
 
 async function createOrRecoverEngine(
@@ -205,7 +215,14 @@ function assertStoredCreation(
 
 export function assertMintRegistrationMatches(
   value: unknown,
-  record: MarketCreationPreparation,
+  record: {
+    metadata: MarketCreationPreparation['metadata']
+    announcement: Pick<
+      MarketCreationPreparation['announcement'],
+      'conditionId' | 'announcementTlvHex'
+    >
+    registration: Pick<MarketCreationPreparation['registration'], 'outcomeCollections'>
+  },
 ): void {
   if (value === null || typeof value !== 'object')
     throw new Error('Mint registration lookup is invalid.')
@@ -274,7 +291,13 @@ export async function readMarketCreationMintRegistration(
       (error as { code?: unknown }).code === 13021
     )
       return null
-    throw new Error('Mint registration lookup is unavailable.')
+    const code = (error as { code?: number } | null)?.code
+    throw new MintError(
+      code && Number.isSafeInteger(code) && code !== 13021 ? code : response.status,
+      'Mint registration lookup is unavailable.',
+    )
   }
-  return readAllocationBoundedJsonResponse(response, 1024 * 1024)
+  const condition = await readAllocationBoundedJsonResponse(response, 1024 * 1024)
+  if (condition === null) throw new Error('Mint registration lookup is invalid.')
+  return condition
 }

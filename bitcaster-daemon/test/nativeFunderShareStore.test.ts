@@ -38,7 +38,10 @@ import {
   storedPlan,
 } from '../../bitcaster-client-sdk/test/support/funderShareSequences.ts'
 import { createSeedRecoveryProfile } from './seedRecoveryTestSupport.ts'
-import { deriveDurableCustodyWalletId } from '@bitcaster-market/client-sdk/durableCustody'
+import {
+  encodeBoundedDurableArtifact,
+  deriveDurableCustodyWalletId,
+} from '@bitcaster-market/client-sdk/durableCustody'
 import { cashOutFunderShare } from '@bitcaster-market/client-sdk/funderShareCashOut'
 import { createSeedRecoveryScanPolicy } from '@bitcaster-market/client-sdk/seedRecoveryScanPolicy'
 import {
@@ -900,9 +903,741 @@ test('a payment of the same seed that shares counters with the plan ends it, and
   assert.ok((await f.counter()) >= 4)
 })
 
-test('actual startup and both hub reconnects leave a pending share alone', async (t) => {
-  const f = await shareFixture(t, 'pending')
-  assert.equal((await f.run()).result.state, 'pending')
+const openAllocation = (page = 1, amountMsat = 1024) => ({
+  conditionId,
+  state: 'returning',
+  page,
+  amountMsat,
+  paidMsat: 1_000_000,
+})
+const statement = {
+  conditionId,
+  state: 'returned',
+  paidMsat: 1_000_000,
+  creditedMsat: 999_999,
+  returnedMsat: 1024,
+  keptMsat: 2,
+  completedAt: '2026-12-28T10:00:00Z',
+}
+type PageRequest = FunderSharePaymentRequest & { page: number }
+const conflict = (code: string, allocation?: unknown) =>
+  Response.json({ code: 'allocation-' + code, allocation }, { status: 409 })
+const uncertain = () => new Response(null, { status: 202 })
+const lost = () => {
+  throw new EngineFetchError('response lost')
+}
+const ok = (result: unknown) => ({ ok: true, result })
+const paidPage = (page = 1, amountMsat = 1024) => ok({ state: 'paid', page, amountMsat })
+const waiting = (page = 1) => ok({ state: 'pending', page })
+async function pagesFixture(t: test.TestContext, denominations = 11, ...ordinary: string[]) {
+  const f = await shareFixture(t, ...ordinary)
+  let active = 0
+  const keys = [first, second].map(({ root, input_fee_ppk, unit }) => {
+    const keys = mintDenominationKeys(
+      root,
+      Array.from({ length: denominations }, (_, i) => String(2 ** i)),
+    )
+    return {
+      keys,
+      root,
+      input_fee_ppk,
+      unit,
+      id: deriveKeysetId(keys, { unit, versionByte: 1, input_fee_ppk }),
+    }
+  })
+  const requests: PageRequest[] = []
+  const reads: string[] = []
+  const actions: ((req: PageRequest) => Response | Promise<Response>)[] = []
+  let mintCalls = 0
+  const mint = {
+    mintUrl: MINT_URL,
+    getKeySets: async () => ({ keysets: keys.map((k, i) => ({ ...k, active: active === i })) }),
+    getKeys: async (id: string) => ({ keysets: keys.filter((k) => k.id === id) }),
+  }
+  const receipt = ({ page, outputs }: PageRequest) => ({
+    conditionId,
+    page,
+    amountMsat: outputs.reduce((n, o) => n + o.amount, 0),
+    outputs: outputs
+      .map(({ id, B_, amount }) => {
+        const key = mintDenominationPrivateKey(keys.find((k) => k.id === id)!.root, String(amount))
+        const point = pointFromHex(B_)
+        const { e, s } = createDLEQProof(point, key)
+        return {
+          id,
+          amount,
+          B_,
+          C_: createBlindSignature(point, key, id).C_.toHex(true),
+          dleq: { e: bytesToHex(e), s: bytesToHex(s) },
+        }
+      })
+      .reverse(),
+  })
+  const script = { get: () => Response.json(openAllocation()) }
+  const engine = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    authorization: () => 'Nostr test',
+    async fetchImpl(url, init) {
+      const path = new URL(String(url)).pathname
+      const base = '/api/v1/markets/' + conditionId + '/allocation'
+      if (path === base) {
+        reads.push(path)
+        return script.get()
+      }
+      assert.equal(path, base + '/return')
+      const request = JSON.parse(String(init?.body))
+      assert.deepEqual(Object.keys(request).sort(), ['outputs', 'page'])
+      requests.push(request)
+      const action = actions.shift()
+      return action ? action(request) : Response.json(receipt(request))
+    },
+  })
+  const deps = {
+    ...f.deps,
+    createEngineClient: () => engine,
+    createCashuMint: (url: string) => {
+      mintCalls++
+      assert.equal(url, MINT_URL)
+      return mint as Mint
+    },
+  }
+  const read = () => dispatch({ method: 'numeric.market', params: { conditionId } }, deps)
+  const collect = (page = 1) =>
+    dispatch({ method: 'numeric.collect', params: { conditionId, page } }, deps)
+  const balance = async () =>
+    (await dispatch({ method: 'wallet.balance' }, deps)).result.spendableMsat
+  return {
+    ...f,
+    keys,
+    actions,
+    reads,
+    requests,
+    receipt,
+    script,
+    read,
+    collect,
+    balance,
+    numericDeps: deps,
+    mintCalls: () => mintCalls,
+    rotate: () => (active = 1),
+    restart: async () => {
+      await f.restart()
+      deps.getCustodyFence = f.deps.getCustodyFence
+    },
+  }
+}
+
+test('numeric read bypasses catalogue and mint and distinguishes absence from failure', async (t) => {
+  const f = await pagesFixture(t)
+  const expected = (allocation: unknown, payment: unknown = null) =>
+    ok({ allocation, payment, openPage: null, unknownPages: [] })
+  assert.deepEqual(await f.read(), expected(openAllocation()))
+  f.script.get = () => new Response(null, { status: 404 })
+  assert.deepEqual(await f.read(), expected({ state: 'unregistered' }))
+  for (const get of [lost, () => new Response(null, { status: 503 }), () => Response.json({})]) {
+    f.script.get = get
+    const read = await f.read()
+    assert.equal(read.ok, false)
+    assert.ok(read.code)
+  }
+  const payment = {
+    transferId: '11111111-1111-1111-1111-111111111111',
+    deliveryState: 'delivery-pending',
+    createdAtMs: 25,
+    amountMsat: 6000,
+  }
+  f.numericDeps.marketFundingOps = {
+    head: async (input) => {
+      assert.equal(input.divisibility, 1_000_000)
+      assert.equal(input.conditionId, conditionId)
+      assert.equal(input.accountSubject, f.input.accountSubject)
+      return { ...payment, revision: 2, token: 'private' }
+    },
+  }
+  f.script.get = () => Response.json(statement)
+  assert.deepEqual(await f.read(), expected(statement, payment))
+  assert.equal(f.mintCalls(), 0)
+  assert.equal((await f.counts()).operations, 0)
+})
+
+test('numeric replay after loss before and after payment keeps exact request through statement', async (t) => {
+  const f = await pagesFixture(t)
+  let saved
+  f.actions.push(
+    lost,
+    (req) => {
+      saved = f.receipt(req)
+      return lost()
+    },
+    () => conflict('wrong-page', statement),
+    () => Response.json(saved),
+  )
+  assert.deepEqual(await f.collect(), waiting())
+  await f.restart()
+  const { openPage } = (await f.read()).result
+  assert.equal(openPage.page, 1)
+  assert.ok(openPage.createdAtMs > 0)
+  assert.deepEqual((await dispatch(list, f.deps)).result.unfinished, [])
+  assert.deepEqual((await dispatch({ method: 'wallet.operations', params: {} }, f.deps)).result, [])
+  assert.equal((await f.counts()).active, 0)
+  assert.equal(await f.balance(), 0)
+  const stored = await f.session.read((db) =>
+    db
+      .prepare(
+        'SELECT request_path,body FROM custody_operations JOIN custody_artifacts ON request_artifact_id=artifact_id',
+      )
+      .get(),
+  )
+  assert.equal(stored.request_path, '/api/v1/markets/' + conditionId + '/allocation/return')
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(stored.body)), f.requests[0])
+  f.script.get = () => Response.json(statement)
+  assert.deepEqual(await f.collect(), waiting())
+  await f.restart()
+  f.rotate()
+  assert.deepEqual(await f.collect(), paidPage())
+  await f.restart()
+  assert.deepEqual(await f.collect(), paidPage())
+  assert.equal(f.reads.length, 2)
+  assert.deepEqual(f.requests, Array(4).fill(f.requests[0]))
+  assert.equal(await f.balance(), 1024)
+  assert.equal((await readActivityRows(f.directory)).length, 1)
+  assert.equal((await f.read()).result.openPage, null)
+  selectMint('https://other.example')
+  assert.equal(await f.balance(), 0)
+})
+
+for (const count of [1, 2])
+  test('numeric pays once with ' + count + ' outputs', async (t) => {
+    const f = await pagesFixture(t)
+    const amount = 1024 * count
+    f.script.get = () => Response.json(openAllocation(1, amount))
+    assert.deepEqual(
+      await Promise.all([f.collect(), f.collect()]),
+      Array(2).fill(paidPage(1, amount)),
+    )
+    assert.equal(f.requests.length, 1)
+    assert.equal(f.requests[0].outputs.length, count)
+    assert.equal((await f.counts()).proofs, count)
+    assert.equal(await f.balance(), amount)
+  })
+
+test('numeric statement and late payment use no wallet operation', async (t) => {
+  const f = await pagesFixture(t)
+  const receiving = { conditionId, state: 'receiving', paidMsat: 1024 }
+  const none = { conditionId, state: 'none' }
+  const show = (allocation: unknown) => ok({ state: 'allocation', allocation })
+  f.script.get = () => Response.json(receiving)
+  assert.deepEqual(await f.collect(2), show(receiving))
+  f.actions.push(
+    () => Response.json(receiving, { status: 202 }),
+    () => Response.json(openAllocation()),
+    () => conflict('wrong-page', statement),
+    () => {
+      f.script.get = () => Response.json(none)
+      return conflict('none')
+    },
+  )
+  assert.deepEqual(await f.collect(), show(receiving))
+  assert.deepEqual(await f.collect(), show(openAllocation()))
+  assert.deepEqual(await f.collect(), show(statement))
+  assert.deepEqual(await f.collect(), show(none))
+  assert.deepEqual(await f.collect(), show(none))
+  f.script.get = () => Response.json(openAllocation(3, 0))
+  f.actions.push(() => Response.json(statement))
+  assert.deepEqual(await f.collect(2), show(openAllocation(3, 0)))
+  assert.deepEqual(await f.collect(3), show(statement))
+  assert.deepEqual(f.requests, [
+    ...Array(4).fill({ page: 1, outputs: [] }),
+    { page: 3, outputs: [] },
+  ])
+  assert.equal(f.mintCalls(), 0)
+  assert.equal((await f.counts()).operations, 0)
+})
+
+for (const [start, end] of [
+  [1024, 2048],
+  [2048, 1024],
+])
+  for (const winner of [0, 1]) {
+    test('numeric release ' + start + ' to ' + end + ' winner ' + winner, async (t) => {
+      const f = await pagesFixture(t)
+      f.script.get = () => Response.json(openAllocation(1, start))
+      f.actions.push(
+        lost,
+        () => {
+          f.script.get = () => Response.json(openAllocation(1, end))
+          return conflict('new-outputs-required')
+        },
+        () => conflict('new-outputs-required'),
+        () => Response.json(f.receipt(f.requests[winner * 2])),
+      )
+      assert.deepEqual(await f.collect(), waiting())
+      await f.restart()
+      f.rotate()
+      assert.deepEqual(await f.collect(), waiting())
+      assert.equal(f.requests.length, 3)
+      assert.deepEqual(f.requests[0], f.requests[1])
+      assert.equal(f.requests[2].outputs.length, end / 1024)
+      assert.equal(f.requests[2].outputs[0].id, f.keys[1].id)
+      assert.equal((await f.counts()).operations, 2)
+      await f.restart()
+      const amount = winner ? end : start
+      assert.deepEqual(await f.collect(), paidPage(1, amount))
+      assert.deepEqual(f.requests[3], f.requests[2])
+      await f.restart()
+      assert.deepEqual(await f.collect(), paidPage(1, amount))
+      assert.equal(await f.balance(), amount)
+      assert.deepEqual(
+        (await readActivityRows(f.directory)).map((r) => r.item.amountSubunits),
+        [amount],
+      )
+      assert.deepEqual((await f.read()).result.unknownPages, [])
+    })
+  }
+
+function foreign({ page, outputs }: PageRequest) {
+  return {
+    page,
+    outputs: outputs.map(({ amount, id }, i) => ({
+      id,
+      amount,
+      B_: OutputData.createSingleData(amount, id, 'other-' + page + '-' + i, 8n).blindedMessage.B_,
+    })),
+  }
+}
+test('numeric invalid receipts keep the plan and valid foreign signatures give no credit', async (t) => {
+  const f = await pagesFixture(t)
+  f.script.get = () => Response.json(openAllocation(1, 2048))
+  const corrupt = (receipt: ReturnType<typeof f.receipt>) => {
+    receipt.outputs[1].dleq.e = '0'.repeat(64)
+    return receipt
+  }
+  for (const transform of [
+    (req) => corrupt(f.receipt(req)),
+    (req) => corrupt(f.receipt(foreign(req))),
+    (req) => ({ ...f.receipt(req), page: 2 }),
+    (req) => ({ ...f.receipt(req), conditionId: 'b'.repeat(64) }),
+    (req) => ({ ...f.receipt(req), amountMsat: 2049 }),
+    (req) => {
+      const r = f.receipt(req)
+      r.outputs[1] = r.outputs[0]
+      return r
+    },
+  ]) {
+    f.actions.push((req) => Response.json(transform(req)))
+    assert.equal((await f.collect()).ok, false)
+    assert.equal((await f.counts()).proofs, 0)
+  }
+  assert.deepEqual(f.requests, Array(6).fill(f.requests[0]))
+  f.actions.push((req) => Response.json(f.receipt(foreign(req))))
+  const expected = ok({ state: 'paid-elsewhere', page: 1 })
+  assert.deepEqual(await f.collect(), expected)
+  await f.restart()
+  assert.deepEqual(await f.collect(), expected)
+  assert.equal(f.requests.length, 7)
+  const row = (await f.read()).result
+  assert.deepEqual(row.unknownPages, [1])
+  assert.equal(row.openPage, null)
+  assert.equal(await f.balance(), 0)
+  assert.equal((await readActivityRows(f.directory)).length, 0)
+})
+
+test('numeric conflicts and uncertain answers never replace an unreleased plan', async (t) => {
+  const f = await pagesFixture(t)
+  for (const reply of [
+    uncertain,
+    () => conflict('not-final'),
+    () => conflict('none'),
+    () => new Response(null, { status: 429 }),
+    () => new Response(null, { status: 503 }),
+  ]) {
+    f.actions.push(reply)
+    assert.deepEqual(await f.collect(), waiting())
+  }
+  f.actions.push(() => new Response(null, { status: 403 }))
+  assert.equal((await f.collect()).ok, false)
+  assert.deepEqual(await f.collect(), paidPage())
+  assert.deepEqual(f.requests, Array(7).fill(f.requests[0]))
+  assert.equal(f.reads.length, 1)
+  assert.equal(await f.counter(f.keys[0].id), 1)
+})
+
+test('numeric rejects foreign authority and caller amounts before dispatch', async (t) => {
+  const f = await pagesFixture(t)
+  for (const params of [
+    { conditionId, page: 1, amountMsat: 1024 },
+    { conditionId, page: 0 },
+    { conditionId, page: 1.5 },
+    { conditionId, page: 2 ** 31 },
+    { conditionId: 'a', page: 1 },
+  ])
+    assert.equal((await dispatch({ method: 'numeric.collect', params }, f.numericDeps)).ok, false)
+  assert.equal(f.reads.length, 0)
+  f.actions.push(uncertain)
+  assert.deepEqual(await f.collect(), waiting())
+  const before = await f.counts()
+  const secrets = await import('../src/secrets.ts')
+  const original = await secrets.readSecrets()
+  let identity = original
+  t.mock.module(new URL('../src/secrets.ts', import.meta.url).href, {
+    namedExports: { ...secrets, readSecrets: async () => identity },
+  })
+  const { dispatch: changed } = await import('../src/server.ts?changedIdentity')
+  const snapshot = await records(f)
+  for (const patch of [{ nostrPublicKeyHex: 'b'.repeat(64) }, { walletSeedHex: '09'.repeat(64) }]) {
+    identity = { ...original, ...patch }
+    for (const cmd of [
+      { method: 'numeric.collect', params: { conditionId, page: 1 } },
+      { method: 'numeric.market', params: { conditionId } },
+    ]) {
+      assert.equal((await changed(cmd, f.numericDeps)).code, 'allocation-unavailable')
+    }
+    assert.deepEqual(await records(f), snapshot)
+    assert.equal(f.reads.length, 1)
+    assert.equal(f.requests.length, 1)
+  }
+  selectMint('https://other.example')
+  assert.equal((await f.collect()).ok, false)
+  assert.deepEqual(await f.counts(), before)
+  assert.equal(f.reads.length, 1)
+  assert.equal(f.requests.length, 1)
+  selectMint(MINT_URL)
+  assert.deepEqual(await f.collect(), paidPage())
+})
+
+for (const seed of [37, 229])
+  test('numeric seeded ledger ' + seed, async (t) => {
+    const f = await pagesFixture(t)
+    let random = seed
+    const pick = (n: number) => {
+      random = (Math.imul(random, 1664525) + 1013904223) >>> 0
+      return (random >>> 8) % n
+    }
+    const ledger = new Map<number, { amount: number; foreign: boolean }>()
+    const points = new Set<string>()
+    for (let page = 1; page <= 6; page++) {
+      await f.restart()
+      let amount = 1024 * (pick(3) + 1)
+      f.script.get = () => Response.json(openAllocation(page, amount))
+      const plans: PageRequest[] = []
+      const plan = (req: PageRequest) => {
+        assert.equal(req.page, page)
+        assert.equal(
+          req.outputs.reduce((n, o) => n + o.amount, 0),
+          amount,
+        )
+        for (const o of req.outputs) {
+          assert.ok(!points.has(o.B_))
+          points.add(o.B_)
+        }
+        plans.push(req)
+      }
+      f.actions.push((req) => {
+        plan(req)
+        return lost()
+      })
+      assert.deepEqual(await f.collect(page), waiting(page))
+      for (let i = pick(3); i > 0; i--) {
+        if (pick(2)) await f.restart()
+        f.actions.push(
+          (req) => {
+            assert.deepEqual(req, plans.at(-1))
+            amount = 1024 * (pick(3) + 1)
+            return conflict('new-outputs-required')
+          },
+          (req) => {
+            plan(req)
+            return uncertain()
+          },
+        )
+        assert.deepEqual(await f.collect(page), waiting(page))
+      }
+      const other = pick(3) === 0
+      const winner = plans[pick(plans.length)]
+      const payment = f.receipt(other ? foreign(winner) : winner)
+      ledger.set(page, { amount: winner.outputs.reduce((n, o) => n + o.amount, 0), foreign: other })
+      f.script.get = () => Response.json(page === 6 ? statement : openAllocation(page + 1))
+      if (pick(2)) {
+        f.actions.push(lost)
+        assert.deepEqual(await f.collect(page), waiting(page))
+        await f.restart()
+      }
+      f.actions.push(() => Response.json(payment))
+      const expected = other
+        ? ok({ state: 'paid-elsewhere', page })
+        : paidPage(page, ledger.get(page)!.amount)
+      assert.deepEqual(await f.collect(page), expected)
+      assert.deepEqual(await f.collect(page), expected)
+      const owned = [...ledger.values()].filter((p) => !p.foreign)
+      assert.equal(
+        await f.balance(),
+        owned.reduce((n, p) => n + p.amount, 0),
+      )
+      const row = (await f.read()).result
+      assert.equal(row.openPage, null)
+      assert.deepEqual(
+        row.unknownPages,
+        [...ledger.keys()].filter((n) => ledger.get(n)!.foreign),
+      )
+      assert.deepEqual(
+        (await readActivityRows(f.directory)).map((r) => r.item.amountSubunits).sort(),
+        owned.map((p) => p.amount).sort(),
+      )
+    }
+  })
+
+test('numeric restart after interrupted admission credits only the stored plan', async (t) => {
+  const f = await pagesFixture(t)
+  const run = StatementSync.prototype.run
+  let stopped = false
+  const interrupt = t.mock.method(StatementSync.prototype, 'run', function (...args) {
+    const result = run.apply(this, args)
+    if (this.sourceSQL.includes('INSERT INTO custody_proofs')) {
+      stopped = true
+      throw new Error('stop after proof write')
+    }
+    return result
+  })
+  f.actions.push(async (req) => {
+    assert.equal((await f.counts()).operations, 1)
+    assert.equal(await f.counter(f.keys[0].id), 1)
+    return Response.json(f.receipt(req))
+  })
+  assert.equal((await f.collect()).ok, false)
+  interrupt.mock.restore()
+  assert.equal(stopped, true)
+  assert.equal(await f.balance(), 0)
+  assert.equal((await readActivityRows(f.directory)).length, 0)
+  await f.restart()
+  f.script.get = () => Response.json(statement)
+  f.actions.push(() => Response.json(f.receipt(f.requests[0])))
+  assert.deepEqual(await f.collect(), paidPage())
+  assert.deepEqual(f.requests[1], f.requests[0])
+  assert.equal(await f.balance(), 1024)
+})
+
+test('numeric and ordinary shares of the same condition have separate plans', async (t) => {
+  const f = await pagesFixture(t)
+  f.actions.push(uncertain)
+  assert.deepEqual(await f.collect(), waiting())
+  assert.deepEqual(await f.run(), paid)
+  assert.deepEqual(await f.collect(), paidPage())
+  assert.equal(await f.balance(), 1025)
+  assert.equal((await f.counts()).operations, 2)
+  assert.equal((await readActivityRows(f.directory)).length, 2)
+})
+
+async function records(f: Awaited<ReturnType<typeof pagesFixture>>) {
+  return f.session.read((db) =>
+    Object.fromEntries(
+      [
+        'target_keyset_counters',
+        'custody_keyset_counters',
+        'custody_operations',
+        'custody_artifacts',
+        'daemon_activity_feed',
+        'daemon_market_funding_heads',
+        'custody_proofs',
+        'target_wallet_proofs',
+      ].map((table) => [table, db.prepare('SELECT * FROM ' + table).all()]),
+    ),
+  )
+}
+
+test('numeric first plan checks the mint once before committing', async (t) => {
+  const f = await pagesFixture(t)
+  selectMint('https://other.example')
+  const before = await records(f)
+  assert.equal((await f.collect()).code, 'market-not-found')
+  assert.deepEqual(await records(f), before)
+  assert.equal(f.requests.length, 0)
+  assert.equal(f.mintCalls(), 0)
+  selectMint(MINT_URL)
+  f.actions.push(uncertain)
+  assert.deepEqual(await f.collect(), waiting())
+  let lookups = 0
+  f.numericDeps.fetchConsolidationCondition = async () => {
+    lookups++
+    return new Response(null, { status: 404 })
+  }
+  assert.deepEqual(await f.collect(), paidPage())
+  f.script.get = () => Response.json(openAllocation(2, 0))
+  f.actions.push(() => Response.json(statement))
+  assert.deepEqual(await f.collect(2), ok({ state: 'allocation', allocation: statement }))
+  assert.equal(lookups, 0)
+})
+
+test('numeric record fits the treasury range at 32 denominations', async (t) => {
+  const f = await pagesFixture(t, 32)
+  const amount = 1_999_999_999
+  f.script.get = () => Response.json(openAllocation(1, amount))
+  const bytes = () =>
+    f.session.read((db) => {
+      const id = db.prepare('SELECT operation_id FROM custody_operations').get().operation_id
+      const record = new DurableCustodySqliteStore(db).getOperation(id)
+      return encodeBoundedDurableArtifact(record, 65536).byteLength
+    })
+  f.actions.push(uncertain)
+  assert.deepEqual(await f.collect(), waiting())
+  const initial = await bytes()
+  const outputs = f.requests[0].outputs.length
+  assert.equal(outputs, amount.toString(2).split('1').length - 1)
+  assert.deepEqual(await f.collect(), paidPage(1, amount))
+  assert.equal(await f.balance(), amount)
+  const completed = await bytes()
+  t.diagnostic(JSON.stringify({ outputs, initial, completed }))
+  assert.ok(initial > 0 && completed > initial && completed <= 65536)
+})
+
+test('numeric oversized record refuses before any durable change', async (t) => {
+  const f = await pagesFixture(t)
+  f.script.get = () => Response.json(openAllocation(1, 256 * 1024))
+  const before = await records(f)
+  assert.equal((await f.collect()).code, 'wallet-operation-too-large')
+  assert.deepEqual(await records(f), before)
+  assert.equal(f.requests.length, 0)
+})
+
+for (const elsewhere of [false, true])
+  test('numeric unsent stale plan and stop after each commit, foreign=' + elsewhere, async (t) => {
+    const f = await pagesFixture(t)
+    const exec = DatabaseSync.prototype.exec
+    let stops = 0
+    const stop = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+      const result = exec.call(this, sql)
+      if (sql === 'COMMIT') {
+        const rows = this.prepare('SELECT operation_state FROM custody_operations').all()
+        const stage =
+          rows.length === 2 &&
+          rows.every((r) => ['aborted', 'reconciled'].includes(r.operation_state))
+            ? 3
+            : rows.length
+        if (stage === stops + 1) {
+          stops++
+          throw new Error('stop after commit')
+        }
+      }
+      return result
+    })
+    f.script.get = () => Response.json(openAllocation(1, 2048))
+    assert.equal((await f.collect()).ok, false)
+    assert.equal(stops, 1)
+    assert.equal(f.requests.length, 0)
+    assert.equal(await f.counter(f.keys[0].id), 2)
+    await f.restart()
+    f.script.get = () => Response.json(openAllocation())
+    f.actions.push(() => conflict('new-outputs-required'))
+    assert.equal((await f.collect()).ok, false)
+    assert.equal(stops, 2)
+    assert.equal(f.requests.length, 1)
+    assert.equal(f.requests[0].outputs.length, 2)
+    assert.equal(await f.counter(f.keys[0].id), 3)
+    await f.restart()
+    f.actions.push((req) => Response.json(f.receipt(elsewhere ? foreign(req) : req)))
+    assert.equal((await f.collect()).ok, false)
+    assert.equal(stops, 3)
+    stop.mock.restore()
+    assert.equal(f.requests[1].outputs.length, 1)
+    await f.restart()
+    const closed = await records(f)
+    assert.deepEqual(closed.custody_operations.map((r) => r.operation_state).sort(), [
+      'aborted',
+      elsewhere ? 'aborted' : 'reconciled',
+    ])
+    assert.deepEqual(
+      await f.collect(),
+      elsewhere ? ok({ state: 'paid-elsewhere', page: 1 }) : paidPage(),
+    )
+    assert.equal(f.requests.length, 2)
+    assert.equal(await f.balance(), elsewhere ? 0 : 1024)
+    assert.equal(closed.daemon_activity_feed.length, elsewhere ? 0 : 1)
+    assert.deepEqual((await f.read()).result.unknownPages, elsewhere ? [1] : [])
+    assert.deepEqual(await records(f), closed)
+  })
+
+test('ordinary share from before numeric pages keeps request, fingerprint and group', async (t) => {
+  const f = await shareFixture(t)
+  const old = {
+    scope: {
+      walletId: '7219ed497ad2018e2c24871d3e853bdf0ca2e8a3cef4049d6e1be90d776abf3e',
+      mintUrl: 'https://mint.example',
+      accountSubject: '466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27',
+      conditionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    },
+    plan: {
+      schemaVersion: 1,
+      kind: 'funder-share',
+      unit: 'msat',
+      mintUrl: 'https://mint.example',
+      preview: {
+        walletId: '7219ed497ad2018e2c24871d3e853bdf0ca2e8a3cef4049d6e1be90d776abf3e',
+        conditionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        accountSubject: '466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27',
+        amountMsat: 1,
+        plan: {
+          schemaVersion: 1,
+          keysetId: '01c621a5503c17ec5dd695c3c55e0736f9038b5cdbbafcfd6068432d2119df55a4',
+          counterStart: 0,
+          counterCount: 1,
+          outputs: [
+            {
+              blindedMessage: {
+                amount: '1',
+                id: '01c621a5503c17ec5dd695c3c55e0736f9038b5cdbbafcfd6068432d2119df55a4',
+                B_: '022386dd7572ef808cd1bd89fec62041581f6548e81477965bdbdd2c7ae3f7877d',
+              },
+              blindingFactor:
+                '102366924053831526161799163650862768326563994435069963702313434982673913674404',
+              secret:
+                '31383465623465363936636636393436363466636230633336653635653064363761636235353237303135666365303532626236396666633234643033396561',
+            },
+          ],
+        },
+      },
+      operationId: 'funder-share:c8439b889670b90142eaf3a59b7664e30eecd118f2b73b0bb86b1994251f9a8f',
+    },
+    change: {
+      keysetId: '01c621a5503c17ec5dd695c3c55e0736f9038b5cdbbafcfd6068432d2119df55a4',
+      expectedNextCounter: null,
+      nextCounter: 1,
+    },
+    request: {
+      outputs: [
+        {
+          amount: 1,
+          id: '01c621a5503c17ec5dd695c3c55e0736f9038b5cdbbafcfd6068432d2119df55a4',
+          B_: '022386dd7572ef808cd1bd89fec62041581f6548e81477965bdbdd2c7ae3f7877d',
+        },
+      ],
+    },
+    reservation_id:
+      'funder-share:81d4bb482df02aa4547f5d190782199a48d0e6c5f751d28af71ea1fea1a92739:0000000000000000',
+    request_fingerprint: 'b03c8d4cb7202994991254caae4b8097f8af51917be74df9fecc360ed332c0b9',
+    request_path:
+      '/api/v1/markets/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/funder-share/payment',
+  }
+  const store = createNativeFunderShareStore(f.session, f.fence)
+  await store.append(old.scope, null, old.plan, old.change, first)
+  const row = await f.session.read((db) =>
+    db
+      .prepare('SELECT reservation_id,request_fingerprint,request_path FROM custody_operations')
+      .get(),
+  )
+  for (const key of Object.keys(row)) assert.equal(row[key], old[key])
+  assert.deepEqual((await store.load(old.scope)).plans, [old.plan])
+  await f.restart()
+  assert.deepEqual(await f.run(), paid)
+  assert.deepEqual(f.requests, [old.request.outputs])
+  await assertOneCredit(f, 0)
+})
+
+// Starting the daemon freezes its config for this process. Run mint selection tests first.
+test('actual startup and both hub reconnects leave a pending share and numeric page alone', async (t) => {
+  const f = await pagesFixture(t, 11, 'pending')
+  assert.deepEqual(await f.run(), pending)
+  f.actions.push(uncertain)
+  assert.deepEqual(await f.collect(), waiting())
+  assert.equal((await f.counts()).active, 0)
   updateNativeConfig((config) => ({
     ...config,
     daemon: {
@@ -962,7 +1697,11 @@ test('actual startup and both hub reconnects leave a pending share alone', async
     for (const reconnect of reconnects) await reconnect()
     assert.equal(await hasUnfinishedDaemonAccountWork(), false)
     const deps = { ...f.deps, getCustodyFence: server.getCustodyFence }
-    assert.deepEqual((await dispatch(list, deps)).result.unfinished, [unfinished])
+    assert.deepEqual(
+      (await dispatch(list, { ...deps, isCustodyReady: server.isCustodyReady })).result.unfinished,
+      [unfinished],
+    )
+    assert.equal(f.requests.length, 1)
   } finally {
     shutdown()
     assert.equal(await exit.promise, 0)

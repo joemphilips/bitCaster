@@ -282,3 +282,19 @@ Run `51018316436` found five more candidates with the same rule:
   review derived the public key of the test private key 2 and found it equal.
   It is a public value. The scan reports it in commit `ce2548b2` and in the
   pull request merge.
+
+### Release 11 fixture dispositions
+
+The release 11 pull request secret-check found four candidates. All use the
+rule `generic-api-key`. The last one is the merge commit of the pull request,
+which the scan reads as whole files.
+
+| File                                                   | Line | Value                                                    |
+| ------------------------------------------------------ | ---- | -------------------------------------------------------- |
+| `bitcaster-daemon/test/nativeFunderShareStore.test.ts` | 1579 | Keyset ID of a payment plan in a store test              |
+| `bitcaster-daemon/test/nativeFunderShareStore.test.ts` | 1600 | The same keyset ID in the counter change                 |
+| `bitcaster-daemon/test/support/numericOrderBench.ts`   | 59   | The public curve point 3G, as the coordinator public key |
+| `bitcaster-daemon/test/support/numericOrderBench.ts`   | 64   | The same value in the present file                       |
+
+Keyset IDs and public keys are public values. None belongs to a real mint or
+to a real user.

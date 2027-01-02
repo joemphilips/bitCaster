@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { createInterface } from 'node:readline/promises'
+import type { RollProgress, RollOrder } from '@bitcaster-market/client-sdk/numericRoll'
 import { createSeedRecoveryScanPolicy } from '@bitcaster-market/client-sdk/seedRecoveryScanPolicy'
 import { seedRecoveryMnemonicBytes } from '@bitcaster-market/client-sdk/seedRecoveryMnemonic'
 import { readOwnerPrivateRecoveryPhraseFile } from '@bitcaster-market/client-sdk/seedRecoveryPhraseFile'
@@ -42,12 +44,20 @@ import {
   reviewCashuPaymentRequest,
 } from '@bitcaster-market/client-sdk/paymentRequest'
 import { readOnchainPayments } from '@bitcaster-market/client-sdk/onchainDeposit'
-import { formatAmount, parseSatsToMsat } from '@bitcaster-market/client-sdk/marketUnits'
+import {
+  NUMERIC_MARKET_DIVISIBILITY,
+  formatAmount,
+  parseSatsToMsat,
+} from '@bitcaster-market/client-sdk/marketUnits'
 import {
   MarketFundingCapError,
   requireMarketFundingWithinCap,
 } from '@bitcaster-market/client-sdk/marketFundingDelivery'
-import { fokMinimumHintShares } from '@bitcaster-market/client-sdk/fokOrderPreview'
+import { isNumericMarketRoute } from '@bitcaster-market/client-sdk/ctfNumericCondition'
+import {
+  discoveryLimitPrice,
+  fokMinimumHintShares,
+} from '@bitcaster-market/client-sdk/fokOrderPreview'
 import { assertNewMarketCreationInput } from '@bitcaster-market/client-sdk/marketCreationLimits'
 import {
   DEFAULT_MARKET_TAGS,
@@ -132,6 +142,7 @@ import {
   DAEMON_ACTIVITY_PAGE_SIZE_MAX,
   DAEMON_MARKET_WATCH_CONDITIONS_MAX,
   ORDER_SUBMISSION_UNCERTAIN_CODE,
+  numericMarketNoBook,
   validateDaemonWatchCommand,
   validateWalletActivityParams,
   validateWalletActivitySyncParams,
@@ -195,6 +206,9 @@ const MARKET_COMMENTS_SORTS: Record<NonNullable<MarketSnapshotReadOptions['sort'
 }
 const THUMBNAIL_OPTION_HELP =
   'Image file: JPEG, PNG, or WebP, at most 5 MiB. A relative path starts at the current directory'
+const NUMERIC_PRICE_HELP =
+  'Numeric market: msat for one share of 1000000 msat; without a price, an order takes the preview price plus 5000 msat (Buy) or minus 5000 msat (Sell)'
+const NUMERIC_AMOUNT_HELP = 'Numeric market: one share is 1000000 msat'
 
 class DaemonCommandFailure extends Error {}
 
@@ -545,6 +559,13 @@ function registerMarketCommand(program: Command): Command {
     .option('--search <query>', 'Search query')
     .option('--limit <n>', 'Maximum number of markets', parseIntegerOption('limit'))
     .option('--state <state>', 'Lifecycle state: Open, Closed, or All', parseMarketState)
+    .addOption(
+      new Option('--numeric <mode>', 'Numeric market filter').choices([
+        'exclude',
+        'include',
+        'only',
+      ]),
+    )
     .option('--sort <sort>', 'Sort dimension: Trending, Popular, or New', parseMarketSort)
     .option('--tag <tag...>', 'Category tag filter (repeatable)')
     .option('--creator <pubkey>', 'Creator Nostr pubkey filter')
@@ -1141,6 +1162,7 @@ function registerMarketCommand(program: Command): Command {
 }
 
 interface MarketListOptions {
+  numeric?: QueryMarketsParams['numeric']
   search?: string
   limit?: number
   state?: QueryMarketsParams['state']
@@ -1595,6 +1617,7 @@ async function queryMarkets(options: MarketListOptions): Promise<void> {
 
 function marketListDaemonParams(options: MarketListOptions): QueryMarketsParams {
   const params: QueryMarketsParams = {}
+  if (options.numeric !== undefined) params.numeric = options.numeric
   if (options.search !== undefined) params.search = options.search
   if (options.limit !== undefined) params.limit = options.limit
   if (options.state !== undefined) params.state = options.state
@@ -1995,7 +2018,7 @@ function registerWalletCommand(program: Command): void {
 
   wallet
     .command('receive')
-    .description('Import a Cashu token into the wallet.')
+    .description('Swap a Cashu token into the wallet. The amount shown is after mint fees.')
     .option('--token-file <path>', 'Owner-only file containing the Cashu token')
     .option('--condition-id <id>', 'Condition id for outcome-token imports')
     .option('--outcome-set <id>', 'Outcome set id for outcome-token imports')
@@ -2627,7 +2650,7 @@ function registerWalletRequestStatusAndRecovery(request: Command): void {
   const commands = [
     {
       operation: 'status',
-      description: 'Read one saved request: awaiting, pending, or credited with exact amountMsat.',
+      description: 'Read the request status. The credited amountMsat is after mint fees.',
     },
     {
       operation: 'recover',
@@ -2691,7 +2714,7 @@ function registerWalletRequestWatch(request: Command): void {
   request
     .command('watch <requestId>')
     .description(
-      'Watch durable receipt progress as bounded JSON lines until credited or cancelled.',
+      'Watch durable receipt progress as bounded JSON lines until credited, failed, or cancelled.',
     )
     .addHelpText(
       'after',
@@ -2962,6 +2985,59 @@ function registerOrderCommand(program: Command): void {
     )
 
   order
+    .command('rolls')
+    .description('List numeric rolls and their wallet results in msat.')
+    .action(async () => printDaemonResult(callDaemon({ method: 'order.rolls' })))
+
+  order
+    .command('roll')
+    .allowExcessArguments(false)
+    .description(
+      'Sell held shares and buy the same side in the current market. Continue a stopped roll.',
+    )
+    .requiredOption('--market <id>', 'Source market ending in -HI or -LO')
+    .option(
+      '--shares <n>',
+      'Whole shares. Defaults to the available position.',
+      parseSafeIntegerOption('shares'),
+    )
+    .option('--yes', 'Accept ordinary fees and Score charges for each order without a prompt')
+    .action(async ({ market: marketId, shares, yes }) => {
+      if (shares !== undefined && shares < 1) throwUsage('Shares must be positive.')
+      const params = { marketId, shares }
+      if (globalDryRun) return printDryRun('order.roll', params)
+      const preview = await callDaemon<
+        RollProgress & { consent: unknown; order: RollOrder | null }
+      >({
+        method: 'order.roll',
+        params,
+      })
+      const p = preview.result
+      if (!preview.ok || !p?.canContinue) return printDaemonResult(Promise.resolve(preview))
+      if (!p.consent) throw new Error('Missing roll preview')
+      writeDaemonWarnings(preview)
+      process.stderr.write(
+        `Roll ${p.shares} ${p.side} shares to ${p.targetConditionId}. Sold ${p.sold}, bought ${p.bought}, cash ${p.cash} msat.\n` +
+          (p.order
+            ? `Next ${p.order.ticket.request.side} limit ${p.order.ticket.request.price} msat per share. Net bound ${p.order.bound} msat.\n`
+            : 'Waiting for flow capacity.\n') +
+          'Each order pays ordinary fees and uses available Score. A sale can settle without a purchase.\n',
+      )
+      if (!yes) {
+        if (!process.stdin.isTTY) throwUsage('Use --yes to confirm a roll without a terminal.')
+        const prompt = createInterface({ input: process.stdin, output: process.stderr })
+        try {
+          if (!/^y(es)?$/i.test((await prompt.question('Continue? [y/N] ')).trim())) return
+        } finally {
+          prompt.close()
+        }
+      }
+      await printDaemonResult(
+        callDaemon({ method: 'order.roll', params: { ...params, confirm: p.consent } }),
+      )
+    })
+
+  order
     .command('preview')
     .description('Preview a public FOK book estimate; wallet preparation fees are not included.')
     .option('--market <id>', 'Primitive outcome market id')
@@ -2969,12 +3045,12 @@ function registerOrderCommand(program: Command): void {
     .option('--token-side <side>', 'Token side: Outcome or Complement', parseTokenSide)
     .option(
       '--price <n>',
-      'Custom selected-token limit; omit to use the server Auto limit',
+      `Custom selected-token limit; omit to use the server Auto limit. ${NUMERIC_PRICE_HELP}`,
       parseSafeIntegerOption('price'),
     )
     .option(
       '--amount-msat <msat>',
-      'Order face amount in msat (sent as faceAmountSubunits)',
+      `Order face amount in msat (sent as faceAmountSubunits). ${NUMERIC_AMOUNT_HELP}`,
       parseSafeIntegerOption('amount msat'),
     )
     .addHelpText(
@@ -2985,6 +3061,11 @@ function registerOrderCommand(program: Command): void {
       const input = orderPreviewInput(options, command.args)
       const client = directEngineClient()
       await printPublicEngineResult(async () => {
+        if (await isNumericMarket(client, input.marketId)) {
+          const price = input.price ?? discoveryLimitPrice(input.side, NUMERIC_MARKET_DIVISIBILITY)
+          const request = { ...input, price }
+          return { request, preview: await client.previewNumericOrder(request) }
+        }
         const { faceAmountSubunits, ...route } = input
         let capacity =
           input.price === undefined ? await client.previewFokOrderCapacity(route) : null
@@ -3043,17 +3124,17 @@ function registerOrderCommand(program: Command): void {
     )
     .option(
       '--price <n>',
-      'Limit price; omit to use the server Auto limit',
+      `Limit price; omit to use the server Auto limit. ${NUMERIC_PRICE_HELP}`,
       parseSafeIntegerOption('price'),
     )
     .option(
       '--amount-msat <msat>',
-      'Order face amount in msat',
+      `Order face amount in msat. ${NUMERIC_AMOUNT_HELP}`,
       parseSafeIntegerOption('amount msat'),
     )
     .option(
       '--min-fill-msat <msat>',
-      'Minimum fill in msat (default: one whole share, 1000 msat)',
+      'Minimum fill in msat (default: one whole share, 1000 msat). Numeric market: always the whole order',
       parseSafeIntegerOption('minimum fill msat'),
     )
     .option('--token-side <side>', 'Token side: Outcome or Complement', parseTokenSide)
@@ -3086,17 +3167,17 @@ function registerOrderCommand(program: Command): void {
     )
     .option(
       '--price <n>',
-      'Limit price; omit to use the server Auto limit',
+      `Limit price; omit to use the server Auto limit. ${NUMERIC_PRICE_HELP}`,
       parseSafeIntegerOption('price'),
     )
     .option(
       '--amount-msat <msat>',
-      'Order face amount in msat',
+      `Order face amount in msat. ${NUMERIC_AMOUNT_HELP}`,
       parseSafeIntegerOption('amount msat'),
     )
     .option(
       '--min-fill-msat <msat>',
-      'Minimum fill in msat (default: one whole share, 1000 msat)',
+      'Minimum fill in msat (default: one whole share, 1000 msat). Numeric market: always the whole order',
       parseSafeIntegerOption('minimum fill msat'),
     )
     .option(
@@ -3122,7 +3203,7 @@ function registerOrderCommand(program: Command): void {
     )
     .addHelpText(
       'after',
-      '\nThe daemon sends one order request that carries the settlement capability. While you wait, it sends the same request again only when the engine answers that the order book changed or quotes are updating; it stops after 60 seconds or 30 attempts. If the answer is lost, recovery only reads the order and never sends it again. Reserved funds return after the authorization expires.\n\nExample:\n  bitcaster-cli order submit --market cond-YES --outcome YES --side Buy --price 420 --amount-msat 1000 --fee-consent-file fees.json\n  bitcaster-cli --dry-run order submit --market cond-YES --outcome YES --side Buy --amount-msat 1000',
+      '\nThe daemon sends one order request that carries the settlement capability. While you wait, it sends the same request again only when the engine answers that the order book changed, quotes are updating, the price of a numeric market is not available, or its flow limit is reached; it stops after 60 seconds or 30 attempts. If the answer is lost, recovery only reads the order and never sends it again. Reserved funds return after the authorization expires.\n\nExample:\n  bitcaster-cli order submit --market cond-YES --outcome YES --side Buy --price 420 --amount-msat 1000 --fee-consent-file fees.json\n  bitcaster-cli --dry-run order submit --market cond-YES --outcome YES --side Buy --amount-msat 1000',
     )
     .action(async (options: OrderSubmitOptions, command: Command) => {
       const draft = orderDraftParams(options, command.args)
@@ -3151,7 +3232,7 @@ function registerOrderCommand(program: Command): void {
               signal: controller.signal,
               onWaiting: () => {
                 process.stderr.write(
-                  'The order book changed or quotes are updating; sending the same order again. Press Ctrl-C to stop waiting.\n',
+                  'The engine cannot take the order yet; sending the same order again. Press Ctrl-C to stop waiting.\n',
                 )
               },
             },
@@ -3775,6 +3856,7 @@ async function printDirectEngineResultOrDaemon<T>(
   }
   try {
     const result = await engineCall()
+    if (isDaemonFailure(result)) return printFailure(result)
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
   } catch (err) {
     const cause = err instanceof EngineFetchError ? err.cause : err
@@ -3796,6 +3878,7 @@ async function printPublicEngineResult<T>(
 }
 
 async function fetchMarketListFromEngine(params: {
+  numeric?: QueryMarketsParams['numeric']
   search?: string
   limit?: number
   state?: QueryMarketsParams['state']
@@ -3805,6 +3888,7 @@ async function fetchMarketListFromEngine(params: {
   cursor?: string
 }): Promise<unknown> {
   return directEngineClient().queryMarkets({
+    numeric: params.numeric,
     search: params.search,
     pageSize: params.limit,
     state: params.state,
@@ -3820,7 +3904,13 @@ async function fetchMarketShowFromEngine(conditionId: string): Promise<unknown> 
 }
 
 async function fetchOrderBookFromEngine(marketId: string): Promise<unknown> {
-  return directEngineClient().getOrderBook(marketId)
+  const client = directEngineClient()
+  if (await isNumericMarket(client, marketId)) return numericMarketNoBook()
+  return client.getOrderBook(marketId)
+}
+
+function isNumericMarket(client: BitcasterEngineClient, marketId: string): Promise<boolean> {
+  return isNumericMarketRoute(marketId, (id) => client.getMarketRegistration(id))
 }
 
 /** An engine client that signs with the selected signer, after the engine URL checks. */
@@ -3979,6 +4069,9 @@ async function readOrderFeeConsentFile(path: string): Promise<OrderFeeConsent> {
       const feeFacts: CtfRangeOrderFeeFacts = decodeCtfRangeOrderFeeFacts(envelope.result.feeFacts)
       return {
         request: envelope.result.request as unknown as OrderFeeConsent['request'],
+        ...('purchaseScore' in envelope.result && {
+          purchaseScore: envelope.result.purchaseScore as number,
+        }),
         feeFacts,
       }
     } catch {

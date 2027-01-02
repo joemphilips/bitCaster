@@ -1,18 +1,16 @@
-import { Link } from "react-router";
-import { nip19 } from "nostr-tools";
 import { useRef, useState } from "react";
 import {
   User,
   LogIn,
   LogOut,
   ChevronDown,
-  Wallet,
   Sparkles,
   Settings,
   BookOpen,
   ExternalLink,
   Languages,
   Check,
+  MessageCircle,
 } from "lucide-react";
 import { InlineAmount } from "@/components/shared/InlineAmount";
 import { useTranslation } from "react-i18next";
@@ -20,8 +18,9 @@ import { LANGUAGES } from "@/i18n";
 import { EnvironmentLink } from "./EnvironmentLink";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
 
-/** Both account menus link here. */
+/** The desktop menu and the settings list link here. */
 export const DOCS_URL = "https://bitcasterdoc.com/";
+export const DISCORD_URL = "https://discord.gg/sUWbTtqfXd";
 
 interface UserMenuProps {
   user: {
@@ -58,16 +57,18 @@ export function UserMenu({
   const [langOpen, setLangOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [failedAvatar, setFailedAvatar] = useState<string>();
-  const own = user.pubkey ? `/user/${nip19.npubEncode(user.pubkey)}` : undefined;
   const avatarUrl =
     !user?.avatarLoading && user.avatarUrl !== failedAvatar ? user.avatarUrl : undefined;
 
-  const Avatar = own ? Link : "span";
+  const openMyPage = () => {
+    setIsOpen(false);
+    onNavigate?.("/portfolio");
+  };
 
   return (
     <div className="relative flex items-center">
       <div className="w-8 h-8 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center">
-        <Avatar to={own!} onClick={() => setIsOpen(false)}>
+        <button type="button" aria-label={t("nav.myPage")} onClick={openMyPage}>
           {avatarUrl ? (
             <img
               src={avatarUrl}
@@ -85,12 +86,12 @@ export function UserMenu({
           ) : (
             <User className="w-5 h-5 text-slate-400" />
           )}
-        </Avatar>
+        </button>
       </div>
       <button
         ref={triggerRef}
         onClick={() => setIsOpen(!isOpen)}
-        className={`flex min-w-0 items-center space-x-3 px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${own ? "" : "after:absolute after:inset-0"}`}
+        className="flex min-w-0 items-center space-x-3 px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
       >
         {/* User Info */}
         <div className="min-w-0 text-left">
@@ -126,17 +127,15 @@ export function UserMenu({
               setLangOpen(false);
             }}
           />
-          <div className="absolute top-full right-0 mt-2 w-48 bg-white dark:bg-slate-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 z-20 overflow-hidden">
-            {own && (
-              <Link
-                to={own}
-                onClick={() => setIsOpen(false)}
-                className="flex items-center gap-2 px-4 py-3 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
-              >
-                <User className="w-4 h-4" />
-                {t("nav.myPage")}
-              </Link>
-            )}
+          <div className="absolute right-0 top-full z-20 mt-2 w-48 animate-enter-drop overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800">
+            {/* My page has the profile and the portfolio. */}
+            <button
+              onClick={openMyPage}
+              className="w-full px-4 py-3 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center space-x-2"
+            >
+              <User className="w-4 h-4" />
+              <span>{t("nav.myPage")}</span>
+            </button>
             {onCreateClick && (
               <button
                 onClick={() => {
@@ -149,17 +148,6 @@ export function UserMenu({
                 <span>{t("nav.creator")}</span>
               </button>
             )}
-            <div className="border-t border-slate-200 dark:border-slate-700" />
-            <button
-              onClick={() => {
-                setIsOpen(false);
-                onNavigate?.("/portfolio");
-              }}
-              className="w-full px-4 py-3 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center space-x-2"
-            >
-              <Wallet className="w-4 h-4" />
-              <span>{t("nav.portfolio")}</span>
-            </button>
             <div className="border-t border-slate-200 dark:border-slate-700" />
             <button
               onClick={() => {
@@ -220,6 +208,17 @@ export function UserMenu({
             >
               <BookOpen className="w-4 h-4" />
               <span>{t("nav.docs")}</span>
+              <ExternalLink className="w-3 h-3 ml-auto text-slate-500" />
+            </a>
+            <a
+              href={DISCORD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setIsOpen(false)}
+              className="w-full px-4 py-3 text-left text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center space-x-2"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>Discord</span>
               <ExternalLink className="w-3 h-3 ml-auto text-slate-500" />
             </a>
             <div className="border-t border-slate-200 dark:border-slate-700" />

@@ -197,6 +197,7 @@ test('funding storage starts at null, replays exactly, and retains a predecessor
     putFunding(store, second, firstId)
     assert.equal(store.readMarketFundingHead({ scopeId, product })?.transferId, secondId)
     assert.equal(store.readMarketFundingHead({ scopeId, product })?.revision, 2)
+    assert.equal(store.readMarketFundingHead({ scopeId, product })?.amountMsat, 1000)
     assert.equal(
       store.findMarketFundingSuccessor({ scopeId, product, predecessorTransferId: firstId })
         ?.transferId,

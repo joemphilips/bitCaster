@@ -1,21 +1,30 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef, type RefObject } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
+import { FuturesSearchResults, useFuturesSearch } from "@/components/futures/FuturesSearchResults";
 import { MarketDiscovery } from "@/components/markets";
-import { getMarkets, filterMarkets } from "@/lib/markets";
+import { getMarkets, filterMarkets, type GetMarketsResult } from "@/lib/markets";
 import { DEFAULT_MARKET_SORT, type MarketSort } from "@/hooks/useMarketSort";
 import { useMarketTags } from "@/hooks/useMarketTags";
 import type { FilterState, Market, MarketType, ViewMarket, VolumeRange } from "@/types/market";
 
-export function MarketsPage() {
+export function MarketsPage({
+  list,
+}: {
+  /** The last complete list. The page shows it until the engine answers. */
+  list?: RefObject<GetMarketsResult | null>;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const searchQuery = searchParams.get("search")?.trim() ?? "";
-  const [markets, setMarkets] = useState<Market[]>([]);
+  const [markets, setMarkets] = useState<Market[]>(() =>
+    searchQuery ? [] : (list?.current?.markets ?? []),
+  );
+  const showsLastList = useRef(markets.length > 0);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(markets.length === 0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastSuccessfulRefreshAt, setLastSuccessfulRefreshAt] = useState<string | null>(null);
@@ -40,7 +49,8 @@ export function MarketsPage() {
     request.current?.abort();
     request.current = new AbortController();
     const { signal } = request.current;
-    setLoading(true);
+    setLoading(!showsLastList.current);
+    showsLastList.current = false;
     setError(null);
     setNextCursor(null);
     setLoadingMore(false);
@@ -54,6 +64,8 @@ export function MarketsPage() {
     })
       .then((result) => {
         if (signal.aborted) return;
+        if (list && !searchQuery && !tags && sort === DEFAULT_MARKET_SORT && !filter.includeClosed)
+          list.current = result;
         setMarkets(result.markets);
         setNextCursor(result.nextCursor);
         setLastSuccessfulRefreshAt(result.lastSuccessfulRefreshAt ?? null);
@@ -66,7 +78,7 @@ export function MarketsPage() {
         if (signal.aborted) return;
         setLoading(false);
       });
-  }, [sort, selectedTags, searchQuery, filter.includeClosed]);
+  }, [sort, selectedTags, searchQuery, filter.includeClosed, list]);
 
   useEffect(() => {
     loadMarkets();
@@ -185,7 +197,8 @@ export function MarketsPage() {
     filter.closingInDays !== undefined ||
     filter.includeClosed === true;
 
-  const discoveryStatus = loading
+  const futuresFound = useFuturesSearch(searchQuery);
+  const catalogueStatus = loading
     ? "loading"
     : error
       ? "error"
@@ -196,6 +209,12 @@ export function MarketsPage() {
           : markets.length === 0
             ? "empty"
             : "ready";
+  // A search that found a Futures market has a result, also without a Prediction to show.
+  const onlyFutures =
+    futuresFound.length > 0 &&
+    filteredMarkets.length === 0 &&
+    (catalogueStatus === "no-match" || catalogueStatus === "ready");
+  const discoveryStatus = onlyFutures ? "ready" : catalogueStatus;
 
   return (
     <MarketDiscovery
@@ -216,6 +235,8 @@ export function MarketsPage() {
       hasMore={nextCursor !== null}
       onLoadMore={handleLoadMore}
       onViewSecondaryMarket={handleViewSecondaryMarket}
+      lead={<FuturesSearchResults found={futuresFound} predictions={!onlyFutures} />}
+      leadHasResults={onlyFutures}
       status={discoveryStatus}
       statusMessage={
         discoveryStatus === "loading"

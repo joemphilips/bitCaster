@@ -1,4 +1,5 @@
 // The real Dexie live query starts only with an IndexedDB global.
+import "@/i18n";
 import "fake-indexeddb/auto";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => {
   return {
     readFunds: vi.fn(),
     readPositions: vi.fn(),
+    catalogue: vi.fn(),
     activation: () => activation,
     activate(scopeId: string | null) {
       activation = Object.freeze({ scopeId, epoch: activation.epoch + 1 });
@@ -53,6 +55,7 @@ vi.mock("@/stores/wallet", () => {
     setupComplete: true,
     mnemonic: "test mnemonic",
     mints: [{ url: MINT_URL }],
+    activeMintUrl: `${MINT_URL}/`,
   };
   return { useWalletStore: (selector: (value: typeof state) => unknown) => selector(state) };
 });
@@ -91,7 +94,7 @@ vi.mock("@/lib/marketHub", () => ({
   }),
 }));
 vi.mock("@/lib/marketCatalogueBatches", () => ({
-  loadMarketCatalogue: async () => new Map(),
+  loadMarketCatalogue: mocks.catalogue,
 }));
 
 import { usePortfolioState } from "../usePortfolioState";
@@ -113,6 +116,7 @@ beforeEach(() => {
   mocks.activate(SCOPE_ID);
   mocks.readFunds.mockResolvedValue([]);
   mocks.readPositions.mockResolvedValue([]);
+  mocks.catalogue.mockResolvedValue(new Map());
 });
 
 afterEach(() => {
@@ -120,6 +124,129 @@ afterEach(() => {
 });
 
 describe("usePortfolioState holdings reads", () => {
+  it.each([
+    { resultValue: 1, payout: 250_000, winner: true, loser: false, pending: false },
+    {
+      reason: "outage",
+      resultValue: 1,
+      payout: 250_000,
+      winner: true,
+      loser: false,
+      pending: false,
+    },
+    { resultValue: 0, payout: 0, winner: false, loser: true, pending: false },
+    { resultValue: null, payout: null, winner: false, loser: false, pending: true },
+    // Before its result, the token has the value of the last index.
+    { end: 3, resultValue: null, payout: 750_000, winner: false, loser: false, pending: true },
+    { index: 2, resultValue: null, payout: 500_000, winner: false, loser: false, pending: false },
+    { index: null, resultValue: null, payout: null, winner: false, loser: false, pending: false },
+  ])(
+    "shows a numeric HI holding at result $resultValue, end $end, and index $index",
+    async ({ reason = "knock-out", index, end, resultValue, payout, winner, loser, pending }) => {
+      const open = index !== undefined;
+      const conditionId = "ab".repeat(32);
+      mocks.readPositions.mockResolvedValue([
+        {
+          normalizedMint: MINT_URL,
+          conditionId,
+          unit: "msat",
+          assetKind: "conditional",
+          outcomeCollection: "HI",
+          baseAsset: "sat",
+          amount: 1_000_000,
+          receivedAtMs: 1,
+          selectability: "selectable",
+          claimRecoveryPending: false,
+        },
+      ]);
+      mocks.catalogue.mockResolvedValue(
+        new Map([
+          [
+            conditionId,
+            {
+              conditionId,
+              state: open ? "open" : "closed",
+              outcomes: ["HI", "LO"],
+              divisibility: 1_000_000,
+              title: "usd1-n10-000001",
+              numeric: { lower: 0, upper: 4, feed: "usd1", unit: "msats/USD", slot: "n10" },
+              numericStatus: {
+                resultValue,
+                end: open ? null : { reason, print: end === undefined ? null : { index: end } },
+                index: index == null ? null : { value: index },
+              },
+            },
+          ],
+        ]),
+      );
+      const view = renderHook(() => usePortfolioState());
+      await waitFor(() => expect(view.result.current.positions).toHaveLength(1));
+      expect(mocks.catalogue).toHaveBeenCalledWith([conditionId]);
+      expect(view.result.current.positions[0]).toMatchObject({
+        marketTitle: "US dollar 10x",
+        futures: { ended: open ? null : reason === "knock-out" ? "early" : "on-time" },
+        outcomeLabel: "HI",
+        status: open ? "active" : "closed",
+        currentValueMsat: payout ?? 0,
+        valueKnown: payout !== null,
+        isWinner: winner,
+        isLoser: loser,
+        isPending: pending,
+        canClaimPayout: winner,
+        canDiscard: false,
+      });
+      view.unmount();
+    },
+  );
+
+  it("offers the next market only for a position at the active mint", async () => {
+    const conditionId = "ab".repeat(32);
+    const position = {
+      normalizedMint: MINT_URL,
+      conditionId,
+      unit: "msat",
+      assetKind: "conditional",
+      outcomeCollection: "HI",
+      baseAsset: "sat",
+      amount: 1_000_000,
+      receivedAtMs: 1,
+      selectability: "selectable",
+      claimRecoveryPending: false,
+    };
+    mocks.readPositions.mockResolvedValue([
+      position,
+      { ...position, normalizedMint: "https://other-mint.test" },
+    ]);
+    mocks.catalogue.mockResolvedValue(
+      new Map([
+        [
+          conditionId,
+          {
+            conditionId,
+            state: "open",
+            outcomes: ["HI", "LO"],
+            divisibility: 1_000_000,
+            numeric: { lower: 0, upper: 4, feed: "usd1", unit: "msats/USD", slot: "w202703261500" },
+            numericStatus: {
+              resultValue: null,
+              end: null,
+              index: null,
+              currentConditionId: "cd".repeat(32),
+            },
+          },
+        ],
+      ]),
+    );
+    const { result } = renderHook(() => usePortfolioState());
+    await waitFor(() => expect(result.current.positions).toHaveLength(2));
+    expect(result.current.positions.map((p) => [p.mintUrl, p.futures?.next])).toEqual(
+      expect.arrayContaining([
+        [MINT_URL, true],
+        ["https://other-mint.test", false],
+      ]),
+    );
+  });
+
   it("is unhydrated, not empty, before the first read completes", () => {
     mocks.readFunds.mockReturnValue(new Promise(() => {}));
     mocks.readPositions.mockReturnValue(new Promise(() => {}));

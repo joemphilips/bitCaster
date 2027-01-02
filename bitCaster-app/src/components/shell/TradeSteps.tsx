@@ -72,6 +72,25 @@ export function TradeSteps({ display }: { display: TradeDisplay }) {
   );
 }
 
+/** The four steps without their names. */
+export function StepBar({ display }: { display: TradeDisplay }) {
+  return (
+    <span aria-hidden className="flex shrink-0 gap-0.5">
+      {steps.map((step, index) => {
+        const state = stepState(display, index);
+        return (
+          <span
+            key={step}
+            className={`h-1.5 w-3 rounded-sm motion-safe:transition-colors ${stepSegmentClass[state]} ${
+              state === "current" || state === "slow" ? "motion-safe:animate-pulse" : ""
+            }`}
+          />
+        );
+      })}
+    </span>
+  );
+}
+
 export function RefundLine({
   funds,
   lock,

@@ -1,3 +1,4 @@
+import { readNumericMarketEntry } from "@bitcaster/client-sdk/numericMarket";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { marketCatalogueIdBatches } from "@bitcaster/client-sdk/marketCatalogueBatches";
 import type { ActivityItem, ActivityDisplayItem } from "@/types/portfolio";
@@ -17,6 +18,7 @@ async function loadActivityCatalogueBatch(
     ids: batch.join(","),
     state: "All",
     page_size: String(batch.length),
+    numeric: "include",
   });
   const response = await fetch(`/api/v1/markets/query?${search}`, {
     headers: { Accept: "application/json" },
@@ -34,6 +36,7 @@ async function loadActivityCatalogueBatch(
       markets.set(market.conditionId, {
         title: typeof market.title === "string" ? market.title : null,
         outcomes: market.outcomes,
+        numeric: readNumericMarketEntry(market)?.numeric,
       });
     }
   }
@@ -103,7 +106,11 @@ export function useActivityCatalogue(
         const conditionId = activityConditionId(item.marketId);
         const entry = conditionId === null ? undefined : available.get(conditionId);
         const metadata = entry
-          ? { title: entry.title ?? null, outcomes: entry.outcomes }
+          ? {
+              title: entry.title ?? null,
+              outcomes: entry.outcomes,
+              numeric: entry.numeric ?? undefined,
+            }
           : conditionId !== null && cache?.walletId === walletId
             ? cache.markets.get(conditionId)
             : undefined;

@@ -21,7 +21,10 @@ const ALLOWED_SCOPE_MEMBERS = [
   "registration",
 ];
 
-type Shown = { title: string; options: { tag?: string; data?: unknown; lang?: string } };
+type Shown = {
+  title: string;
+  options: { body?: string; tag?: string; data?: unknown; lang?: string };
+};
 type Listener = (event: object) => void;
 
 class FakeWindow {
@@ -39,6 +42,13 @@ class FakeWindow {
     if (this.navigateFails) throw new TypeError("not controlled");
     this.url = url;
     return this;
+  }
+}
+
+const NOW = Date.UTC(2027, 0, 7, 12);
+class FixedDate extends Date {
+  static now() {
+    return NOW;
   }
 }
 
@@ -87,7 +97,7 @@ function startWorker({
       return Reflect.get(target, key);
     },
   });
-  runInNewContext(WORKER_SCRIPT, { self, URL });
+  runInNewContext(WORKER_SCRIPT, { self, URL, Date: FixedDate });
 
   // Dispatches like the browser: a listener must not throw, and the work that it passes
   // to waitUntil must settle without a rejection.
@@ -123,7 +133,81 @@ const created = {
   creatorName: "alice",
 };
 
+const ended = {
+  noticeId: `${CONDITION_ID}-ended`,
+  kind: "ended",
+  conditionId: CONDITION_ID,
+  feed: "usd1",
+  slot: "n10",
+  reason: "knock-out",
+};
+const successor = {
+  noticeId: `${CONDITION_ID}-successor`,
+  kind: "successor",
+  conditionId: CONDITION_ID,
+  feed: "gold1",
+  slot: "w202703261500",
+};
+
 describe("push", () => {
+  it.each([
+    [ended, "US dollar 10x ended early", "米ドル 10xのマーケットが早期終了しました"],
+    [
+      { ...ended, feed: "eth12", slot: "n20", reason: "end-date" },
+      "Ether 5x ended",
+      "イーサ 5xのマーケットが終了しました",
+    ],
+    [{ ...ended, reason: "outage" }, "US dollar 10x ended", "米ドル 10xのマーケットが終了しました"],
+    [{ ...ended, reason: null }, "US dollar 10x ended", "米ドル 10xのマーケットが終了しました"],
+    [successor, "The next Gold 1x market is open", "次の金 1xのマーケットが始まりました"],
+    [
+      { ...successor, slot: "n10" },
+      "The next Gold 10x market is open",
+      "次の金 10xのマーケットが始まりました",
+    ],
+    [
+      { ...successor, slot: "n20" },
+      "The next Gold 5x market is open",
+      "次の金 5xのマーケットが始まりました",
+    ],
+  ])("shows a Futures notice and opens its market: %j", async (notice, english, japanese) => {
+    for (const [appLanguage, title] of [
+      ["en", english],
+      ["ja", japanese],
+    ]) {
+      const worker = startWorker({ appLanguage });
+      await worker.push(payload(notice));
+      expect(worker.shown[0].title).toBe(title);
+      expect(worker.shown[0].options.tag).toBe(notice.noticeId);
+      await worker.click(worker.shown[0].options.data);
+      expect(worker.opened).toEqual([MARKET_URL]);
+    }
+  });
+
+  it.each([
+    ["en", "Gold 10x ends Jan 8, 12:00 PM", "Positions can now be extended."],
+    ["ja", "金 10xは1月8日 12:00に終了します", "ポジションを継続できます。"],
+  ])("says in %s that a position can move, and opens the portfolio", async (lang, title, body) => {
+    const worker = startWorker({ appLanguage: lang });
+    const previousEndsAt = new Date(2027, 0, 8, 12).toISOString();
+    await worker.push(payload({ ...successor, slot: "n10", previousEndsAt }));
+    expect(worker.shown[0]).toMatchObject({ title, options: { body, tag: successor.noticeId } });
+    await worker.click(worker.shown[0].options.data);
+    expect(worker.opened).toEqual([`${ORIGIN}/portfolio`]);
+  });
+
+  it.each([null, "soon", 4102444800000, { toString: 0 }, new Date(NOW).toISOString()])(
+    "names only the next market when no position can move: %s",
+    async (previousEndsAt) => {
+      const worker = startWorker();
+      await worker.push(payload({ ...successor, previousEndsAt }));
+      expect(worker.shown[0].title).toBe("The next Gold 1x market is open");
+      expect(worker.shown[0].options.body).toBeUndefined();
+      await worker.click(worker.shown[0].options.data);
+      expect(worker.opened).toEqual([MARKET_URL]);
+    },
+  );
+
   it("shows a resolution with its title and outcome, tagged with the notice ID", async () => {
     const worker = startWorker();
     await worker.push(payload({ ...resolved, title: "Rain in Tokyo?", outcome: "Yes" }));
@@ -209,6 +293,13 @@ describe("push", () => {
     ["a short condition ID", payload({ ...resolved, conditionId: "0a" })],
     ["a path as condition ID", payload({ ...resolved, conditionId: "../settings" })],
     ["a numeric condition ID", payload({ ...resolved, conditionId: 1 })],
+    ["an unknown feed", payload({ ...ended, feed: "silver1" })],
+    ["a feed name of the object prototype", payload({ ...ended, feed: "constructor" })],
+    ["a feed that is not text", payload({ ...ended, feed: 1 })],
+    ["no slot", payload({ ...successor, slot: undefined })],
+    ["an unknown range", payload({ ...ended, slot: "n30" })],
+    ["a range that is not text", payload({ ...ended, slot: ["n10"] })],
+    ["an end date with letters", payload({ ...successor, slot: "wToday" })],
     ["no notice ID", payload({ kind: "resolved", conditionId: CONDITION_ID })],
     ["a notice ID of another kind", payload({ ...resolved, noticeId: `${CONDITION_ID}-created` })],
   ])("shows a generic notice for %s, and its click opens the home page", async (_name, text) => {

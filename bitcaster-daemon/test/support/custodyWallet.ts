@@ -182,6 +182,7 @@ class SigningMint {
 
   client(): CashuMint {
     const mint = new CashuMint(MINT_URL)
+    mint.restore = async () => ({ outputs: [], signatures: [] })
     const meta = { id: KEYSET_ID, unit: 'msat', active: true, input_fee_ppk: INPUT_FEE_PPK }
     mint.getInfo = async () => ({
       nuts: { '5': { methods: [{ method: 'bolt11', unit: 'msat' }], disabled: false } },

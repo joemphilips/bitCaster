@@ -1,13 +1,10 @@
 import type { CounterSource, OperationCounters, Proof } from '@cashu/cashu-ts'
-import {
-  createSpeculativeCounterTranscript,
-  type SpeculativeCounterTranscript,
-} from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
+import { type SpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
 import {
   serializeDurableWalletReceiveOperation,
   type DurableWalletReceiveOperation,
 } from '@bitcaster-market/client-sdk/durableWalletOperation'
-import { readDaemonCounterSnapshots } from './state.ts'
+import { guardedDaemonCounterTranscript } from './state.ts'
 import { createDaemonStateSqliteSession } from './stateSqlite.ts'
 import type { CustodyScopeFence } from './profileFencing.ts'
 import type { CashuWalletLike } from './walletOps.ts'
@@ -23,6 +20,7 @@ export interface PreparedDaemonWalletReceive {
 
 /** Build private outputs without changing any durable counter or journal. */
 export async function prepareSpeculativeWalletReceive(input: {
+  readonly seed: Uint8Array
   readonly encodedToken: string
   readonly mintUrl: string
   readonly unit: 'sat' | 'msat'
@@ -35,7 +33,7 @@ export async function prepareSpeculativeWalletReceive(input: {
 }): Promise<{ prepared: PreparedDaemonWalletReceive; wallet: CashuWalletLike }> {
   const { mintUrl, unit, operationId } = input
   const now = input.now ?? Date.now
-  let transcript: ReturnType<typeof createSpeculativeCounterTranscript> | undefined
+  let transcript: Awaited<ReturnType<typeof guardedDaemonCounterTranscript>> | undefined
   const source: CounterSource = {
     reserve: async (id, count) => {
       if (!transcript) throw new Error('receive counter transcript is not attached')
@@ -55,13 +53,15 @@ export async function prepareSpeculativeWalletReceive(input: {
     wallet.getKeyset?.(keysetId)?.unit !== unit
   )
     throw new Error('receive output keyset is invalid')
-  transcript = createSpeculativeCounterTranscript(
-    await readDaemonCounterSnapshots({
+  transcript = await guardedDaemonCounterTranscript(
+    {
       storage: createDaemonStateSqliteSession(input.directory),
       mutation: { fence: input.getFence(), observedAtMs: now() },
       keysetIds: [keysetId],
       binding: { normalizedMint: mintUrl, unit },
-    }),
+    },
+    input.seed,
+    wallet.mint,
   )
   const proofsWeHave = await input.proofsWeHave?.()
   if (!wallet.prepareSwapToReceive) {

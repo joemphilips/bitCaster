@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +6,10 @@ import i18n from "@/i18n";
 import type { Position } from "@/types/portfolio";
 
 const COND = "d".repeat(64);
-const controlled = vi.hoisted(() => ({ positions: [] as Position[] }));
+const controlled = vi.hoisted(() => ({
+  positions: [] as Position[],
+  previewRoll: vi.fn(),
+}));
 
 vi.mock("@/hooks/useFunderShares", () => ({
   useFunderShares: () => ({ shares: [], cashOut: vi.fn() }),
@@ -23,7 +26,6 @@ vi.mock("../usePortfolioState", async () => {
         walletState: "ready",
         baseCurrency: "BTC",
         selectedTimeRange: "ALL",
-        profile: { displayName: "Deep link wallet", avatarUrl: null, bio: "" },
         plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
         stats: { positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 },
         positions: controlled.positions,
@@ -61,10 +63,11 @@ vi.mock("@/stores/activity-log", () => ({
     selector({ addActivity: vi.fn() }),
 }));
 vi.mock("@/stores/wallet", () => ({
-  useWalletStore: {
+  useBalance: () => 0,
+  useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     subscribe: () => () => {},
     getState: () => ({ mnemonic: null }),
-  },
+  }),
 }));
 vi.mock("@/lib/browserWalletProfile", () => {
   // The wallet recovery status reads the activation. No profile is active here.
@@ -77,6 +80,12 @@ vi.mock("@/lib/browserWalletProfile", () => {
     isActiveBrowserWalletId: vi.fn(),
   };
 });
+vi.mock("@/lib/browserNumericRoll", () => ({
+  previewBrowserRoll: controlled.previewRoll,
+  runBrowserRoll: vi.fn(),
+  readBrowserRolls: async () => [],
+  subscribeBrowserRolls: () => () => {},
+}));
 vi.mock("@/lib/browserPortfolioClaim", () => ({ claimPortfolioPosition: vi.fn() }));
 vi.mock("@/lib/browserPortfolioRemove", () => ({ removePortfolioPosition: vi.fn() }));
 vi.mock("@/components/deposit-withdraw/DepositWithdrawOverlay", () => ({
@@ -230,6 +239,35 @@ describe("Portfolio position deep link", () => {
 
     expect(screen.getByRole("tab", { name: /Active/ })).toHaveAttribute("aria-selected", "true");
     expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+});
+
+describe("Portfolio extend position", () => {
+  it("opens the dialog for the market and the side of the position", async () => {
+    const user = userEvent.setup();
+    controlled.previewRoll.mockRejectedValue(new Error("no connection"));
+    controlled.positions = [
+      {
+        ...position("HI", "active", "US dollar 1x"),
+        futures: {
+          facts: {
+            feed: "usd1",
+            unit: "msats/USD",
+            slot: "w202703261500",
+            endsAt: "2027-03-26T15:00:00Z",
+          },
+          ended: null,
+          next: true,
+        },
+      },
+    ];
+    renderAt("/portfolio");
+    await user.click(screen.getByRole("button", { name: "Extend position" }));
+    const dialog = screen.getByRole("dialog", { name: "Extend position" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Check your connection");
+    expect(controlled.previewRoll).toHaveBeenCalledWith(`${COND}-HI`);
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 

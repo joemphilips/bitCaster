@@ -1,3 +1,4 @@
+import { readSelectedDaemonSigner } from '../src/secrets.ts'
 import { dispatch } from '../src/server.ts'
 import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
 import { DurableOutgoingCashuSqliteStore } from '../src/durableOutgoingCashuSqlite.ts'
@@ -30,15 +31,21 @@ import { sendWalletToken } from '../src/walletOps.ts'
 import { serviceFixture, SEED, MINT } from './nativePaymentRequestServiceFixture.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
 
-async function funded(amount = 2, inputFeePpk = 0) {
-  const f = await serviceFixture({ defaultWallet: true, largeDenominations: true, inputFeePpk })
+async function funded(amount: number | number[] = 2, inputFeePpk = 0, numeric = false) {
+  const f = await serviceFixture({
+    defaultWallet: true,
+    largeDenominations: numeric ? 'numeric' : true,
+    inputFeePpk,
+  })
   try {
     await f.ops.create({ requestId: 'request', nprofile: f.nprofile })
     const prepared = await prepareRegularWalletReceive({
       encodedToken: getEncodedToken({
         mint: MINT,
         unit: 'msat',
-        proofs: [f.mintProof(amount, 'send-funding')],
+        proofs: Array.isArray(amount)
+          ? amount.map((n) => f.mintProof(n, 'fund-' + n))
+          : [f.mintProof(amount, 'send-funding')],
       }),
       mintUrl: MINT,
       unit: 'msat',
@@ -635,8 +642,8 @@ const rejectedId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const nextId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const competingId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
-async function fundingFixture(fee = 1) {
-  const f = await funded(16384, fee)
+async function fundingFixture(fee = 1, numeric = false) {
+  const f = await funded(numeric ? 2 ** 25 : 16384, fee, numeric)
   const coordinator = new DaemonDurableOutgoingCashuCoordinator(f.directory, () => f.fence, f.deps)
   const submissions = new Map<string, DurableRecipientDeliverySubmission>()
   const secrets = { walletSeedHex: SEED }
@@ -656,11 +663,12 @@ async function fundingFixture(fee = 1) {
       return status(submission)
     },
   }
+  const accountSubject = numeric ? (await readSelectedDaemonSigner()).publicKeyHex : 'subject-1'
   const fund = (id = rejectedId) =>
     deliverMarketFundingCashu({
-      accountSubject: 'subject-1',
+      accountSubject,
       conditionId: 'b'.repeat(64),
-      divisibility: 1000,
+      divisibility: numeric ? 1_000_000 : 1000,
       outcomeCount: 2,
       profile: {
         mintUrl: MINT,
@@ -670,12 +678,18 @@ async function fundingFixture(fee = 1) {
       deps: f.deps,
       secrets,
       client,
-      maxWalletDebitMsat: 8001,
+      maxWalletDebitMsat: numeric ? 12_000_000 : 8001,
       attempt: {
         kind: 'begin',
         expectedPreviousTransferId: id === rejectedId ? null : rejectedId,
         newAttemptId: id,
-        requestedAmount: id === rejectedId ? '8000' : '1000',
+        requestedAmount: numeric
+          ? id === rejectedId
+            ? '10000000'
+            : '11000000'
+          : id === rejectedId
+            ? '8000'
+            : '1000',
       },
     })
   return {
@@ -1133,7 +1147,7 @@ test('two funding acknowledgements accept only the identical receipt and preserv
   assert.deepEqual(await rows(f.directory), before)
 })
 
-test('a prepared funding reclaim retains its journal on mixed or unknown inputs before dispatch', async (t) => {
+test('a prepared funding reclaim waits on unknown inputs and ends without a swap on mixed ones', async (t) => {
   const f = await fundingFixture()
   t.after(f.close)
   await f.fund()
@@ -1147,18 +1161,26 @@ test('a prepared funding reclaim retains its journal on mixed or unknown inputs 
   const proofs = (await f.saved())!.token!.proofs
   const spentY = hashToCurve(new TextEncoder().encode(proofs[0]!.secret)).toHex(true)
   let checked = 0
-  f.control.proofState = (y) =>
+  // The input becomes spent after the reclaim is stored and before its swap.
+  const mixed = (y: string) =>
     ++checked > proofs.length && y === spentY ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT
-  assert.equal((await f.reclaim(1)).deliveryState, 'reclaim-prepared')
+  const pending: CheckStateEnum[] = ['UNKNOWN' as CheckStateEnum, CheckStateEnum.PENDING]
+  f.control.proofState = (y) => (++checked > proofs.length ? pending[0]! : CheckStateEnum.UNSPENT)
+  await f.reclaim(1)
   const before = await f.saved()
-  for (const state of ['mixed', 'mixed', 'UNKNOWN']) {
-    if (state === 'UNKNOWN') f.control.proofState = () => 'UNKNOWN' as CheckStateEnum
+  assert.equal(before?.deliveryState, 'reclaim-prepared')
+  for (const state of pending) {
+    f.control.proofState = () => state
     const result = await f.reclaim()
     assert.equal(result.deliveryState, 'reclaim-prepared')
     assert.equal(result.returnedAmount, null)
     assert.deepEqual(await f.saved(), before)
-    assert.equal(f.counts.swaps, swaps)
   }
+  // The mint can never accept this swap. The user can then take the rest back.
+  f.control.proofState = mixed
+  assert.equal((await f.reclaim()).deliveryState, 'recipient-rejected')
+  assert.equal((await f.saved())!.reclaim, null)
+  assert.equal(f.counts.swaps, swaps)
 })
 
 for (const funding of [true, false])
@@ -1277,3 +1299,104 @@ for (const end of ['reclaimed', 'recipient-acknowledged'])
     })
     assert.deepEqual(await f.saved(), saved)
   })
+
+test('numeric newest payment and balance read leave the funded wallet unchanged', async (t) => {
+  const f = await fundingFixture(0, true)
+  t.after(f.close)
+  f.answer.reject = false
+  const conditionId = 'b'.repeat(64)
+  const deps = {
+    ...f.deps,
+    createEngineClient: () => ({
+      getNumericAllocation: async () => ({ conditionId, state: 'live', paidMsat: 21000000 }),
+    }),
+  }
+  const snapshot = async () => ({
+    wallet: await rows(f.directory),
+    business: await withDaemonStateSqliteTransaction(f.directory, (db) =>
+      ['daemon_market_funding_heads', 'daemon_activity_feed', 'target_state_metadata'].map(
+        (table) => db.prepare('SELECT * FROM ' + table).all(),
+      ),
+    ),
+  })
+  for (const [transferId, amountMsat] of [
+    [rejectedId, 10000000],
+    [nextId, 11000000],
+  ] as const) {
+    assert.equal((await f.fund(transferId)).state, 'credited')
+    const before = await snapshot()
+    const row = await dispatch({ method: 'numeric.market', params: { conditionId } }, deps)
+    assert.ok(row.ok, row.error)
+    const payment = row.result.payment
+    assert.deepEqual(payment, {
+      transferId,
+      deliveryState: 'recipient-acknowledged',
+      amountMsat,
+      createdAtMs: payment.createdAtMs,
+    })
+    assert.ok(payment.createdAtMs > 0)
+    assert.deepEqual(await snapshot(), before)
+    const balance = await dispatch({ method: 'wallet.balance' }, deps)
+    assert.ok(balance.ok, balance.error)
+    assert.deepEqual(await snapshot(), before)
+  }
+})
+
+test('mixed wallet spendable msat equals the proofs offered to funding preparation', async (t) => {
+  const f = await funded([1, 2, 4, 8, 16, 4096, 8192])
+  t.after(f.close)
+  await withDaemonStateSqliteTransaction(f.directory, (db) => {
+    for (const [amount, fields] of [
+      [1, "state='reserved', reserved_by='other'"],
+      [2, "normalized_mint='https://other.example'"],
+      [4, "asset_kind='outcome', condition_id='" + 'a'.repeat(64) + "',outcome_set_id='HI'"],
+    ] as const) {
+      assert.equal(
+        db.prepare('UPDATE target_wallet_proofs SET ' + fields + ' WHERE amount=?').run(amount)
+          .changes,
+        1,
+      )
+    }
+    assert.equal(
+      db
+        .prepare(
+          "UPDATE custody_proofs SET nut07_state='PENDING',selectability='locked' WHERE amount=8",
+        )
+        .run().changes,
+      1,
+    )
+    assert.equal(
+      db
+        .prepare(
+          "UPDATE custody_proofs SET signature_verified=0,selectability='locked' WHERE amount=16",
+        )
+        .run().changes,
+      1,
+    )
+  })
+  const wallet = createWallet(MINT, { walletSeedHex: SEED }, f.deps, 'sat', 'msat')
+  await wallet.loadMint()
+  const prepare = t.mock.method(wallet, 'prepareSwapToSend')
+  const coordinator = new DaemonDurableOutgoingCashuCoordinator(f.directory, () => f.fence, f.deps)
+  await coordinator.quoteMarketFunding({ amountMsat: 4096, mintUrl: MINT, wallet, outcomeCount: 2 })
+  const inputs = prepare.mock.calls[0].arguments[1]
+  const amounts = inputs.map((p) => Number(p.amount)).sort((a, b) => a - b)
+  assert.deepEqual(amounts, [4096, 8192])
+  const balance = await dispatch({ method: 'wallet.balance' }, f.deps)
+  assert.ok(balance.ok, balance.error)
+  assert.equal(
+    balance.result.spendableMsat,
+    amounts.reduce((a, b) => a + b, 0),
+  )
+})
+
+test('new send advances past a signed counter before its single swap', async (t) => {
+  const f = await funded()
+  t.after(f.close)
+  const before = await rows(f.directory)
+  const swaps = f.counts.swaps
+  f.control.stale = true
+  await f.send()
+  assert.equal(f.counts.swaps, swaps + 1)
+  assert.equal((await rows(f.directory)).counters[0], before.counters[0]! + 151 + 2)
+})

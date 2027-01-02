@@ -1,3 +1,5 @@
+import type { Keyset } from "@cashu/cashu-ts";
+import { planCounters } from "./browserSeedCounterGuard";
 import type { CashuWallet, Proof } from "@cashu/cashu-ts";
 import {
   prepareDeterministicOutgoingCashuSend,
@@ -5,7 +7,6 @@ import {
 } from "@bitcaster/client-sdk/deterministicOutgoingCashuPreparation";
 import { serializeDurableWalletSendOperation } from "@bitcaster/client-sdk/durableWalletOperation";
 import type { DurableWalletProofDerivationLocator } from "@bitcaster/client-sdk/durableWalletProofDerivationLocator";
-import { createSpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import { assertCanonicalNut02V2KeysetId } from "@bitcaster/client-sdk/durableSeedDerivedOutputs";
 import { restoreExactMintOutputs } from "@/lib/cashu";
 import { browserWalletScope } from "./browserCtfRangeOrderSource";
@@ -60,9 +61,7 @@ export async function prepareBrowserDeterministicOutgoingCashuSend(input: {
       return true;
     },
   });
-  const transcript = createSpeculativeCounterTranscript([
-    await counterStore.readSnapshotInContext(counterContext, selected.id),
-  ]);
+  const transcript = await planCounters(input.seed, counterStore, input, selected as Keyset);
   const draftWallet = await createUncachedWalletForSeedUnit({
     mintUrl: input.mintUrl,
     unit: input.unit,

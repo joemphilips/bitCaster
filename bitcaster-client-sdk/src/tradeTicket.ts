@@ -9,9 +9,11 @@ import type {
 import {
   canonicalizePreviewFokOrderRequest,
   decodePreviewFokOrderResponse,
+  decodePreviewNumericOrderResponse,
   type PreviewFokOrderRequest,
 } from './fokOrderPreview.ts'
 import {
+  NUMERIC_MARKET_DIVISIBILITY,
   normalizeMarketDivisibility,
   validatePriceNumerator,
   validateWholeShareFaceAmount,
@@ -204,6 +206,76 @@ export function buildProtectedTradeTicket(params: {
       ...ticket.request,
       price: protectedPrice,
       ...bounds,
+    },
+  }
+}
+
+/** The price of a numeric market changes with each reading. 5,000 is 0.5% of one share. */
+export const NUMERIC_PRICE_TOLERANCE_SUBUNITS = 5_000
+
+/**
+ * The limit of a numeric order for each share, from the price of its preview: the price plus the
+ * tolerance for a purchase and minus the tolerance for a sale, inside the prices of one share.
+ */
+export function numericPriceLimit(side: 'Buy' | 'Sell', price: number): number {
+  return side === 'Buy'
+    ? Math.min(price + NUMERIC_PRICE_TOLERANCE_SUBUNITS, NUMERIC_MARKET_DIVISIBILITY - 1)
+    : Math.max(price - NUMERIC_PRICE_TOLERANCE_SUBUNITS, 1)
+}
+
+/**
+ * The ticket of one order of a numeric market, from one preview of the same
+ * route, side and size. The caller obtains the preview, as for
+ * `buildProtectedTradeTicket`.
+ *
+ * Without `limitPrice`, the limit is the preview price plus the tolerance for
+ * a purchase and minus the tolerance for a sale, for each share. With
+ * `limitPrice`, the preview must have used this limit, and the limit is copied.
+ * The payment bound is the number of shares times the limit. The order fills
+ * completely or not at all, so its minimum fill is its amount.
+ *
+ * No ticket exists when the preview has a refusal, or when its price is
+ * outside its limit: a refused order keeps its funds locked until its expiry.
+ */
+export function buildNumericTradeTicket(params: {
+  previewRequest: PreviewFokOrderRequest
+  previewResponse: unknown
+  limitPrice?: number | null
+}): TradeTicket {
+  let request: PreviewFokOrderRequest
+  let preview: ReturnType<typeof decodePreviewNumericOrderResponse>
+  try {
+    request = canonicalizePreviewFokOrderRequest(params.previewRequest)
+    preview = decodePreviewNumericOrderResponse(params.previewResponse, request)
+  } catch (error) {
+    throw invalidPreviewError(error)
+  }
+  const limitPrice = params.limitPrice ?? null
+  if (limitPrice !== null && limitPrice !== request.price) {
+    throw new TradeTicketError(
+      'invalid-preview',
+      'The explicit price bound does not match the order preview.',
+    )
+  }
+  const price = preview.worstPrice
+  if (!preview.fullFillAvailable || price === null) {
+    throw new TradeTicketError('invalid-preview', 'The market cannot fill this order now.')
+  }
+  const limit = limitPrice ?? numericPriceLimit(request.side, price)
+  return {
+    marketId: request.marketId,
+    request: {
+      outcomeId: request.marketId.slice(request.marketId.lastIndexOf('-') + 1),
+      tokenSide: 'Outcome',
+      side: request.side,
+      price: limit,
+      ...acceptedQuotePaymentBounds(
+        request.side,
+        (request.faceAmountSubunits / NUMERIC_MARKET_DIVISIBILITY) * limit,
+      ),
+      amountSubunits: request.faceAmountSubunits,
+      minimumFillAmountSubunits: request.faceAmountSubunits,
+      timeInForce: 'FOK',
     },
   }
 }

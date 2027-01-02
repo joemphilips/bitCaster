@@ -1272,7 +1272,9 @@ describe("active settlement progress", () => {
       expect(within(region).getByText(en.settlementProgress.completed)).toBeVisible();
       expect(currentStep()).toBeNull();
       expect(within(region).getAllByText("done")).toHaveLength(4);
-      expect(screen.getByRole("status")).toHaveTextContent("Trade complete: Alpha");
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("Trade complete: Alpha"),
+      );
 
       expect(
         within(region).queryByRole("button", { name: en.settlementProgress.refresh }),
@@ -1462,6 +1464,17 @@ describe("failed trade list", () => {
     expect(screen.getByText(`Sell ${label}`)).toBeVisible();
   });
 
+  it.each([
+    ["HI", "Long"],
+    ["LO", "Short"],
+  ])("shows the outcome %s of a price market as %s", async (name, label) => {
+    seedFailures(1, name);
+    await database.ctfRangePreparations.put({ ...fixture(), orderRouteId: `condition-a-${name}` });
+    render(<SettlementProgress canReadStatus={false} />);
+    expect(await screen.findByText(`Buy ${label}`)).toBeVisible();
+    expect(screen.getByText(`Sell ${label}`)).toBeVisible();
+  });
+
   it("names the market of a failure and of an order in progress in one style and place", async () => {
     seedFailures(1);
     await database.ctfRangePreparations.put(fixture());
@@ -1473,6 +1486,120 @@ describe("failed trade list", () => {
     expect(failedLine).toHaveClass("line-clamp-2", "break-words");
     expect(activeLine).toHaveClass("line-clamp-2", "break-words");
     for (const line of [failedLine, activeLine]) expect(line.previousElementSibling).toBeNull();
+  });
+});
+
+describe("trade pill", () => {
+  let scroll!: (inView: boolean) => void;
+  const pill = () => screen.queryByTestId("trade-pill");
+  beforeEach(() => {
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          scroll = (isIntersecting) =>
+            act(() =>
+              callback(
+                [{ isIntersecting } as IntersectionObserverEntry],
+                {} as IntersectionObserver,
+              ),
+            );
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows the newest trade only while the card is out of view, and a press shows the card", async () => {
+    const record = fixture();
+    await database.ctfRangePreparations.bulkPut([
+      record,
+      {
+        ...record,
+        rangeOperationId: "range-2",
+        clientOrderId: "client-2",
+        side: "Sell",
+        capability: null,
+        lifecycleState: "prepared",
+        createdAtMs: 3,
+        updatedAtMs: 4,
+      },
+    ]);
+    render(<SettlementProgress canReadStatus />);
+    const card = await screen.findByRole("region", { name: en.settlementProgress.title });
+    await waitFor(() =>
+      expect(within(card).getAllByRole("list", { name: "Progress" })).toHaveLength(2),
+    );
+    scroll(true);
+    expect(pill()).toBeNull();
+    scroll(false);
+    expect(pill()).toHaveTextContent("Sell AlphaPrepare+1");
+    expect(card).not.toContainElement(pill());
+    const scrollIntoView = vi.fn();
+    card.scrollIntoView = scrollIntoView;
+    fireEvent.click(pill()!);
+    expect(scrollIntoView).toHaveBeenCalledOnce();
+    expect(within(card).getByRole("heading")).toHaveFocus();
+    scroll(true);
+    expect(pill()).toBeNull();
+  });
+
+  it("does not repeat a completion that the user saw in the card", async () => {
+    await database.ctfRangePreparations.put(fixture());
+    mocks.read.mockResolvedValue(statusRead(group("Confirmed")));
+    render(<SettlementProgress canReadStatus />);
+    await waitFor(() => expect(currentStep()).toHaveTextContent("Receive"));
+    await act(async () => {
+      await database.ctfRangePreparations.put({ ...fixture(), lifecycleState: "terminal" });
+    });
+    await screen.findByText("Complete");
+    scroll(true);
+    scroll(false);
+    expect(pill()).toBeNull();
+  });
+
+  it("says that the trade completed, and then goes", async () => {
+    await database.ctfRangePreparations.put(fixture());
+    mocks.read.mockResolvedValue(statusRead(group("Confirmed")));
+    render(<SettlementProgress canReadStatus />);
+    await waitFor(() => expect(currentStep()).toHaveTextContent("Receive"));
+    scroll(false);
+    expect(pill()).toHaveTextContent("Buy AlphaReceive");
+    await act(async () => {
+      await database.ctfRangePreparations.put({ ...fixture(), lifecycleState: "terminal" });
+    });
+    await waitFor(() => expect(pill()).toHaveTextContent("Buy AlphaComplete"));
+    await waitFor(() => expect(pill()).toBeNull(), {
+      timeout: SETTLEMENT_COMPLETION_NOTICE_MS + 2_000,
+    });
+  }, 10_000);
+
+  it("shows a failure until the user saw it on the card", async () => {
+    seedFailures(1);
+    render(<SettlementProgress canReadStatus />);
+    await failurePane();
+    // The user saw this failure before the card went out of view.
+    scroll(true);
+    scroll(false);
+    expect(pill()).toBeNull();
+    act(() =>
+      useOrderFailureNotices.getState().record({
+        scopeId: fixture().scopeId,
+        operationId: "failed-2",
+        orderId: "order-2",
+        marketId: fixture().orderRouteId,
+        side: "Buy",
+        tokenSide: "Outcome",
+        reason: "Unspecified",
+        marketTitle: null,
+      }),
+    );
+    await waitFor(() => expect(pill()).toHaveTextContent("Buy AlphaFailed"));
+    scroll(true);
+    scroll(false);
+    expect(pill()).toBeNull();
   });
 });
 

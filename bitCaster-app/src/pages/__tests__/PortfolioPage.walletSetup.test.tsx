@@ -46,6 +46,10 @@ vi.mock("@/stores/activity-log", () => ({
 }));
 
 vi.mock("@/stores/proof-db", () => ({}));
+vi.mock("@/lib/browserNumericRoll", () => ({
+  readBrowserRolls: async () => [],
+  subscribeBrowserRolls: () => () => {},
+}));
 
 vi.mock("@/lib/browserPortfolioClaim", () => ({
   claimPortfolioPosition: vi
@@ -59,13 +63,14 @@ vi.mock("@/lib/browserPortfolioRemove", () => ({
 }));
 
 vi.mock("@/stores/wallet", () => ({
-  useWalletStore: {
+  useBalance: () => 0,
+  useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     subscribe: () => () => {},
     getState: () => ({
       recoverFromMnemonic,
       walletBackupState: mockWalletBackupState,
     }),
-  },
+  }),
 }));
 
 vi.mock("@/hooks/useFunderShares", () => ({
@@ -79,7 +84,6 @@ vi.mock("../usePortfolioState", () => ({
     walletState: mockWalletState,
     baseCurrency: "BTC",
     selectedTimeRange: "ALL",
-    profile: { userId: "", displayName: "Anon", avatarUrl: null, registeredDate: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats: {
       positionsValueMsat: 0,
@@ -120,7 +124,7 @@ describe("PortfolioPage wallet setup", () => {
       expect(screen.queryByRole("button", { name: "Log in with Nostr" }) !== null).toBe(
         status === "disconnected",
       );
-      expect(screen.queryByText(/Log in with Nostr to see the value/) !== null).toBe(
+      expect(screen.queryByText(/Log in with Nostr to see the current value/) !== null).toBe(
         status === "disconnected",
       );
       expect(screen.queryByText(/Connecting to Nostr/) !== null).toBe(status === "connecting");

@@ -87,6 +87,25 @@ describe("LikedMarkets (P5.1)", () => {
     expect(onViewMarket).toHaveBeenCalledWith("a");
   });
 
+  it("names a Futures market by its asset and range, with its end", async () => {
+    const futures = {
+      ...makeMarket("a", "usd1 n10 1"),
+      type: "categorical",
+      closingDate: "2027-01-08T15:00:00Z",
+      numeric: { feed: "usd1", unit: "msats/USD", slot: "n10" },
+    } as unknown as Market;
+    mockGetMarkets.mockResolvedValue(
+      makeResult([futures, { ...futures, id: "b", state: "closed" } as Market]),
+    );
+    useBookmarkStore.setState({ markets: ["a", "b"] });
+    render(<LikedMarkets />);
+
+    expect(await screen.findByTestId("liked-market-card-a")).toHaveTextContent(
+      /US dollar 10xJan \d, 2027$/,
+    );
+    expect(screen.getByTestId("liked-market-card-b")).toHaveTextContent(/US dollar 10xEnded$/);
+  });
+
   it("labels null compact prices as no trades", async () => {
     mockGetMarkets.mockResolvedValue(
       makeResult([
@@ -121,7 +140,7 @@ describe("LikedMarkets (P5.1)", () => {
     render(<LikedMarkets />);
 
     await screen.findByTestId("liked-market-card-a");
-    expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
     expect(screen.queryAllByLabelText("No trades yet")).toHaveLength(0);
   });
 

@@ -4,6 +4,14 @@ import userEvent from "@testing-library/user-event";
 import { GetStarted } from "../GetStarted";
 
 describe("GetStarted", () => {
+  it("asks which kind of market the user wants to create", () => {
+    render(<GetStarted outcomeType={null} />);
+
+    expect(
+      screen.getByRole("heading", { name: "What kind of market do you want to create?" }),
+    ).toBeInTheDocument();
+  });
+
   it("shows the combinatorial market as not available yet and no numeric market", async () => {
     const onOutcomeTypeSelect = vi.fn();
     const user = userEvent.setup();

@@ -83,6 +83,7 @@ test('keeps only bitCaster markets from a catalogue page and reads every state',
   assert.equal(url.pathname, '/api/v1/markets/query')
   assert.equal(url.searchParams.get('state'), 'All')
   assert.equal(url.searchParams.get('sort'), 'New')
+  assert.equal(url.searchParams.get('numeric'), 'include')
   assert.equal(url.searchParams.get('page_size'), '50')
   assert.equal(url.searchParams.get('cursor'), 'first')
   // The catalogue read is anonymous: no NIP-98 or other identity header.

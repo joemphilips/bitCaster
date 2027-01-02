@@ -23,6 +23,10 @@ bitCaster は、[Bitcoin](https://bitcoin.org/) と [Cashu](https://cashu.space/
 
 ウォレットの ecash でマーケットのポジションを持てます。ポジションとは ecash のトークンで、将来特定の事象が発生した場合にのみ、1 sat と交換できるようになります。このトークンを 0 ~ 1000 msats (= 1 sat) の間の値段で売買することが、bitCaster の基本機能です。まずは[オープン中のマーケット](https://bitcaster.market/markets)を見てみてください。
 
+### 先物を取引する
+
+[先物](/ja/user-guide/core-concepts/futures/)は、「1 ドルが何 sats か」のような数値の上がり下がりを取引するマーケットです。1x、5x、10x から選び、**Long** か **Short** を買います。追証はありませんが、支払った全額を失うことがあります。
+
 ### 予測市場を作る
 
 誰でも、あらゆる事象についてのマーケットを作成できます。
@@ -64,3 +68,5 @@ bitCaster は信頼しなければならない相手を大きく減らします�
 ## はじめよう
 
 [bitcaster.market](https://bitcaster.market/markets) を開いてアカウントを作成し、秘密鍵と復元フレーズをバックアップしてから、少額の取引を試してみてください。コマンドラインや AI エージェントを使いたい場合は、[AI エージェントに取引を任せる](/ja/user-guide/getting-started/ai-trading/)を参照してください。
+
+質問や要望は [Discord](https://discord.gg/sUWbTtqfXd) へどうぞ。運営が秘密鍵や復元フレーズを尋ねることはありません。

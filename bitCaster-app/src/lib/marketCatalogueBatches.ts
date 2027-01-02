@@ -1,3 +1,4 @@
+import { readNumericMarketEntry } from "@bitcaster/client-sdk/numericMarket";
 import { marketCatalogueIdBatches } from "@bitcaster/client-sdk/marketCatalogueBatches";
 import type { MarketCatalogueEntry, MarketCatalogueResponse } from "@/lib/markets";
 
@@ -16,6 +17,7 @@ export async function loadMarketCatalogue(
       const search = new URLSearchParams({
         ids: batch.join(","),
         state: "All",
+        numeric: "include",
         page_size: String(batch.length),
       });
       const response = await fetch(`/api/v1/markets/query?${search}`, {
@@ -27,6 +29,11 @@ export async function loadMarketCatalogue(
       if (options.signal?.aborted) break;
       const requestedIds = new Set(batch);
       for (const market of body.markets ?? []) {
+        if (
+          (market.numeric != null || market.numericStatus != null) &&
+          !readNumericMarketEntry(market)
+        )
+          continue;
         if (requestedIds.has(market.conditionId)) catalogue.set(market.conditionId, market);
       }
     } catch {

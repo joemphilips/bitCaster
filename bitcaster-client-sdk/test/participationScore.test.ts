@@ -6,6 +6,7 @@ import {
   calculateSettlementCapabilityV2Tariff,
   CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
   bindParticipationScoreTopUp,
+  orderScoreDeposit,
   ParticipationScoreConsentChangedError,
   SETTLEMENT_CAPABILITY_V2_TARIFF_DIVISOR,
   planExactParticipationScoreTopUp,
@@ -39,6 +40,53 @@ test('one purchase fills the balance to 20 Score and always covers the shortfall
     assert.equal(plan.kind, 'needs-top-up')
     assert.equal(plan.topUpScore, purchase, `balance=${balance}, tariff=${tariff}`)
   }
+})
+
+test('the deposit of a numeric order is 0.25% of its face and at least 100', () => {
+  const share = 1_000_000
+  for (const [amountSubunits, deposit] of [
+    [1, 100],
+    [3 * share, 100],
+    [40 * share, 100],
+    [40 * share + 1, 101],
+    [41 * share, 103],
+    [99 * share, 248],
+    [1_000 * share, 2_500],
+  ] as const) {
+    assert.equal(orderScoreDeposit({ divisibility: share, amountSubunits }), deposit)
+    assert.equal(orderScoreDeposit({ divisibility: 1_000, amountSubunits }), 0)
+  }
+})
+
+test('an order with a deposit needs both and buys another 20 only on a shortfall', () => {
+  for (const [tariff, deposit] of [
+    [1, 100],
+    [3, 100],
+    [14, 100],
+    [3, 248],
+  ] as const) {
+    for (let balance = -300; balance <= 300; balance++) {
+      const plan = planParticipationScoreTopUp({ enabled: true, balance }, tariff, deposit)
+      const ordinary = planParticipationScoreTopUp({ enabled: true, balance }, tariff)
+      assert.equal(
+        ordinary.kind === 'needs-top-up' ? ordinary.topUpScore : 0,
+        balance < tariff ? 20 - balance : 0,
+      )
+      const requiredScore = tariff + deposit
+      if (balance >= requiredScore) {
+        assert.deepEqual(plan, { kind: 'sufficient', requiredScore })
+      } else {
+        assert.deepEqual(plan, {
+          kind: 'needs-top-up',
+          requiredScore,
+          deficitScore: requiredScore - balance,
+          topUpScore: requiredScore + 20 - balance,
+        })
+      }
+    }
+  }
+  assert.equal(planParticipationScoreTopUp({ enabled: false, balance: 0 }, 2, 100).kind, 'disabled')
+  assert.throws(() => planParticipationScoreTopUp({ enabled: true, balance: 0 }, 0, 100))
 })
 
 test('a reviewed purchase caps the new plan and requires consent for a larger shortfall', () => {

@@ -518,6 +518,33 @@ describe("PriceChart", () => {
     expect(marker).toHaveFocus();
   });
 
+  it("plans no update when the clock of the chart does not run", () => {
+    vi.useFakeTimers();
+    try {
+      const data = ["2026-05-25T09:00:00Z", "2026-05-25T10:00:00Z"].map((timestamp) => ({
+        eventOrder: timestamp,
+        timestamp,
+        price: 50,
+      }));
+      const timers = (receivedAt: number) => {
+        const history: PriceHistory = {
+          timeframe: "1h",
+          asOf: data[1].timestamp,
+          receivedAt,
+          data,
+        };
+        const { unmount } = render(<PriceChart chartTimeframe="1h" priceHistory={history} />);
+        const count = vi.getTimerCount();
+        unmount();
+        return count;
+      };
+      expect(timers(performance.now())).toBe(1);
+      expect(timers(Infinity)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a hover card open across pointer transfer and while focus stays inside", () => {
     vi.useFakeTimers();
     const timestamp = "2026-05-25T10:00:00.000Z";
@@ -1539,7 +1566,7 @@ describe("PriceChart", () => {
     expect(markers[1]).toHaveAccessibleName(expect.stringContaining("Outcome 7"));
   });
 
-  it("renders no synthetic numeric chart when numeric authority is disabled", () => {
+  it("shows the values of an index and its name instead of percentages", () => {
     render(
       <PriceChart
         priceHistory={{
@@ -1551,15 +1578,89 @@ describe("PriceChart", () => {
           ],
         }}
         chartTimeframe="7d"
-        currentDisplay="market.priceUnavailable"
-        disabledNumeric
+        currentDisplay="1,012.40 sats"
+        valueLabel="Index"
+        formatValue={(position) => `${position} steps`}
       />,
     );
 
-    expect(screen.getByText("market.priceUnavailable")).toBeInTheDocument();
-    expect(screen.queryByTestId("price-chart-chartjs")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("latest-price-pill")).not.toBeInTheDocument();
+    expect(screen.getByText("Index")).toBeInTheDocument();
+    expect(screen.getByText("1,012.40 sats")).toBeInTheDocument();
+    expect(screen.queryByTestId("latest-price-pills")).not.toBeInTheDocument();
     expect(screen.queryByText("75.00%")).not.toBeInTheDocument();
+  });
+
+  it("states the change of a range from the values of its points, not from their places", () => {
+    const formatChange = vi.fn((first: number, last: number) => `${first} to ${last}`);
+    const point = (day: number, price: number, value?: number) => ({
+      eventOrder: `2026-05-${day}T10:00:00Z`,
+      timestamp: `2026-05-${day}T10:00:00Z`,
+      price,
+      value,
+    });
+    render(
+      <PriceChart
+        priceHistory={{
+          timeframe: "7d",
+          asOf: "2026-05-25T10:00:00Z",
+          receivedAt: performance.now(),
+          // The first value is below the lower edge of the chart, so it stands at the edge.
+          data: [point(20, 0, 800), point(22, 50, 1_000)],
+        }}
+        chartTimeframe="7d"
+        currentDisplay="1,000"
+        valueLabel="Index"
+        formatValue={(position) => `${position} steps`}
+        formatChange={formatChange}
+      />,
+    );
+
+    expect(screen.getByTestId("price-chart-change")).toHaveTextContent("800 to 1000");
+  });
+
+  it("states the change of a chart of prices in points", () => {
+    const point = (day: number, price: number) => ({
+      eventOrder: `2026-05-${day}T10:00:00Z`,
+      timestamp: `2026-05-${day}T10:00:00Z`,
+      price,
+    });
+    render(
+      <PriceChart
+        priceHistory={{
+          timeframe: "7d",
+          asOf: "2026-05-25T10:00:00Z",
+          receivedAt: performance.now(),
+          data: [point(20, 40), point(22, 52.5)],
+        }}
+        chartTimeframe="7d"
+      />,
+    );
+
+    expect(screen.getByTestId("price-chart-change")).toHaveTextContent("12.5");
+  });
+
+  it.each([
+    { name: "green while it rises", prices: [40, 52.5], color: "rgb(16, 185, 129)" },
+    { name: "red while it falls", prices: [52.5, 40], color: "rgb(239, 68, 68)" },
+    { name: "in its own colour without a change", prices: [40, 40], color: "rgb(59, 130, 246)" },
+  ])("draws the line of one price $name", ({ prices, color }) => {
+    render(
+      <PriceChart
+        priceHistory={{
+          timeframe: "7d",
+          asOf: "2026-05-25T10:00:00Z",
+          receivedAt: performance.now(),
+          data: prices.map((price, index) => ({
+            eventOrder: `2026-05-2${index * 2}T10:00:00Z`,
+            timestamp: `2026-05-2${index * 2}T10:00:00Z`,
+            price,
+          })),
+        }}
+        chartTimeframe="7d"
+      />,
+    );
+
+    expect(nativeChart().data.datasets.map((dataset) => dataset.borderColor)).toEqual([color]);
   });
 
   it.each([undefined, "No trades yet"])(

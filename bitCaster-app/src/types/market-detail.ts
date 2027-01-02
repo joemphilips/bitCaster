@@ -82,6 +82,8 @@ export interface PricePoint {
   eventOrder: string;
   timestamp: string;
   price: number; // 0-100
+  /** The value that the chart shows at `price`, where the chart is no price from 0 to 100. */
+  value?: number;
   volume?: number;
   source?: "fill";
 }
@@ -222,12 +224,24 @@ export interface CategoricalMarketDetail extends BaseMarketDetail {
 // Numeric market detail (NUT-CTF-numeric: HI/LO token pair with proportional payout)
 export interface NumericMarketDetail extends BaseMarketDetail {
   type: "numeric";
-  loBound: number; // Lower bound of the outcome range
-  hiBound: number; // Upper bound of the outcome range
-  precision: number; // Decimal places for display
-  unit: string; // Display unit (e.g. "USD", "BTC")
-  currentPrice: number | null; // Implied price: loBound + (hiPrice / D) * (hiBound - loBound)
-  attestedValue?: number; // Set when resolved — the oracle-attested value
+  facts: components["schemas"]["NumericMarketFacts"];
+  /** The bounds, the index and the result count the same steps. */
+  loBound: number;
+  hiBound: number;
+  stepsPerSat: number;
+  /** Null while no valid reading arrives. */
+  index: number | null;
+  /** The index as positions from 0 to 100 between the edges of the chart. */
+  indexHistory: PriceHistory;
+  chartRange: { low: number; high: number };
+  /** The price of one share of each side in msat, or null without a price. */
+  quote: { hi: number | null; lo: number | null };
+  /** The end of the range. The result can come later. */
+  end: { early: boolean; index: number; time: number; indexTime: number } | null;
+  /** The number that the oracle signed. */
+  result: number | null;
+  /** The market that is open now in the series of this market. */
+  currentConditionId: string | null;
 }
 
 export type MarketDetail = YesNoMarketDetail | CategoricalMarketDetail | NumericMarketDetail;
@@ -255,33 +269,6 @@ export type TradeFeasibilityReason =
 
 /** Read-only server preview state. The response remains generated SDK data. */
 export type FokOrderPreviewState = UseFokOrderPreviewResult;
-
-/** Legacy local quote shape kept for the isolated arithmetic helper tests. */
-export interface LimitOrderPreview {
-  limitPrice: number;
-  amount: number;
-  sharesIfFilled?: number;
-  quoteSubunits: number;
-  creatorFee: number;
-  mintFee: number;
-  potentialPayout: number;
-  totalCost: number;
-}
-
-/** Legacy local quote shape. New UI props use FokOrderPreviewState. */
-export interface TradePreview {
-  amount: number;
-  predictedOdds: number;
-  priceImpact: number;
-  averageExecutionPrice?: number;
-  executableShares?: number;
-  hasExecutableLiquidity?: boolean;
-  quoteSubunits: number;
-  mintFee: number;
-  potentialPayout: number;
-  creatorFee: number;
-  totalCost: number;
-}
 
 /**
  * Display-only Participation Score facts for one order. `chargeScore` is the
@@ -327,6 +314,18 @@ export type SellHoldingsState =
 // =============================================================================
 
 export interface MarketDetailProps {
+  /** The mark at the left of the name. */
+  headerIcon?: ReactNode;
+  /** The choice of the range on the page of an asset. */
+  headerExtra?: ReactNode;
+  /** The way to the market that took the place of an ended numeric market. */
+  successorAction?: ReactNode;
+  /** More choices in the order form of a phone. It receives the stated sats. */
+  orderExtra?: (spendSats: number) => ReactNode;
+  /** The order form of a phone starts open, with the sats of another market's form. */
+  orderStart?: { sats: number } | null;
+  /** The reason why a numeric market refuses this order now. */
+  tradeRefusal?: string | null;
   /** The market data to display */
   market: MarketDetail;
 
@@ -395,7 +394,9 @@ export interface MarketDetailProps {
 
   /** True while an order submit is in flight. Disables duplicate confirms. */
   isTradeSubmitting?: boolean;
-  quoteRefreshWait?: "waiting" | "stopping" | null;
+  /** The last order that the engine accepted and that settles or is complete. */
+  acceptedOrderId?: string | null;
+  quoteRefreshWait?: "quoting" | "waiting" | "stopping" | null;
   onCancelQuoteRefresh?: () => void;
 
   /** Called when user shares the market */

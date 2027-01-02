@@ -23,16 +23,18 @@ describe("walletOperationErrorMessage", () => {
     const internal = new Error("Withdrawal balance is insufficient in the active V2 msat keyset");
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     expect(walletOperationErrorMessage(internal, en)).toBe(
-      "The wallet operation could not start. Try again.",
+      "We could not confirm that this finished. Check your balance before you try again.",
     );
   });
 
   it("translates a fixed wallet refusal in English and Japanese", () => {
     const error = new WalletUserError("wallet.withdrawalBalanceInsufficient");
     expect(walletOperationErrorMessage(error, en)).toBe(
-      "The balance on this mint is too low for this amount.",
+      "The balance on this mint is too low for this amount and the mint fee. Use a smaller amount or deposit more.",
     );
-    expect(walletOperationErrorMessage(error, ja)).toBe("このミントの残高がこの金額に足りません。");
+    expect(walletOperationErrorMessage(error, ja)).toBe(
+      "このミントの残高が、この金額とミント手数料に足りません。金額を減らすか、入金してください。",
+    );
   });
 
   it("points a second token of the same mint to Show token and Reclaim", () => {
@@ -48,6 +50,16 @@ describe("walletOperationErrorMessage", () => {
   it("maps a token that cannot be decoded to the top-up decode message", () => {
     const error = new TokenImportValidationError("invalid_token", "cashu token decoding failed");
     expect(walletOperationErrorMessage(error, en)).toBe("Could not decode this Cashu token.");
+  });
+
+  it("tells the holder of a locked token what to ask for", () => {
+    const error = new TokenImportValidationError("locked_token", "This token is locked.");
+    expect(walletOperationErrorMessage(error, en)).toBe(
+      "This token is locked. Ask the sender for a token without a lock.",
+    );
+    expect(walletOperationErrorMessage(error, ja)).toBe(
+      "このトークンはロックされています。ロックのないトークンを送信者に依頼してください。",
+    );
   });
 
   it("maps a spent token and another mint refusal without the mint detail", () => {

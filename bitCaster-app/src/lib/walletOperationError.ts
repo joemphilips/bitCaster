@@ -9,6 +9,7 @@ import { BrowserWalletCounterError } from "@/stores/browser-wallet-counter-db";
 /** Every fixed user message that wallet code can raise. */
 export type WalletUserMessageKey =
   | "trade.feeConsentRequired"
+  | "trade.noteSigningFailed"
   | "wallet.unavailable"
   | "wallet.clipboardDenied"
   | "wallet.withdrawalBalanceInsufficient"
@@ -17,6 +18,7 @@ export type WalletUserMessageKey =
   | "wallet.previousSendUnfinished"
   | "wallet.usedInAnotherBrowser"
   | "deposit.tooManyProofsAmount"
+  | "deposit.tooManyProofsFixed"
   | "deposit.onchainWithdrawal.feeChanged"
   | "mintLimits.withdrawal.refused";
 
@@ -27,6 +29,15 @@ export class WalletUserError extends Error {
     super(messageKey);
     this.name = "WalletUserError";
     this.messageKey = messageKey;
+  }
+}
+
+/** The payment needs a higher input fee than the user saw. The view shows it and asks again. */
+export class WalletInputFeeChangedError extends WalletUserError {
+  readonly inputFeeMsat: number;
+  constructor(inputFeeMsat: number) {
+    super("trade.feeConsentRequired");
+    this.inputFeeMsat = inputFeeMsat;
   }
 }
 
@@ -92,6 +103,8 @@ function tokenImportMessageKey(code: TokenImportValidationErrorCode): string {
   switch (code) {
     case "invalid_token":
       return "topUp.ecash.errorDecode";
+    case "locked_token":
+      return "wallet.tokenLocked";
     case "encoded_too_large":
     case "proof_limit_exceeded":
     case "mint_limit_exceeded":

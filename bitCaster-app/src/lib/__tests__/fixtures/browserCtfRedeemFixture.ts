@@ -29,6 +29,7 @@ import {
   BrowserWalletCounterDexieStore,
   BrowserWalletCounterSource,
 } from "../../../stores/browser-wallet-counter-db";
+import type { BrowserCustodyConditionalKeysetAuthority } from "../../../stores/durable-custody-types";
 import { BitcasterDB } from "../../../stores/proof-db";
 import { activeBrowserWalletScopeId, browserWalletDatabaseName } from "../../browserWalletProfile";
 import { browserWalletScope } from "../../browserCtfRangeOrderSource";
@@ -116,6 +117,7 @@ const fixtureDatabases: BitcasterDB[] = [];
 
 export async function fixture(
   input: {
+    readonly keyset?: BrowserCustodyConditionalKeysetAuthority;
     readonly amounts?: readonly number[];
     readonly counterSource?: "memory" | "browser";
     readonly databaseName?: string;
@@ -124,6 +126,8 @@ export async function fixture(
     readonly oneKeyset?: boolean;
   } = {},
 ): Promise<BrowserCtfRedeemFixture> {
+  const conditionId = input.keyset?.conditionId ?? CONDITION;
+  const outcomeCollection = input.keyset?.outcomeCollection ?? OUTCOME;
   const amounts = input.amounts ?? [1];
   const seed = input.seed ?? SEED;
   const scope = browserWalletScope(seed);
@@ -135,12 +139,12 @@ export async function fixture(
       normalizedMint: MINT,
       unit: "msat",
       proof: {
-        id: conditionalKeysetIdFor(input.oneKeyset === true ? 0 : index),
+        id: input.keyset?.keysetId ?? conditionalKeysetIdFor(input.oneKeyset === true ? 0 : index),
         amount: amount as never,
         secret: index === 0 ? "ctf-input" : `ctf-input-${index}`,
         C: MINT_PUBLIC_KEY,
       },
-      asset: { kind: "conditional", conditionId: CONDITION, outcomeCollection: OUTCOME },
+      asset: { kind: "conditional", conditionId, outcomeCollection },
       receivedAtMs: 1,
     }),
   );
@@ -150,22 +154,26 @@ export async function fixture(
       createBrowserProofBackupAuthorityRow(proof, 2, null, "ctf-receive"),
     );
   }
-  for (const [index] of (input.oneKeyset === true ? [1] : amounts).entries()) {
-    await database.custodyConditionalKeysets.put({
-      schemaVersion: 1,
-      scopeId: scope.scopeId,
-      normalizedMint: MINT,
-      unit: "msat",
-      keysetId: conditionalKeysetIdFor(index),
-      denominationPublicKeys: KEYS,
-      inputFeePpk: index,
-      conditionId: CONDITION,
-      outcomeCollection: OUTCOME,
-      outcomeCollectionId: OUTCOME_ID,
-      registeredAtUnixSeconds: 0,
-      finalExpiryUnixSeconds: null,
-      curve: "secp256k1",
-    });
+  if (input.keyset) {
+    await database.custodyConditionalKeysets.put({ ...input.keyset, scopeId: scope.scopeId });
+  } else {
+    for (const [index] of (input.oneKeyset === true ? [1] : amounts).entries()) {
+      await database.custodyConditionalKeysets.put({
+        schemaVersion: 1,
+        scopeId: scope.scopeId,
+        normalizedMint: MINT,
+        unit: "msat",
+        keysetId: conditionalKeysetIdFor(index),
+        denominationPublicKeys: KEYS,
+        inputFeePpk: index,
+        conditionId,
+        outcomeCollection,
+        outcomeCollectionId: OUTCOME_ID,
+        registeredAtUnixSeconds: 0,
+        finalExpiryUnixSeconds: null,
+        curve: "secp256k1",
+      });
+    }
   }
   const adapter = new BrowserDurableCustodyAdapter(database);
   const owner = await adapter.claimScope(scope, {
@@ -177,8 +185,8 @@ export async function fixture(
   for await (const leg of readBrowserCanonicalCtfRedeemLegs({
     scopeId: scope.scopeId,
     mintUrl: MINT,
-    conditionId: CONDITION,
-    outcomeCollection: OUTCOME,
+    conditionId,
+    outcomeCollection,
     database,
   })) {
     legs.push(leg);
@@ -212,8 +220,8 @@ export async function fixture(
   const bindInput = (leg: BrowserCtfRedeemLeg): BrowserCanonicalCtfRedeemBindingInput => ({
     seed,
     mintUrl: MINT,
-    conditionId: CONDITION,
-    outcomeCollection: OUTCOME,
+    conditionId,
+    outcomeCollection,
     oracleWitness: '{"oracle_sig":"test"}',
     leg,
     regularKeyset: REGULAR_KEYSET,

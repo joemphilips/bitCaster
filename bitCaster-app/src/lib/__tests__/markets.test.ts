@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchMarketDetail,
+  fetchEngineCatalogueEntry,
   fetchConditions,
   fetchMarketPriceHistory,
   fetchMarketComments,
@@ -611,6 +612,7 @@ describe("getMarkets (engine catalogue proxy wiring)", () => {
     const url = lastCallUrl();
     expect(url).toMatch(/^\/api\/v1\/markets\/query/);
     expect(url).not.toMatch(/\/v1\/conditions/);
+    expect(url).not.toContain("numeric=");
   });
 
   it("forwards the sort dimension as the engine `sort=` enum (Trending|Popular|New)", async () => {
@@ -627,6 +629,23 @@ describe("getMarkets (engine catalogue proxy wiring)", () => {
     const url = lastCallUrl();
     expect(url).toContain("tag=politics");
     expect(url).toContain("tag=tech");
+  });
+
+  it("finds a numeric condition for a detail read", async () => {
+    const row = { ...yesNoEntry, outcomes: ["HI", "LO"] };
+    fetchMock.mockImplementation((url: string) =>
+      Response.json({ markets: url.includes("numeric=include") ? [row] : [] }),
+    );
+    expect(await fetchEngineCatalogueEntry(row.conditionId)).toEqual(row);
+  });
+
+  it("keeps the asset and the range of a numeric market", async () => {
+    const numeric = { feed: "usd1", unit: "msats/USD", slot: "n10" };
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ markets: [yesNoEntry, { ...yesNoEntry, outcomes: ["HI", "LO"], numeric }] }),
+    );
+    const { markets } = await getMarkets();
+    expect(markets.map((market) => market.numeric)).toEqual([undefined, numeric]);
   });
 
   it("forwards bulk-fetch IDs as a single comma-joined ?ids= param", async () => {
@@ -1800,7 +1819,7 @@ describe("trade comment signing", () => {
         "Reason",
         request,
       ),
-    ).rejects.toThrow("The order was not submitted");
+    ).rejects.toMatchObject({ messageKey: "trade.noteSigningFailed" });
     expect(mocks.eventSign).not.toHaveBeenCalled();
   });
 

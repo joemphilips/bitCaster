@@ -46,10 +46,11 @@ export interface SpeculativeCounterTranscript {
 
 /**
  * Create a deterministic local counter source from a bounded provider snapshot.
- * This object never writes to the provider and must not be used for submission.
+ * Only the guard may advance the provider past signed outputs. The draft must not be used for submission.
  */
 export function createSpeculativeCounterTranscript(
   input: readonly SpeculativeCounterSnapshot[],
+  guard?: (range: CounterRange & { keysetId: string }) => Promise<number | null>,
 ): SpeculativeCounterTranscript {
   if (
     !Array.isArray(input) ||
@@ -78,9 +79,10 @@ export function createSpeculativeCounterTranscript(
     next.set(keysetId, nextCounter ?? 0)
   }
 
-  const frozenSnapshots = Object.freeze(
-    [...initial].map(([keysetId, nextCounter]) => Object.freeze({ keysetId, nextCounter })),
-  )
+  const snapshots = () =>
+    Object.freeze(
+      [...initial].map(([keysetId, nextCounter]) => Object.freeze({ keysetId, nextCounter })),
+    )
   const allocations: SpeculativeCounterAllocation[] = []
 
   const requireCursor = (keysetId: string): number => {
@@ -91,7 +93,7 @@ export function createSpeculativeCounterTranscript(
 
   const counterSource: CounterSource = Object.freeze({
     async reserve(keysetId: string, count: number): Promise<CounterRange> {
-      const start = requireCursor(keysetId)
+      let start = requireCursor(keysetId)
       if (
         !Number.isSafeInteger(count) ||
         count < 0 ||
@@ -108,6 +110,15 @@ export function createSpeculativeCounterTranscript(
         throw new Error('speculative counter range is exhausted')
       }
 
+      for (let hits = 0; guard; hits++) {
+        const stored = await guard({ keysetId, start, count })
+        if (stored === null) break
+        const limit = MAX_NEXT_COUNTER - count
+        if (hits === 2 || !Number.isSafeInteger(stored) || stored <= start || stored > limit)
+          throw new Error('speculative counter range is exhausted')
+        start = stored
+      }
+      if (start !== next.get(keysetId)) initial.set(keysetId, start)
       allocations.push(Object.freeze({ ordinal: allocations.length, keysetId, start, count }))
       next.set(keysetId, start + count)
       return Object.freeze({ start, count })
@@ -123,14 +134,20 @@ export function createSpeculativeCounterTranscript(
     },
   })
 
+  let tail: Promise<unknown> = Promise.resolve()
+  function reserve(id: string, count: number) {
+    const result = tail.then(() => counterSource.reserve(id, count))
+    tail = result.catch(() => undefined)
+    return result
+  }
   return Object.freeze({
     kind: 'private-speculative-counter-transcript' as const,
-    counterSource,
-    snapshots: () => frozenSnapshots,
+    counterSource: guard ? Object.freeze({ ...counterSource, reserve }) : counterSource,
+    snapshots,
     allocations: () => Object.freeze([...allocations]),
     changes: () =>
       Object.freeze(
-        frozenSnapshots.flatMap(({ keysetId, nextCounter }) => {
+        snapshots().flatMap(({ keysetId, nextCounter }) => {
           const nextValue = next.get(keysetId)!
           return nextValue === (nextCounter ?? 0)
             ? []

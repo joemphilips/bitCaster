@@ -58,15 +58,13 @@ async function upgradeProfileUnderRunLock(
 
 export async function startOrderHubWhenReady(
   orderHub: import('./orderHubConnection.ts').SignalROrderLifecycleConnection,
-  state: Pick<typeof import('./state.ts'), 'ensureState' | 'listLocalOrders'>,
-) {
+  state: Pick<typeof import('./state.ts'), 'listLocalOrders'>,
+): Promise<void> {
   try {
-    const snapshot = await state.ensureState('recovery')
     for (const order of await state.listLocalOrders()) {
       await orderHub.trackOrder(order.marketId, order.orderId)
     }
     await orderHub.start()
-    return snapshot
   } catch (error) {
     orderHub.startFailed = true
     throw error
@@ -109,6 +107,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     composeStartupCustodyRecovery,
     createCustodyReadinessTracker,
     createNonRetirementCustodyRecoveryLoop,
+    nonRetirementRecoveryStatus,
     outgoingCashuRecoveryStatus,
   } = await import('./startupRecovery.ts')
   const { DaemonCtfRangeOrderCoordinator } = await import('./ctfRangeOrderCoordinator.ts')
@@ -304,6 +303,11 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
   let wakeManagedConditionRetirements = async () => {
     retirementScanRequested = true
   }
+  const wakeConditionRetirementScan = () => {
+    void wakeManagedConditionRetirements().catch((error: unknown) => {
+      process.stderr.write(`Condition retirement wake failed: ${boundedErrorText(error)}\n`)
+    })
+  }
   const orderHub = new SignalROrderLifecycleConnection({
     observeOrderTimeline,
     engineBaseUrl: profile.engineBaseUrl,
@@ -324,8 +328,19 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
   let marketWatch: ReturnType<typeof createMarketWatch> | undefined
   let walletWatch: ReturnType<typeof createWalletWatch> | undefined
   const marketHub = new SignalRMarketHubConnection({
+    readRegistration: (conditionId) =>
+      engineClient.getMarketRegistration(conditionId, AbortSignal.timeout(10_000)),
     engineBaseUrl: profile.engineBaseUrl,
     nostrSecretKeyHex: secrets.nostrSecretKeyHex,
+    onNumericMarketStatusChanged: async ({ conditionId, numericStatus }) => {
+      if (
+        !automaticRetirement ||
+        (numericStatus.end === null && numericStatus.resultValue === null)
+      )
+        return
+      closedConditionIds.add(conditionId)
+      await wakeManagedConditionRetirements()
+    },
     onMarketStatusChanged: async (status) => {
       if (status.state !== 'closed' || !nativeConfig.daemon.autoRetireResolvedConditionInventory) {
         return
@@ -461,9 +476,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         recover: recoverRangeOrders,
         onResult: (result) => {
           logRangeRecovery(result)
-          void wakeManagedConditionRetirements().catch((error: unknown) => {
-            process.stderr.write(`Condition retirement wake failed: ${boundedErrorText(error)}\n`)
-          })
+          wakeConditionRetirementScan()
         },
         onError: (error: Error) => {
           process.stderr.write(`Range recovery sweep failed: ${boundedErrorText(error)}\n`)
@@ -530,36 +543,22 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         outgoingRecovery.hasMore ||
         invoiceRecovery.hasMore ||
         paymentRecoveryPage.hasMore
-      const blockingPending =
-        accountRecoveryPending ||
-        walletRecovery.pending.length > 0 ||
-        receiveRecovery.pending.length > 0 ||
-        receiveRecovery.pendingCount > 0 ||
-        receiveRecovery.hasMore ||
-        importRecovery.pendingCount > 0 ||
-        importRecovery.hasMore ||
-        positionClaimRecovery.pending.length > 0 ||
-        outgoingStatus.blockingPending ||
-        invoiceRecovery.blockingPending ||
-        paymentRecoveryPage.blockingPending
+      const status = nonRetirementRecoveryStatus({
+        wallet: walletRecovery,
+        receives: receiveRecovery,
+        imports: importRecovery,
+        positionClaims: positionClaimRecovery,
+        others: [outgoingStatus, invoiceRecovery, paymentRecoveryPage],
+      })
       return {
         recovery,
         hasMore,
         importHasMore: importRecovery.hasMore,
         invoiceHasMore: invoiceRecovery.hasMore,
         paymentHasMore: paymentRecoveryPage.hasMore,
-        pending:
-          walletRecovery.pending.length > 0 ||
-          receiveRecovery.pending.length > 0 ||
-          receiveRecovery.pendingCount > 0 ||
-          receiveRecovery.hasMore ||
-          importRecovery.pendingCount > 0 ||
-          importRecovery.hasMore ||
-          positionClaimRecovery.pending.length > 0 ||
-          outgoingStatus.retryPending ||
-          invoiceRecovery.retryPending ||
-          paymentRecoveryPage.retryPending,
-        blockingPending,
+        pending: status.retryPending,
+        blockingPending: accountRecoveryPending || status.blockingPending,
+        receivesRecovered: receiveRecovery.recoveredCount + importRecovery.recoveredCount > 0,
       }
     }
     const initialNonRetirementRecovery = await recoverNonRetirementCustody()
@@ -595,6 +594,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       }),
       isCustodyReady: () => leaseFailure === undefined && readiness.isReady(),
       triggerCustodyRecovery: () => nonRetirementRecoveryLoop?.trigger(),
+      onReceived: wakeConditionRetirementScan,
       deps: { getCustodyFence: currentFence },
     })
     const refreshNativePaymentRequestReceiver = async () => {
@@ -636,18 +636,19 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         `hasMore=${initialNonRetirementRecovery.hasMore} ` +
         `retirementPending=${pendingRetirements.length > 0}\n`,
     )
-    let orderHubStarted = false
+    let orderHubState: 'idle' | 'starting' | 'started' = 'idle'
     const startHubsWhenReady = async () => {
-      if (!signerEnabled || !readiness.isReady() || orderHubStarted) return
-      orderHubStarted = true
+      if (!signerEnabled || !readiness.isReady() || orderHubState !== 'idle') return
+      orderHubState = 'starting'
       try {
-        const state = await startOrderHubWhenReady(orderHub, { ensureState, listLocalOrders })
+        await startOrderHubWhenReady(orderHub, { listLocalOrders })
+        orderHubState = 'started'
         if (automaticRetirement && marketHub) {
-          await trackManagedConditionMarkets(marketHub, state)
+          await trackManagedConditionMarkets(marketHub, await ensureState('recovery'))
           await marketHub.start()
         }
       } catch (error) {
-        orderHubStarted = false
+        orderHubState = 'idle'
         throw error
       }
     }
@@ -665,6 +666,8 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       const generation = readiness.beginAutomaticNonRetirementScan()
       try {
         const result = await recoverNonRetirementCustody()
+        // A recovered receive can add outcome tokens. The scan watches and redeems them.
+        if (result.receivesRecovered) wakeConditionRetirementScan()
         if (
           !readiness.completeAutomaticNonRetirementScan(
             generation,
@@ -727,7 +730,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
     // markets of the current holdings, so a close of that market wakes the scan.
     // The watch is only an optional hint, so a slow engine does not delay the scan.
     const refreshManagedConditionMarkets = () => {
-      if (!automaticRetirement || !orderHubStarted) return
+      if (!automaticRetirement || orderHubState !== 'started') return
       void ensureState('recovery')
         .then((state) => trackManagedConditionMarkets(marketHub, state))
         .catch((error: unknown) => {
@@ -743,6 +746,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         for (const entry of scan.results) {
           if (entry.error === null) closedConditionIds.delete(entry.conditionId)
         }
+        if (scan.results.some((entry) => entry.error === null)) refreshManagedConditionMarkets()
         const pending = scan.results.filter((entry) => entry.error !== null)
         readiness.completeAutomaticRetirementScan(generation, pending.length > 0)
         // ADR-033 holds funds only until unfinished recovery completes. A failed
@@ -831,6 +835,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
         await orderHub.trackOrder(marketId, orderId)
         await startHubsWhenReady()
       },
+      rollCoordinator: rangeOrderCoordinator,
       prepareSettlementCapability: (input, client, beforeCreateCapability, consentedFeeFacts) =>
         rangeOrderCoordinator.prepare(input, client, beforeCreateCapability, consentedFeeFacts),
       previewSettlementCapabilityFees: (input, client) =>
@@ -847,6 +852,7 @@ export async function runDaemonRuntime(options: DaemonRuntimeOptions = {}): Prom
       onManualCustodyRecoveryStatus: (status) => {
         readiness.updateManualRecovery(status)
         nonRetirementRecoveryLoop?.accept({ pending: status.retryPending })
+        wakeConditionRetirementScan()
         if (readiness.isReady()) markCustodyReady()
       },
       onOutcomeProofsReceived: async (conditionId, outcomeSetId) => {

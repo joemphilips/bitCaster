@@ -4,7 +4,7 @@ import {
   type DurableOnchainMintQuote,
 } from '@bitcaster-market/client-sdk/durableOnchainMintQuote'
 import type { OnchainDepositMintPreparation } from '@bitcaster-market/client-sdk/onchainDeposit'
-import type { PlannedSeedOutput } from '@bitcaster-market/client-sdk/seedCounterGapScan'
+import type { SeedCounterRestoreClient } from '@bitcaster-market/client-sdk/seedCounterGapScan'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
 import type { CounterSource, MintPreview, MintQuoteBolt11Response, Proof } from '@cashu/cashu-ts'
 import {
@@ -58,11 +58,10 @@ import { createDaemonStateSqliteSession, type StateSqliteFaultPhase } from './st
 import {
   admitExactAvailableWalletProofsFromDatabase,
   readExactBoundCounter,
-  readDaemonCounterSnapshots,
+  guardedDaemonCounterTranscript,
   commitDaemonCounterTranscript,
   DaemonCounterSnapshotConflictError,
 } from './state.ts'
-import { createSpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
 import { NativeBolt11MintQuoteSqliteStore } from './nativeBolt11MintQuoteSqlite.ts'
 
 const QUOTE_RECOVERY_ERROR = 'native BOLT11 mint quote recovery failed'
@@ -107,7 +106,7 @@ function writeNativeBolt11MintQuoteCreateDiagnostic(
 }
 
 export interface NativeBolt11MintQuoteWallet {
-  readonly mint: { readonly mintUrl: string }
+  readonly mint: Partial<SeedCounterRestoreClient> & { readonly mintUrl: string }
   loadMint(): Promise<unknown>
   createMintQuoteBolt11(amountMsat: number): Promise<MintQuoteBolt11Response>
   prepareMint(
@@ -182,6 +181,7 @@ export type NativeBolt11MintQuoteRecoveryItem =
     }
 
 export interface NativeBolt11MintQuoteCoordinatorOptions {
+  readonly seed: Uint8Array
   readonly directory: string
   readonly getFence: () => CustodyScopeFence
   readonly walletFor: (
@@ -199,8 +199,6 @@ export interface NativeBolt11MintQuoteCoordinatorOptions {
   readonly injectFault?: (phase: StateSqliteFaultPhase) => void
 }
 
-type ScanCounters = (id: string, planned?: PlannedSeedOutput[]) => Promise<boolean>
-
 interface LoadedQuote {
   readonly record: DurableCustodyRecord
   readonly quote: DurableBolt11MintQuote
@@ -211,6 +209,7 @@ interface LoadedQuote {
 
 /** Fenced adapter from durable BOLT11 quotes to existing custody and SDK mint owners. */
 export class NativeBolt11MintQuoteCoordinator {
+  readonly #seed: Uint8Array
   readonly #storage
   readonly #getFence: () => CustodyScopeFence
   readonly #walletFor: NativeBolt11MintQuoteCoordinatorOptions['walletFor']
@@ -219,6 +218,7 @@ export class NativeBolt11MintQuoteCoordinator {
   readonly #injectFault: NativeBolt11MintQuoteCoordinatorOptions['injectFault']
 
   constructor(options: NativeBolt11MintQuoteCoordinatorOptions) {
+    this.#seed = options.seed
     this.#storage = createDaemonStateSqliteSession(options.directory)
     this.#getFence = options.getFence
     this.#walletFor = options.walletFor
@@ -239,12 +239,12 @@ export class NativeBolt11MintQuoteCoordinator {
 
   async prepareOnchain(
     part: OnchainDepositMintPreparation,
-    scan: ScanCounters,
+    mint: SeedCounterRestoreClient,
     save: (db: DatabaseSync, quote: DurableOnchainMintQuote) => void,
   ) {
     const saved = await this.#prepare(
       { ...part, mintUrl: part.quote.mintUrl },
-      { ...part, save, scan },
+      { ...part, save, mint },
     )
     if (saved.paymentMethod !== 'onchain') throw new Error('deposit binding conflicts')
     return saved
@@ -253,7 +253,7 @@ export class NativeBolt11MintQuoteCoordinator {
   async #prepare(
     input: { mintUrl: string; amountMsat: number },
     chain?: OnchainDepositMintPreparation & {
-      scan: ScanCounters
+      mint: SeedCounterRestoreClient
       save: (db: DatabaseSync, quote: DurableOnchainMintQuote) => void
     },
   ) {
@@ -308,15 +308,16 @@ export class NativeBolt11MintQuoteCoordinator {
         conditional: selectedKeyset.conditional,
         keys: { ...selectedKeyset.keys },
       }
-      if (chain) await chain.scan(pinnedKeyset.id)
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const transcript = createSpeculativeCounterTranscript(
-          await readDaemonCounterSnapshots({
+        const transcript = await guardedDaemonCounterTranscript(
+          {
             storage: this.#storage,
             mutation: { fence: requireOperationFence(), observedAtMs: this.#now() },
             keysetIds: [pinnedKeyset.id],
             binding: { normalizedMint: mintUrl, unit: 'msat' },
-          }),
+          },
+          this.#seed,
+          chain?.mint ?? wallet.mint,
         )
         const draftWallet = await this.#loadedWallet(mintUrl, transcript.counterSource)
         const draftKeyset = draftWallet.getKeyset(pinnedKeyset.id)
@@ -359,14 +360,6 @@ export class NativeBolt11MintQuoteCoordinator {
           allocation.count !== reservedRange!.count
         ) {
           throw new Error('native BOLT11 mint counter transcript conflicts')
-        }
-        if (chain) {
-          const planned = preview.payload.outputs.map(({ id, B_ }, index) => ({
-            keysetId: id,
-            counter: allocation.start + index,
-            B_,
-          }))
-          if (await chain.scan(pinnedKeyset.id, planned)) continue
         }
         stage = 'serialize-operation'
         const operation = serializeDurableWalletMintOperation({

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
 import Dexie from "dexie";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Amount, OutputData, deriveConditionalKeysetId, type Proof } from "@cashu/cashu-ts";
 import { deriveRootCtfOutcomeCollectionId } from "@bitcaster/client-sdk/durableCtfRangeOperation";
 import {
@@ -226,14 +226,20 @@ describe("browser durable custody adapter", () => {
   it.each(["exact", "missing"] as const)(
     "commits authenticated losing CTF evidence with retained proof and %s cache metadata",
     async (cacheMetadata) => {
-      const { database, adapter, scope, owner, source, predecessor } = await terminalFixture(
+      const { database, adapter, scope, owner, source, predecessors } = await terminalFixture(
         "losing",
         cacheMetadata,
+        2,
       );
       const terminalOwner = observedOwner(owner, 20);
       const exactRejection = terminalRejection(source);
       const operationId = source.record.operation.operationId;
 
+      const keys = predecessors.map(({ proofId }) => [scope.scopeId, proofId]);
+      const proofReads = vi.spyOn(database.custodyProofs, "bulkGet");
+      const authorityReads = vi.spyOn(database.custodyProofBackupAuthorities, "bulkGet");
+      const proofScan = vi.spyOn(database.custodyProofs, "toArray");
+      const authorityScan = vi.spyOn(database.custodyProofBackupAuthorities, "toArray");
       await adapter.transact(selection(scope, terminalOwner, operationId, 0), (transaction) =>
         transaction.reconcileAuthenticatedTerminalMintRejection!({
           operationId,
@@ -247,14 +253,11 @@ describe("browser durable custody adapter", () => {
         }),
       );
 
-      const retained = await adapter.readProof(scope.scopeId, predecessor.proofId);
-      expect(retained).toMatchObject({
-        selectability: "verified-losing",
-        reservationOperationId: null,
-        revision: 2,
-      });
-      expect(retained?.proofFingerprint).toBe(predecessor.proofFingerprint);
-      expect(retained?.proofBody.byteLength).toBe(predecessor.proofBody.byteLength);
+      // Load selected inputs, then recheck their authority before writing.
+      expect(proofReads.mock.calls).toEqual([[keys], [keys]]);
+      expect(authorityReads.mock.calls).toEqual([[keys], [keys]]);
+      expect(proofScan).not.toHaveBeenCalled();
+      expect(authorityScan).not.toHaveBeenCalled();
       expect(await database.custodyReservations.count()).toBe(0);
       expect((await adapter.readOperation(scope, operationId))?.operation.state).toBe("aborted");
       const snapshot = await adapter.readOperationSnapshot(scope, operationId);
@@ -263,33 +266,43 @@ describe("browser durable custody adapter", () => {
           ({ reference }) => reference.fingerprint === exactRejection.fingerprint,
         ),
       ).toBe(true);
-      expect(
-        await database.custodyProofBackupAuthorities.get([scope.scopeId, predecessor.proofId]),
-      ).toMatchObject({
-        proofState: "verified-losing",
-        terminalOperationId: operationId,
-        updatedAtMs: 20,
-      });
-      expect(await database.proofs.get(source.operation.inputs[0]!.secret)).toMatchObject({
-        id: source.operation.inputs[0]!.id,
-        amount: source.operation.inputs[0]!.amount,
-        secret: source.operation.inputs[0]!.secret,
-        C: source.operation.inputs[0]!.C,
-        conditionId: TERMINAL_CONDITION,
-        outcomeCollection: "YES",
-        terminalOperationId: operationId,
-      });
-      expect(
-        (await database.proofs.get(source.operation.inputs[0]!.secret))?.reservedBy,
-      ).toBeUndefined();
       const databaseName = database.name;
       database.close();
       const reopenedDatabase = new BitcasterDB(databaseName);
       openDatabases.splice(openDatabases.indexOf(database), 1, reopenedDatabase);
       const reopened = new BrowserDurableCustodyAdapter(reopenedDatabase);
-      expect((await reopened.readProof(scope.scopeId, predecessor.proofId))?.selectability).toBe(
-        "verified-losing",
-      );
+      for (const [index, predecessor] of predecessors.entries()) {
+        const retained = await reopened.readProof(scope.scopeId, predecessor.proofId);
+        expect(retained).toMatchObject({
+          selectability: "verified-losing",
+          reservationOperationId: null,
+          revision: 2,
+          proofFingerprint: predecessor.proofFingerprint,
+          proofBody: predecessor.proofBody,
+        });
+        expect(
+          await reopenedDatabase.custodyProofBackupAuthorities.get([
+            scope.scopeId,
+            predecessor.proofId,
+          ]),
+        ).toMatchObject({
+          proofState: "verified-losing",
+          terminalOperationId: operationId,
+          updatedAtMs: 20,
+        });
+        const input = source.operation.inputs[index]!;
+        const cached = await reopenedDatabase.proofs.get(input.secret);
+        expect(cached).toMatchObject({
+          id: input.id,
+          amount: input.amount,
+          secret: input.secret,
+          C: input.C,
+          conditionId: TERMINAL_CONDITION,
+          outcomeCollection: "YES",
+          terminalOperationId: operationId,
+        });
+        expect(cached?.reservedBy).toBeUndefined();
+      }
     },
   );
 
@@ -1327,34 +1340,39 @@ async function stageSourceResult(
 async function terminalFixture(
   suffix: string,
   cacheMetadata: "exact" | "missing" | "partial" | "conflicting" = "exact",
+  inputCount = 1,
 ) {
   const database = createDatabase();
   const adapter = new BrowserDurableCustodyAdapter(database);
   const scope = walletScope();
   const owner = await claim(adapter, scope, 10);
-  const inputProof = { ...proof(`terminal-${suffix}`), id: TERMINAL_KEYSET };
-  const predecessor = createBrowserCustodyProofRow({
-    scopeId: scope.scopeId,
-    normalizedMint: MINT,
-    unit: "msat",
-    proof: inputProof,
-    asset: { kind: "conditional", conditionId: TERMINAL_CONDITION, outcomeCollection: "YES" },
-    receivedAtMs: 1,
-  });
-  await database.custodyProofs.put(predecessor);
-  await database.custodyProofBackupAuthorities.put(
-    createBrowserProofBackupAuthorityRow(
-      predecessor,
-      10,
-      {
-        schemaVersion: 1,
-        kind: "nut13",
-        keysetId: TERMINAL_KEYSET,
-        counter: 1,
-      },
-      `admission-${suffix}`,
+  const proofs = Array.from({ length: inputCount + 1 }, (_, index) => ({
+    ...proof(`terminal-${suffix}-${index}`),
+    id: TERMINAL_KEYSET,
+  }));
+  const rows = proofs.map((inputProof) =>
+    createBrowserCustodyProofRow({
+      scopeId: scope.scopeId,
+      normalizedMint: MINT,
+      unit: "msat",
+      proof: inputProof,
+      asset: { kind: "conditional", conditionId: TERMINAL_CONDITION, outcomeCollection: "YES" },
+      receivedAtMs: 1,
+    }),
+  );
+  await database.custodyProofs.bulkPut(rows);
+  await database.custodyProofBackupAuthorities.bulkPut(
+    rows.map((row, index) =>
+      createBrowserProofBackupAuthorityRow(
+        row,
+        10,
+        { schemaVersion: 1, kind: "nut13", keysetId: TERMINAL_KEYSET, counter: index + 1 },
+        `admission-${suffix}`,
+      ),
     ),
   );
+  // Leave one unrelated proof in the same scope.
+  const predecessors = rows.slice(0, inputCount);
   await database.custodyConditionalKeysets.put({
     schemaVersion: 1,
     scopeId: scope.scopeId,
@@ -1377,8 +1395,8 @@ async function terminalFixture(
     owner,
     operationId: `redeem-${suffix}`,
     mintUrl: MINT,
-    proofs: [inputProof],
-    predecessorProofs: [predecessor],
+    proofs: proofs.slice(0, inputCount),
+    predecessorProofs: predecessors,
     publicKey: PUBLIC_KEY,
   });
   const cacheMetadataFields =
@@ -1387,15 +1405,17 @@ async function terminalFixture(
       : cacheMetadata === "conflicting"
         ? { conditionId: "bb".repeat(32), outcomeCollection: "YES" }
         : { conditionId: TERMINAL_CONDITION, outcomeCollection: "YES" };
-  await database.proofs.put(
-    storedProofRow({
-      ...(source.operation.inputs[0] as Proof),
-      mintUrl: MINT,
-      unit: "msat",
-      baseAsset: "sat",
-      ...cacheMetadataFields,
-      reservedBy: source.record.operation.operationId,
-    }),
+  await database.proofs.bulkPut(
+    source.operation.inputs.map((input) =>
+      storedProofRow({
+        ...(input as Proof),
+        mintUrl: MINT,
+        unit: "msat",
+        baseAsset: "sat",
+        ...cacheMetadataFields,
+        reservedBy: source.record.operation.operationId,
+      }),
+    ),
   );
   if (cacheMetadata === "partial") {
     const cached = await database.proofs.get(source.operation.inputs[0]!.secret);
@@ -1406,9 +1426,9 @@ async function terminalFixture(
   await adapter.transact(
     selection(scope, owner, source.record.operation.operationId, null),
     (transaction) => bindDurableCustodyProofOperation(transaction, source.record, source.artifacts),
-    { predecessorProofs: { [source.record.operation.operationId]: [predecessor] } },
+    { predecessorProofs: { [source.record.operation.operationId]: predecessors } },
   );
-  return { database, adapter, scope, owner, source, predecessor };
+  return { database, adapter, scope, owner, source, predecessors, predecessor: predecessors[0]! };
 }
 
 function terminalRejection(source: Awaited<ReturnType<typeof prepareBrowserCtfTerminalOperation>>) {

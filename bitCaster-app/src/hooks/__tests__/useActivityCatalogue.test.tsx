@@ -35,6 +35,17 @@ function reply(ids: string[]) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("display-only activity catalogue", () => {
+  it("loads the title of a numeric trade", async () => {
+    const row = { ...activity(1), marketId: `${"a".repeat(64)}-HI` };
+    vi.stubGlobal("fetch", async (url: string) => {
+      const query = new URL(url, "http://local").searchParams;
+      const market = { conditionId: query.get("ids"), title: "Bitcoin", outcomes: ["HI", "LO"] };
+      return Response.json({ markets: query.get("numeric") === "include" ? [market] : [] });
+    });
+    const { result } = renderHook(() => useActivityCatalogue([row], walletId, empty));
+    await waitFor(() => expect(result.current[0].activityMarket?.title).toBe("Bitcoin"));
+  });
+
   it("renders every record immediately and bounds enrichment to 500 conditions in sequential batches of 50", async () => {
     const records = Array.from({ length: 502 }, (_, index) => activity(index));
     const frozen = JSON.stringify(records);

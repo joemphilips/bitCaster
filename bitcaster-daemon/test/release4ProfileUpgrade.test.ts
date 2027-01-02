@@ -140,9 +140,10 @@ test('the current daemon opens the shipped release 4 profile and reads every row
     ),
     daemon_onchain_mint_quotes: [],
     daemon_nut20_counters: [],
+    daemon_numeric_rolls: [],
     profile_schema_marker: (before.profile_schema_marker as Array<Record<string, unknown>>).map(
       // SQLite rows have a null prototype.
-      (row) => Object.assign(Object.create(null), row, { schema_version: 21 }),
+      (row) => Object.assign(Object.create(null), row, { schema_version: 22 }),
     ),
   })
 })

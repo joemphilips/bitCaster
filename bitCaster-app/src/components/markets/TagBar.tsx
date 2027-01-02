@@ -1,9 +1,15 @@
+import type { ReactNode } from "react";
 import { SlidersHorizontal, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { HorizontalPager } from "@/components/common/HorizontalPager";
 import type { CategoryTag } from "@/types/market";
+import { CHIP, CHIP_FILTER_ON, CHIP_OFF } from "./chips";
 
 interface TagBarProps {
+  /** Chips that stand before the categories in the same scroll lane: the sort. */
+  lead?: ReactNode;
+  /** A control that stays in view between the lane and the filter switch. */
+  tail?: ReactNode;
   categoryTags: CategoryTag[];
   /**
    * Currently selected category tag IDs (multi-select, OR semantics). The
@@ -17,15 +23,15 @@ interface TagBarProps {
   onTagSelect?: (tagId: string) => void;
   onClearTags?: () => void;
   onToggleFilters?: () => void;
-  /**
-   * When the bar is composed alongside a sort row (Issue 5.1) the host
-   * supplies its own background; we drop the inner wrapper so the row
-   * presents as one continuous strip.
-   */
-  embedded?: boolean;
 }
 
+/**
+ * One line: the chips scroll, and the filter switch stays at the end of the
+ * line. The host (`MarketDiscovery`) gives the background and the padding.
+ */
 export function TagBar({
+  lead,
+  tail,
   categoryTags,
   selectedTags,
   filtersVisible,
@@ -33,53 +39,56 @@ export function TagBar({
   onTagSelect,
   onClearTags,
   onToggleFilters,
-  embedded = false,
 }: TagBarProps) {
   const { t } = useTranslation();
   const selectedSet = new Set(selectedTags);
-  const hasAnySelected = selectedSet.size > 0;
-
-  // When embedded the host (`MarketDiscovery`) supplies the row padding;
-  // otherwise this row is the standalone bar and owns its own padding.
-  const padClass = embedded ? "" : "px-4 sm:px-6 lg:px-8 py-3";
-  const chips = (
-    <HorizontalPager
-      className={`items-center gap-2 ${padClass}`}
-      scrollerTestId="market-tag-scroller"
-    >
-      {categoryTags.map((tag) => (
-        <CategoryChip
-          key={tag.id}
-          tag={tag}
-          isSelected={selectedSet.has(tag.id)}
-          disabled={selectedSet.size >= 16 && !selectedSet.has(tag.id)}
-          onSelect={() => onTagSelect?.(tag.id)}
-        />
-      ))}
-
-      {hasAnySelected && <ClearAllChip onClick={onClearTags} label={t("common.clearAll")} />}
-
-      <div className="w-px bg-slate-300 dark:bg-slate-700 mx-2 self-stretch" />
+  return (
+    <div data-testid="market-tag-bar" className="flex min-w-0 flex-1 items-center gap-2">
+      <HorizontalPager className="items-center gap-1.5" scrollerTestId="market-tag-scroller">
+        {lead}
+        {lead && categoryTags.length > 0 && (
+          <div
+            aria-hidden="true"
+            className="mx-1 h-5 w-px shrink-0 bg-slate-300 dark:bg-white/15"
+          />
+        )}
+        {categoryTags.map((tag) => (
+          <CategoryChip
+            key={tag.id}
+            tag={tag}
+            isSelected={selectedSet.has(tag.id)}
+            disabled={selectedSet.size >= 16 && !selectedSet.has(tag.id)}
+            onSelect={() => onTagSelect?.(tag.id)}
+          />
+        ))}
+        {selectedSet.size > 0 && (
+          <ClearAllChip onClick={onClearTags} label={t("common.clearAll")} />
+        )}
+      </HorizontalPager>
+      {tail}
       <FilterToggleButton
         active={filtersVisible}
         count={activeFilterCount}
         onClick={onToggleFilters}
       />
-    </HorizontalPager>
-  );
-
-  if (embedded) {
-    return (
-      <div data-testid="market-tag-bar" className="min-w-0 flex-1">
-        {chips}
-      </div>
-    );
-  }
-
-  return (
-    <div data-testid="market-tag-bar" className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-md">
-      {chips}
     </div>
+  );
+}
+
+/** Ends every filter of the list. A phone shows the cross alone. */
+export function ClearFiltersButton({ onClick }: { onClick?: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      data-testid="market-discovery-clear-all"
+      onClick={onClick}
+      aria-label={t("common.clearAll")}
+      className="flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full px-2 text-[13px] font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+    >
+      <X aria-hidden="true" className="h-4 w-4 sm:hidden" />
+      <span className="hidden sm:inline">{t("common.clearAll")}</span>
+    </button>
   );
 }
 
@@ -93,32 +102,28 @@ interface CategoryChipProps {
 function CategoryChip({ tag, isSelected, disabled, onSelect }: CategoryChipProps) {
   return (
     <button
+      type="button"
       onClick={onSelect}
       disabled={disabled}
       aria-pressed={isSelected}
-      className={`disabled:opacity-50 px-4 py-2 rounded-full font-semibold text-sm transition-all transform hover:scale-105 whitespace-nowrap ${
-        isSelected
-          ? "bg-blue-600 dark:bg-blue-500 text-white shadow-lg scale-105"
-          : "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700"
-      }`}
+      className={`${CHIP} ${isSelected ? CHIP_FILTER_ON : CHIP_OFF}`}
     >
       <span>{tag.label}</span>
-      <span className="ml-2 text-xs opacity-75 font-mono">{tag.marketCount}</span>
+      <span className="font-mono text-[11px] opacity-70">{tag.marketCount}</span>
     </button>
   );
 }
 
 function ClearAllChip({ onClick, label }: { onClick?: () => void; label: string }) {
-  // Surfaces only while at least one tag is active so the row stays calm at
-  // rest. The mobile bottom-nav and the desktop header both render this
-  // row, so the affordance is present in both layouts.
+  // Shows only while at least one category is chosen.
   return (
     <button
+      type="button"
       onClick={onClick}
       data-testid="market-tag-clear"
-      className="flex items-center gap-1 px-3 py-2 rounded-full font-semibold text-sm transition-colors whitespace-nowrap bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 hover:bg-rose-200 dark:hover:bg-rose-900/50"
+      className={`${CHIP} bg-rose-100 text-rose-600 hover:bg-rose-200 dark:bg-rose-900/30 dark:text-rose-400 dark:hover:bg-rose-900/50`}
     >
-      <X className="w-3.5 h-3.5" />
+      <X className="h-3.5 w-3.5" />
       <span>{label}</span>
     </button>
   );
@@ -133,17 +138,16 @@ interface FilterToggleButtonProps {
 function FilterToggleButton({ active, count, onClick }: FilterToggleButtonProps) {
   return (
     <button
+      type="button"
       onClick={onClick}
-      className={`relative p-2 rounded-full transition-all transform hover:scale-105 ${
-        active
-          ? "bg-blue-600 dark:bg-blue-500 text-white shadow-lg"
-          : "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700"
+      className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
+        active ? CHIP_FILTER_ON : CHIP_OFF
       }`}
       title={active ? "Hide filters" : "Show filters"}
     >
-      <SlidersHorizontal className="w-4 h-4" />
+      <SlidersHorizontal className="h-4 w-4" />
       {count > 0 && (
-        <span className="absolute -top-1 -right-1 w-4 h-4 bg-amber-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
+        <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[10px] font-bold text-white">
           {count}
         </span>
       )}

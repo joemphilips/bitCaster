@@ -31,6 +31,7 @@ vi.mock("@/lib/browserDurableOutgoingCashuTransfer", () => ({
   BEARER_WITHDRAWAL_TRANSFER_PREFIX: "bearer-withdrawal:",
   classifyBrowserDurableOutgoingBearerTransfer: async (...args: unknown[]) => ({
     transfer: await mocks.classify(...args),
+    classification: { kind: "partial" },
   }),
   browserOutgoingCashuTransferRow: vi.fn((scopeId, transfer) => ({ scopeId, transfer })),
   executeBrowserDurableOutgoingCashuTransfer: mocks.execute,
@@ -285,6 +286,8 @@ describe("browser bearer withdrawal reclaim", () => {
       deliveryState: "bearer-partial",
       token: { ...current.token, unspentProofs: unspent },
     });
+    await reclaimBrowserBearerWithdrawal({ transfer: current as never, wholeToken: true });
+    expect(mocks.prepareReceive).not.toHaveBeenCalled();
     mocks.prepareReceive.mockResolvedValue({ operationId: "bearer-reclaim:partial" });
     await reclaimBrowserBearerWithdrawal({ transfer: current as never });
 
@@ -381,3 +384,6 @@ function preparedSend() {
     token: null,
   };
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

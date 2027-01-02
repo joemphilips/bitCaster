@@ -1,12 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { CounterSource } from '@cashu/cashu-ts'
-import { createSpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
 import {
   redeemOutcomeLegWithOperation,
   type RedeemWallet,
 } from '@bitcaster-market/client-sdk/ctfRedeem'
 import {
-  readDaemonCounterSnapshots,
+  guardedDaemonCounterTranscript,
   readDaemonProofOperationFromDatabase,
   commitDaemonCounterTranscript,
   DaemonCounterSnapshotConflictError,
@@ -31,7 +30,7 @@ export function createSpeculativeRedeemPreparation(input: {
   readonly fence: CustodyScopeFence
   readonly wallet: RedeemWallet
 }) {
-  let transcript: ReturnType<typeof createSpeculativeCounterTranscript> | undefined
+  let transcript: Awaited<ReturnType<typeof guardedDaemonCounterTranscript>> | undefined
   let preparing = false
   let keysetId: string | undefined
   const mint = input.wallet.mint
@@ -70,13 +69,15 @@ export function createSpeculativeRedeemPreparation(input: {
       if (!/^01[0-9a-f]{64}$/.test(id) || (keysetId !== undefined && keysetId !== id))
         throw new Error('redeem output counter keyset is foreign')
       keysetId = id
-      transcript ??= createSpeculativeCounterTranscript(
-        await readDaemonCounterSnapshots({
+      transcript ??= await guardedDaemonCounterTranscript(
+        {
           storage: createDaemonStateSqliteSession(profileDir()),
           mutation: { fence: input.fence, observedAtMs: Date.now() },
           keysetIds: [id],
           binding: { normalizedMint: input.mintUrl, unit: 'msat' },
-        }),
+        },
+        input.seed,
+        mint,
       )
       return transcript.counterSource.reserve(id, count)
     },

@@ -112,6 +112,81 @@ describe("NotificationBell market_closed", () => {
   });
 });
 
+describe("NotificationBell Futures", () => {
+  const notice = (kind: Notification["kind"], feed: string, slot: string): Notification => ({
+    ...persistedBareMarketClosed(),
+    id: `${COND}-${kind}`,
+    kind,
+    futures: { feed, slot },
+  });
+
+  it.each([
+    [
+      notice("futures_ended_early", "usd1", "n10"),
+      "US dollar 10x ended early",
+      "米ドル 10xのマーケットが早期終了しました",
+    ],
+    [
+      notice("futures_ended", "eth1", "n20"),
+      "Ether 5x ended",
+      "イーサ 5xのマーケットが終了しました",
+    ],
+    [
+      notice("futures_next", "usd1", "w202703261500"),
+      "The next US dollar 1x market opened",
+      "次の米ドル 1xのマーケットが始まりました",
+    ],
+    [
+      notice("futures_ended", "silver1", "n10"),
+      "News about a Futures market",
+      "先物マーケットのお知らせ",
+    ],
+  ])("shows %j in both languages and opens the market", async (item, english, japanese) => {
+    useNotificationsStore.getState().add(item);
+    const onNavigate = vi.fn();
+    openBell(onNavigate);
+    expect(screen.getByText(english)).toBeVisible();
+    await act(() => i18n.changeLanguage("ja"));
+    fireEvent.click(screen.getByText(japanese));
+    expect(onNavigate).toHaveBeenCalledWith(`/markets/${COND}`);
+    // The notice belongs to the account, so logout removes it.
+    useNotificationsStore.getState().clearAccountNotices();
+    expect(useNotificationsStore.getState().items).toEqual([]);
+  });
+});
+
+describe("NotificationBell move of a Futures position", () => {
+  const next = (previousEndsAt: string | null): Notification => ({
+    ...persistedBareMarketClosed(),
+    id: `${COND}-successor`,
+    kind: "futures_next",
+    futures: { feed: "usd1", slot: "n10", previousEndsAt },
+  });
+
+  it("names the end and opens the portfolio while a position can move", async () => {
+    const end = new Date(new Date().getFullYear() + 1, 0, 8, 12);
+    useNotificationsStore.getState().add(next(end.toISOString()));
+    const onNavigate = vi.fn();
+    openBell(onNavigate);
+    expect(
+      screen.getByText("US dollar 10x ends Jan 8, 12:00 PM. Positions can now be extended."),
+    ).toBeVisible();
+    await act(() => i18n.changeLanguage("ja"));
+    fireEvent.click(
+      screen.getByText("米ドル 10xは1月8日 12:00に終了します。ポジションを継続できます。"),
+    );
+    expect(onNavigate).toHaveBeenCalledWith("/portfolio");
+  });
+
+  it.each([null, "2026-01-08T15:00:00Z"])("names only the next market after %s", (end) => {
+    useNotificationsStore.getState().add(next(end));
+    const onNavigate = vi.fn();
+    openBell(onNavigate);
+    fireEvent.click(screen.getByText("The next US dollar 10x market opened"));
+    expect(onNavigate).toHaveBeenCalledWith(`/markets/${COND}`);
+  });
+});
+
 describe("NotificationBell on-chain deposits", () => {
   it.each([
     [
@@ -207,6 +282,164 @@ describe("NotificationBell panel", () => {
       expect(bell).toHaveFocus();
     },
   );
+
+  it.each(["desktop", "mobile"] as const)(
+    "returns focus to the bell when the %s panel closes with its close button",
+    (variant) => {
+      render(<NotificationBell variant={variant} />);
+      const bell = screen.getByRole("button", { name: "Notifications" });
+      fireEvent.click(bell);
+      bell.blur();
+
+      fireEvent.click(screen.getByRole("button", { name: "Close notifications" }));
+
+      expect(screen.queryByTestId("notification-panel")).not.toBeInTheDocument();
+      expect(bell).toHaveFocus();
+    },
+  );
+
+  it("returns focus to the bell after a press outside the desktop panel", () => {
+    render(<NotificationBell />);
+    const bell = screen.getByRole("button", { name: "Notifications" });
+    fireEvent.click(bell);
+    bell.blur();
+
+    fireEvent.click(screen.getByTestId("notification-backdrop"));
+
+    expect(screen.queryByTestId("notification-panel")).not.toBeInTheDocument();
+    expect(bell).toHaveFocus();
+  });
+
+  it("shows the panel of a phone in a dialog, with the focus on its close button", () => {
+    render(<NotificationBell variant="mobile" />);
+    const bell = screen.getByRole("button", { name: "Notifications" });
+    fireEvent.click(bell);
+
+    // The dialog of the browser keeps the focus inside the panel.
+    const dialog = screen.getByRole<HTMLDialogElement>("dialog", { name: "Notifications" });
+    expect(dialog.open).toBe(true);
+    expect(dialog).toContainElement(screen.getByTestId("notification-panel"));
+    expect(dialog).not.toContainElement(bell);
+    expect(screen.getByRole("button", { name: "Close notifications" })).toHaveFocus();
+
+    // The browser sends this event for its own ways to close a dialog.
+    fireEvent(dialog, new Event("cancel", { cancelable: true }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(bell).toHaveFocus();
+  });
+
+  it("shows the desktop panel without a dialog, so the page stays in reach", () => {
+    render(<NotificationBell />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+
+    expect(screen.getByTestId("notification-panel")).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("NotificationBell panel head and groups", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const at = (id: string, occurredAt: number): Notification => ({
+    ...positionClosed("position_won", id),
+    marketTitle: id,
+    occurredAt,
+  });
+  /** The entries of one group, each by the market title that its text quotes. */
+  const members = (group: string) =>
+    within(screen.getByRole("region", { name: group }))
+      .getAllByRole("listitem")
+      .map((entry) => /“(.+?)”/.exec(entry.textContent ?? "")?.[1]);
+  const groupsShown = () =>
+    screen
+      .getAllByRole("region")
+      .map((group) => [
+        within(group).getByRole("heading", { level: 3 }).textContent,
+        within(group).getAllByRole("listitem").length,
+      ]);
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["desktop", "mobile"] as const)(
+    "opens the notification settings from the gear of the %s panel",
+    (variant) => {
+      const onNavigate = vi.fn();
+      render(<NotificationBell variant={variant} onNavigate={onNavigate} />);
+      fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+      expect(screen.getByRole("heading", { level: 2, name: "Notifications" })).toHaveClass(
+        variant === "mobile" ? "text-3xl" : "text-lg",
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Notification settings" }));
+
+      expect(onNavigate).toHaveBeenCalledExactlyOnceWith("/settings?category=notifications");
+      // The panel closed.
+      expect(screen.queryByRole("heading", { name: "Notifications" })).not.toBeInTheDocument();
+    },
+  );
+
+  it("groups the entries by today, the last seven days and earlier, by the local day", () => {
+    // 10:00 local time. Yesterday 23:59 is not today, also when it is less than 24 hours ago.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2027, 0, 10, 10, 0, 0));
+    const midnight = new Date(2027, 0, 10).getTime();
+    useNotificationsStore.setState({
+      items: [
+        at("now", Date.now()),
+        at("midnight", midnight),
+        at("yesterday", midnight - 60_000),
+        at("six-days", midnight - 6 * DAY),
+        at("seven-days", midnight - 6 * DAY - 1),
+        at("old", midnight - 40 * DAY),
+      ],
+    });
+    openBell();
+
+    expect(groupsShown()).toEqual([
+      ["Today", 2],
+      ["Last 7 days", 2],
+      ["Earlier", 2],
+    ]);
+    expect(members("Today")).toEqual(["now", "midnight"]);
+    // With today these are seven days. The entry of one millisecond earlier is outside.
+    expect(members("Last 7 days")).toEqual(["yesterday", "six-days"]);
+    expect(members("Earlier")).toEqual(["seven-days", "old"]);
+  });
+
+  it("shows only the groups that have an entry, and clears all from the first one", () => {
+    useNotificationsStore.setState({ items: [at("old", Date.now() - 40 * DAY)] });
+    openBell();
+
+    expect(groupsShown()).toEqual([["Earlier", 1]]);
+    fireEvent.click(
+      within(screen.getByRole("region", { name: "Earlier" })).getByRole("button", {
+        name: "Clear all",
+      }),
+    );
+
+    expect(useNotificationsStore.getState().items).toEqual([]);
+    expect(screen.getByText(en.notification.empty)).toBeVisible();
+    expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear all" })).not.toBeInTheDocument();
+  });
+
+  it("names the groups and the gear in Japanese", async () => {
+    await i18n.changeLanguage("ja");
+    const midnight = new Date(new Date().setHours(0, 0, 0, 0)).getTime();
+    useNotificationsStore.setState({
+      items: [
+        at("now", Date.now()),
+        at("week", midnight - 2 * DAY),
+        at("old", midnight - 40 * DAY),
+      ],
+    });
+    openBell();
+
+    expect(groupsShown().map(([name]) => name)).toEqual(["今日", "過去7日間", "それ以前"]);
+    expect(screen.getByRole("button", { name: "通知設定" })).toBeVisible();
+  });
 });
 
 describe("NotificationBell language", () => {

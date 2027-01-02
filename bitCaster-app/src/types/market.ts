@@ -83,6 +83,8 @@ interface BaseMarket {
   /** False means the source price authority was malformed and is unavailable. */
   latestConfirmedTradesValid?: boolean;
   secondaryMarkets?: string[]; // IDs of markets using this as base
+  /** Only a Futures market in the list of the bookmarks. */
+  numeric?: Pick<components["schemas"]["NumericMarketFacts"], "feed" | "unit" | "slot">;
   /** Engine-reported winning outcome for closed/resolved markets. */
   finalOutcome?: string;
 }

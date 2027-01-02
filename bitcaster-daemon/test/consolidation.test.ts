@@ -296,7 +296,7 @@ function largeHolding() {
 /** A T3 consolidation whose mint counts the inputs of each convert. */
 function countedConsolidation(
   failAtCall: number | null = null,
-  deps: Partial<ReturnType<typeof depsForMarket>> = {},
+  deps: Partial<ReturnType<typeof depsForMarket>> & { triggerCustodyRecovery?: () => void } = {},
 ) {
   const inputCounts: number[] = []
   const convert = depsForMarket().ctfConvert
@@ -340,13 +340,33 @@ test('wallet.consolidateMarket consolidates a large holding in pages', async () 
   })
 })
 
+test('a rest that costs more than it returns ends a paged consolidation without an error', async () => {
+  await withDaemonHome(async () => {
+    await seedWallet(largeHolding().slice(0, 66))
+    const mint = countedConsolidation()
+
+    const response = await mint.run()
+
+    assert.equal(response.ok, true, JSON.stringify(response))
+    assert.equal(response.code, 'ctf-consolidation-no-gain')
+    assert.deepEqual(mint.inputCounts, [64])
+    assert.equal((response.result as { collateralReturnedMsat: number }).collateralReturnedMsat, 31)
+  })
+})
+
 test('an uncertain consolidation page stops the run and keeps its inputs locked', async () => {
   await withDaemonHome(async () => {
     await seedWallet(largeHolding().slice(0, 128))
-    const mint = countedConsolidation(2)
+    let wakes = 0
+    const mint = countedConsolidation(2, {
+      triggerCustodyRecovery: () => {
+        wakes++
+      },
+    })
 
     const response = await mint.run()
-    assert.equal(response.ok, true)
+    assert.equal(response.ok, false)
+    assert.equal(wakes, 1)
     assert.equal(response.error, 'CTF consolidation mint result is uncertain')
     const result = response.result as { collateralReturnedMsat: number; convertFeeMsat: number }
     assert.equal(result.collateralReturnedMsat, 31)
@@ -738,6 +758,7 @@ for (const [name, code, reading, released] of [
           createCashuMint: () =>
             reading === 'failed'
               ? ({
+                  restore: async () => ({ outputs: [] }),
                   check: async () => {
                     throw new Error('NUT-07 transport failure')
                   },
@@ -918,6 +939,7 @@ test('wallet.consolidateMarket blocks a competing wallet send before mint I/O', 
         {
           ...depsForMarket(),
           createCashuWallet: () => ({
+            mint: { restore: async () => ({ outputs: [] }) },
             loadMint: async () => undefined,
             receive: async () => [],
             send: async () => ({ keep: [], send: [] }),
@@ -1874,6 +1896,7 @@ function depsForMarket(
   const keysets =
     conditionalConditionId === undefined ? null : conditionalOutputKeysets(conditionalConditionId)
   return {
+    createCashuMint: () => stateMint((Ys) => Ys.map((Y) => mintState(Y, CheckStateEnum.UNSPENT))),
     fetchConsolidationCondition: async (input: Parameters<typeof fetch>[0]) => {
       const id = String(input).split('/').at(-1)
       const registration = Object.values(registrations).find((item) => item.condition_id === id)
@@ -1949,6 +1972,7 @@ const FOREIGN_Y = hashToCurve(new TextEncoder().encode('secret-foreign')).toHex(
 /** A mint client whose NUT-07 check answers each request with a raw response. */
 function stateMint(respond: (Ys: readonly string[]) => unknown[]) {
   return {
+    restore: async () => ({ outputs: [] }),
     check: async ({ Ys }: { Ys: string[] }) => ({ states: respond(Ys) }),
   } as never
 }
@@ -2202,8 +2226,12 @@ function consolidationCounter() {
 }
 
 for (const strategy of ['t1', 't2', 't3'] as const)
-  for (const conditional of [false, true]) {
-    test(`market consolidation ${strategy} ordinary seed vectors (${conditional ? 'conditional' : 'regular'} keysets), nonzero counters and repeated groups`, async () => {
+  for (const [conditional, stale] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ]) {
+    test(`market consolidation ${strategy} ordinary seed vectors (${conditional ? 'conditional' : 'regular'} keysets), nonzero counters and repeated groups, stale=${stale}`, async () => {
       await withDaemonHome(async () => {
         const condition =
           registrations[strategy === 't1' ? 'cond1' : strategy === 't3' ? 'cond3' : 'cond2']
@@ -2237,12 +2265,23 @@ for (const strategy of ['t1', 't2', 't3'] as const)
           },
           {
             ...deps,
+            createCashuMint: () =>
+              ({
+                restore: async ({ outputs }) => ({
+                  outputs: outputs.filter(
+                    ({ id, B_ }) =>
+                      stale &&
+                      B_ ===
+                        OutputData.createSingleDeterministicData(1, seed, 7, id).blindedMessage.B_,
+                  ),
+                }),
+              }) as never,
             observeMarketConsolidationPrepared: async ({ outputsByCollection }) => {
               expectedPoints = outputPoints(outputsByCollection)
               for (const outputs of Object.values(outputsByCollection))
                 for (const output of outputs) {
                   const id = output.blindedMessage.id
-                  const counter = starts.get(id)!
+                  const counter = stale ? Math.max(158, starts.get(id)!) : starts.get(id)!
                   assert.ok(Number.isSafeInteger(counter))
                   const encoded = Buffer.alloc(8)
                   encoded.writeBigUInt64BE(BigInt(counter))

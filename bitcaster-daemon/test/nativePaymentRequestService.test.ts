@@ -72,11 +72,16 @@ async function fixture() {
   let subscribed = 0
   let closed = 0
   let triggered = 0
+  let notified = 0
   let receive: ((content: string) => Promise<void>) | undefined
   const receiver: NativePaymentRequestReceiver = {
     nprofile: f.nprofile,
     subscribe: async (input) => {
-      assert.equal(await f.requestCount(), 1, 'request was not persisted before receiver I/O')
+      assert.equal(
+        await f.requestCount(),
+        subscribed + 1,
+        'request was not persisted before receiver I/O',
+      )
       subscribed++
       receive = input.onContent
       return {
@@ -94,6 +99,9 @@ async function fixture() {
     triggerCustodyRecovery: () => {
       triggered++
     },
+    onReceived: () => {
+      notified++
+    },
   })
   const deps = {
     ...f.deps,
@@ -110,6 +118,7 @@ async function fixture() {
     subscribed: () => subscribed,
     closed: () => closed,
     triggered: () => triggered,
+    notified: () => notified,
     receive: async (content = message()) => {
       assert.ok(receive)
       await receive(content)
@@ -223,6 +232,7 @@ test('watch cancellation cleans up a waiting iterator but preserves request and 
     await streaming
     await f.receive()
     assert.equal((await f.service.status({ requestId: 'request' })).state, 'credited')
+    assert.equal(f.notified(), 1, 'the retirement scan did not learn of the payment')
     assert.equal(f.closed(), 0)
     const req = request(
       { method: 'wallet.request.watch', params: { requestId: 'request' } },
@@ -254,6 +264,7 @@ test('pending funds gate refuses create and pauses admission; bounded manual rec
     f.control.failAfterMintEffect = true
     await f.receive()
     assert.equal(f.triggered(), 1)
+    assert.equal(f.notified(), 1, 'the retirement scan did not learn of a part of the payment')
     assert.equal((await f.service.status({ requestId: 'request' })).state, 'pending')
     f.readiness.updateManualRecovery({
       nonRetirementPending: true,
@@ -465,4 +476,20 @@ test('restart resumes retained requests only after existing startup recovery cle
     await restarted?.stop()
     await f.close()
   }
+})
+
+test('watch ends with the failed receipt and permits a new request', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  await f.service.create({ requestId: 'request' })
+  f.control.failAfterMintEffect = true
+  await f.receive()
+  f.control.state = CheckStateEnum.SPENT
+  await dispatch({ method: 'wallet.recover' }, f.deps)
+  const iterator = f.service.watch('request', new AbortController().signal)[Symbol.asyncIterator]()
+  assert.equal((await iterator.next()).value.data.state, 'failed')
+  assert.equal((await iterator.next()).done, true)
+  assert.equal(f.readiness.isReady(), true)
+  await f.service.create({ requestId: 'new' })
+  assert.equal((await f.service.status({ requestId: 'new' })).state, 'awaiting')
 })

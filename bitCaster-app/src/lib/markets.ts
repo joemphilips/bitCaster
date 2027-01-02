@@ -1,6 +1,20 @@
+import {
+  isNumericRegistration,
+  NUMERIC_OUTCOMES,
+  isNumericMarketRoute,
+} from "@bitcaster/client-sdk/ctfNumericCondition";
+import { readNumericMarketEntry } from "@bitcaster/client-sdk/numericMarket";
+import { numericMarketDetail } from "@/lib/numericMarket";
 import { collectCtfListing, CTF_LISTING_PAGE_SIZE } from "@bitcaster/client-sdk/ctfListing";
 import type { CurrentOdds, LatestConfirmedTrade, Market, FilterState } from "@/types/market";
-import type { Comment, MarketDetail, OrderBook, Order, PriceHistory } from "@/types/market-detail";
+import type {
+  Comment,
+  MarketDetail,
+  NumericMarketDetail,
+  OrderBook,
+  Order,
+  PriceHistory,
+} from "@/types/market-detail";
 import type { MarketSort } from "@/hooks/useMarketSort";
 import type { components } from "@/generated/api";
 import {
@@ -19,6 +33,7 @@ import {
 import { npubEncode } from "nostr-tools/nip19";
 import { getEventHash } from "nostr-tools/pure";
 import i18next from "i18next";
+import { WalletUserError } from "@/lib/walletOperationError";
 import { storedTradeNotesEnabled, useSettingsStore } from "@/stores/settings";
 import type { TradeTicket } from "@bitcaster/client-sdk/tradeTicket";
 import {
@@ -27,6 +42,7 @@ import {
   type SubmitOrderComment,
 } from "@bitcaster/client-sdk/engineClient";
 import {
+  NUMERIC_MARKET_DIVISIBILITY,
   marketUnitLabel,
   normalizeMarketBaseAsset,
   normalizeMarketDivisibility,
@@ -423,6 +439,7 @@ export function mapCatalogueEntryToMarket(entry: MarketCatalogueEntry): Market {
     latestConfirmedTrades,
     latestConfirmedTradesValid,
     finalOutcome: entry.finalOutcome?.trim() || undefined,
+    ...(entry.numeric && { numeric: entry.numeric }),
   };
 
   if (isYesNo) {
@@ -520,6 +537,7 @@ async function readCatalogue(url: string, caller?: AbortSignal): Promise<MarketC
 export async function getMarkets(params: GetMarketsParams = {}): Promise<GetMarketsResult> {
   const query = buildMarketsQueryString({
     ...params,
+    numeric: params.ids?.length ? "include" : undefined,
     sort: params.sort && SORT_TO_QUERY[params.sort],
     tag: params.tags,
     search: params.search?.trim(),
@@ -688,6 +706,12 @@ function mapCatalogueEntryToMarketDetail(entry: MarketCatalogueEntry): MarketDet
     relatedMarkets: [],
   };
 
+  if (entry.numeric) {
+    const numeric = readNumericMarketEntry(entry);
+    if (numeric === null) throw new MarketDetailUnavailableError();
+    return numericMarketDetail(base, numeric);
+  }
+
   if (isYesNo) {
     return {
       ...base,
@@ -729,7 +753,7 @@ export async function fetchEngineCatalogueEntry(
   signal?: AbortSignal,
 ): Promise<MarketCatalogueEntry | null> {
   try {
-    const url = `/api/v1/markets/query?ids=${encodeURIComponent(conditionId)}&state=All`;
+    const url = `/api/v1/markets/query?ids=${encodeURIComponent(conditionId)}&state=All&numeric=include`;
     const response = await fetch(url, {
       headers: { Accept: "application/json" },
       signal,
@@ -744,6 +768,34 @@ export async function fetchEngineCatalogueEntry(
   }
 }
 
+/** The open numeric markets. The view "Futures" shows them. */
+export async function fetchFuturesMarkets(): Promise<NumericMarketDetail[]> {
+  const response = await fetch("/api/v1/markets/query?numeric=only&state=Open", {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) throw new MarketDetailUnavailableError();
+  const { markets }: MarketCatalogueResponse = await response.json();
+  return markets.map(mapCatalogueEntryToMarketDetail).filter((market) => market.type === "numeric");
+}
+
+/** One numeric market, also after its end. Null when no numeric market has this ID. */
+export async function fetchFuturesMarket(conditionId: string): Promise<NumericMarketDetail | null> {
+  const entry = await fetchEngineCatalogueEntry(conditionId);
+  const market = entry && mapCatalogueEntryToMarketDetail(entry);
+  return market?.type === "numeric" ? market : null;
+}
+
+/** The stored values of the index of a numeric market, the oldest first. */
+export async function fetchIndexHistory(
+  conditionId: string,
+  timeframe: PriceHistory["timeframe"],
+  signal?: AbortSignal,
+): Promise<{ time: number; value: number }[]> {
+  const engine = new BitcasterEngineClient({ baseUrl: window.location.origin });
+  const { points } = await engine.getMarketIndexHistory(conditionId, timeframe, signal);
+  return points.map(({ time, index }) => ({ time, value: index }));
+}
+
 /**
  * Read exact registration metadata for recovery after an uncertain create.
  * This anonymous read does not depend on the enriched, eventually projected catalogue.
@@ -754,6 +806,27 @@ export async function fetchMarketRegistrationForRecovery(
   return new BitcasterEngineClient({
     baseUrl: window.location.origin,
   }).getMarketRegistration(conditionId);
+}
+
+export async function fetchNumericMarket(conditionId: string) {
+  const registration = await fetchMarketRegistrationForRecovery(conditionId);
+  if (!isNumericRegistration(registration) || !registration) return null;
+  if (
+    registration.conditionId !== conditionId ||
+    registration.baseAsset !== "sat" ||
+    registration.divisibility !== NUMERIC_MARKET_DIVISIBILITY ||
+    registration.outcomes.length !== NUMERIC_OUTCOMES.length ||
+    !NUMERIC_OUTCOMES.every((name) => registration.outcomes.includes(name))
+  )
+    throw new MarketDetailUnavailableError();
+  return {
+    id: conditionId,
+    type: "numeric",
+    numeric: registration.numeric!,
+    baseAsset: registration.baseAsset,
+    divisibility: registration.divisibility,
+    outcomes: NUMERIC_OUTCOMES.map((label) => ({ id: label, label, odds: null })),
+  } as const;
 }
 
 export class MarketDetailUnavailableError extends Error {
@@ -965,6 +1038,8 @@ export async function fetchOrderBook(
   signal?: AbortSignal,
   options: { retryRefreshing?: boolean } = {},
 ): Promise<OrderBook> {
+  if (await isNumericMarketRoute(marketId, fetchMarketRegistrationForRecovery))
+    throw new MarketDetailUnavailableError();
   const snapshot = await new BitcasterEngineClient({
     baseUrl: window.location.origin,
   }).getOrderBook(marketId, signal, { retryRefreshing: options.retryRefreshing ?? true });
@@ -1020,7 +1095,7 @@ export async function signTradeComment(
         );
         return { comment: null, ...pair };
       } catch {
-        throw new Error(i18next.t("trade.noteSigningFailed"));
+        throw new WalletUserError("trade.noteSigningFailed");
       }
     }
   }

@@ -1,5 +1,5 @@
 import { reconstructCtfRangePreparation } from './ctfRangeOrderCounterPreparation.ts'
-import { requireSupportedCashuKeysetId } from './cashuProofAdmission.ts'
+import { deserializeCashuOutput, requireSupportedCashuKeysetId } from './cashuProofAdmission.ts'
 import {
   OutputData,
   splitAmount,
@@ -412,7 +412,8 @@ export function mapCtfRangeCapabilityParentResponseToUnverifiedResult(input: {
     assertSignature(signature, output, allocation)
     const keyset = keysets.get(allocation.keysetId)
     if (keyset === undefined) throw new Error('CTF range parent output keyset is absent')
-    return normalizeProof(output.toProof(signature, keyset))
+    const checked = deserializeCashuOutput(OutputData.serialize(output))
+    return normalizeProof(checked.toProof(signature, keyset))
   })
   return Object.freeze({
     result: Object.freeze({ successors: Object.freeze(orderParentProofs(prepared, proofs)) }),

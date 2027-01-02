@@ -35,6 +35,25 @@ interface CreatorMarketsPayload {
   markets: StoredCreatorMarket[];
 }
 
+/**
+ * Only a verified announcement identifies the creator. A row without its announcement
+ * event, which no build since October 2026 writes, belongs to no list.
+ */
+export function creatorMarketsOf(
+  markets: readonly StoredCreatorMarket[],
+  publicKey: string,
+): StoredCreatorMarket[] {
+  return markets.filter(({ oracle }) => {
+    const json = oracle?.announcementEventJson;
+    if (!json) return false;
+    try {
+      return readSignedOracleEvent(json, 88).pubkey === publicKey;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** Publish only public discovery and signed artifacts. Never spread a private creator row. */
 export function publicCreatorMarket(market: StoredCreatorMarket): StoredCreatorMarket {
   const oracle = market.oracle;
@@ -176,12 +195,15 @@ export async function publishNip78CreatorMarkets(
   markets: StoredCreatorMarket[],
   options: RelayOperationOptions = {},
 ): Promise<void> {
+  const signer = new NDKPrivateKeySigner(privateKeyHex);
   const publicMarkets: StoredCreatorMarket[] = [];
-  for (const market of markets) publicMarkets.push(await verifyPublicCreatorMarket(market));
+  for (const market of creatorMarketsOf(markets, signer.pubkey)) {
+    publicMarkets.push(await verifyPublicCreatorMarket(market));
+  }
   const content = JSON.stringify({ markets: publicMarkets } satisfies CreatorMarketsPayload);
   if (publicMarkets.length > 256 || content.length > 2 * 1024 * 1024)
     throw new Error("Public creator mirror exceeds its bounded payload limit.");
-  await withTemporaryRelayNdk(options, new NDKPrivateKeySigner(privateKeyHex), async (ndk) => {
+  await withTemporaryRelayNdk(options, signer, async (ndk) => {
     const event = new NDKEvent(ndk);
     event.kind = CREATOR_MARKETS_KIND;
     event.tags = [["d", CREATOR_MARKETS_D_TAG]];

@@ -1,8 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import {
-  createSpeculativeCounterTranscript,
-  type SpeculativeCounterTranscript,
-} from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
+import { type SpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
 import { reserveAndConstructDurableSeedDerivedOutputs } from '@bitcaster-market/client-sdk/durableSeedDerivedOutputs'
 import type { CtfPrepareProofOperationInput } from '@bitcaster-market/client-sdk/ctfSplit'
 import { retryOutgoingPreparation } from './speculativeWalletSendPreparation.ts'
@@ -113,7 +110,7 @@ import {
 } from '@bitcaster-market/client-sdk/marketFundingDelivery'
 import {
   commitDaemonCounterTranscript,
-  readDaemonCounterSnapshots,
+  guardedDaemonCounterTranscript,
   readDaemonProofOperationFromDatabase,
   DaemonCounterSnapshotConflictError,
   advanceDaemonKeysetCounter,
@@ -152,6 +149,8 @@ import { DurableWalletProofImportCoordinator } from './durableWalletProofImportC
 import { DaemonDurableOutgoingCashuCoordinator } from './durableOutgoingCashuCoordinator.ts'
 
 export interface CashuWalletLike {
+  mint?: CashuMint
+  keyChain?: Pick<CashuWallet['keyChain'], 'loadConditionalKeyset'>
   ensureOperableKeysets?(ids: string[]): Promise<void>
   loadMint(): Promise<void>
   receive(token: string, config?: { proofsWeHave?: Array<Pick<Proof, 'amount'>> }): Promise<Proof[]>
@@ -374,6 +373,8 @@ export async function receiveWalletToken(
     throw new Error('cashu token mint does not match daemon profile mint')
   }
   const asset = resolveReceiveAsset(metadata, validated.unit, validated.context)
+  if (asset.kind === 'Outcome' && validated.hasInactiveProofs)
+    throw new Error('The outcome keyset is inactive. Keep the token.')
   const decoded = await decodeTokenForProfile(validated.encodedToken, profile, asset, deps)
   const decodedMintUrl = decoded.mint || profile.mintUrl
   if (!decodedMintUrl) throw new Error('cashu token did not include a mint URL')
@@ -435,6 +436,7 @@ export async function prepareRegularWalletReceive(input: {
   if (!deps.getCustodyFence) throw new Error('daemon wallet receive requires custody authority')
   const operationId = input.operationId ?? `wallet-receive:${randomUUID()}`
   return prepareSpeculativeWalletReceive({
+    seed: Buffer.from(secrets.walletSeedHex, 'hex'),
     encodedToken: input.encodedToken,
     mintUrl,
     unit,
@@ -453,7 +455,6 @@ export async function prepareRegularWalletReceive(input: {
   })
 }
 
-/** Recover bounded active ordinary receives without creating a new output plan. */
 export async function recoverDurableWalletReceives(
   secrets: WalletOpsSecrets,
   deps: WalletOpsDependencies = {},
@@ -844,10 +845,10 @@ export async function readMarketFundingHeadCashu(input: {
   readonly divisibility: number
   readonly profile: DaemonProfile
   readonly deps?: WalletOpsDependencies
-}): Promise<{ transferId: string; revision: number } | null> {
+}) {
   const deps = input.deps ?? {}
   if (!deps.getCustodyFence) throw new Error('market funding requires custody authority')
-  const head = await new DaemonDurableOutgoingCashuCoordinator(
+  return new DaemonDurableOutgoingCashuCoordinator(
     profileDir(),
     deps.getCustodyFence,
     deps,
@@ -858,7 +859,6 @@ export async function readMarketFundingHeadCashu(input: {
     mintUrl: input.profile.mintUrl,
     unit: 'msat',
   })
-  return head === null ? null : { transferId: head.transferId, revision: head.revision }
 }
 
 /** Quote a fresh funding send without reserving proofs or creating a delivery. */
@@ -1091,6 +1091,7 @@ export async function reclaimDurableOutgoingCashuTransfer(
       wallet,
       prepareReceive: (encodedToken, operationId) =>
         prepareSpeculativeWalletReceive({
+          seed: Buffer.from(secrets.walletSeedHex, 'hex'),
           encodedToken,
           operationId,
           mintUrl: transfer.mintUrl,
@@ -1576,13 +1577,15 @@ export async function executeCtfConversionPlan(
     ),
   )
   for (let attempt = 0; attempt < 3; attempt++) {
-    const transcript = createSpeculativeCounterTranscript(
-      await readDaemonCounterSnapshots({
+    const transcript = await guardedDaemonCounterTranscript(
+      {
         storage: createDaemonStateSqliteSession(profileDir()),
         mutation: { fence, observedAtMs: Date.now() },
         keysetIds: outputIds,
         binding: { normalizedMint: input.mintUrl, unit: 'msat' },
-      }),
+      },
+      Buffer.from(input.secrets.walletSeedHex, 'hex'),
+      deps.createCashuMint?.(input.mintUrl) ?? new CashuMint(input.mintUrl),
     )
     const outputsByCollection: Record<string, OutputData[]> = {}
     for (const output of input.plan.outputs) {
@@ -3089,22 +3092,30 @@ async function receiveOutcomeToken(
   if (!wallet.checkProofsStates) {
     throw new Error('cashu wallet does not support proof-state checks')
   }
-  await new DurableWalletProofImportCoordinator(
+  const received = await new DurableWalletProofImportCoordinator(
     profileDir(),
     deps.getCustodyFence,
     Date.now,
     deps.injectCustodyFault,
-  ).importOutcomeProofs({
+  ).receiveOutcomes({
+    receive: new DaemonDurableWalletReceiveCoordinator(
+      profileDir(),
+      deps.getCustodyFence,
+      deps.restoreOutputGroups ?? restoreOutputGroups,
+      Date.now,
+      deps.injectCustodyFault,
+    ),
+    wallet,
+    seed: Buffer.from(secrets.walletSeedHex, 'hex'),
+    inactive: hasInactiveProofs,
     mintUrl,
-    asset,
-    proofs,
-    keysets,
+    groups: [{ asset, proofs, keysets }],
     checkProofsStates: (items) => wallet.checkProofsStates!([...items]),
   })
   return {
     mintUrl,
-    amountMsat: sumProofs(proofs),
-    proofCount: proofs.length,
+    amountMsat: sumProofs(received),
+    proofCount: received.length,
     asset,
     unit: asset.unit,
     hasInactiveProofs,

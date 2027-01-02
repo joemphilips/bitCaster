@@ -1,3 +1,12 @@
+import { NUMERIC_MARKET_DIVISIBILITY } from '@bitcaster-market/client-sdk/marketUnits'
+import { deserializeCashuOutput } from '@bitcaster-market/client-sdk/cashuProofAdmission'
+import { EventEmitter, once } from 'node:events'
+import {
+  appliedRollResult,
+  type Roll,
+  type RollLink,
+  type RollResult,
+} from '@bitcaster-market/client-sdk/numericRoll'
 import { readRangePreparationHistoryByClientOrderId } from './ctfRangeOrderJournalSqlite.ts'
 import { reserveDaemonCtfPreparation } from './state.ts'
 import { deriveDurableCustodyProofId } from '@bitcaster-market/client-sdk/durableCustody'
@@ -85,6 +94,7 @@ import {
 import {
   CtfRangeOrderLookupSchedule,
   projectCtfRangeOrderAdmissionResponse,
+  requireImmediateFokResponse,
   recoverCtfRangeOrderRequest,
 } from '@bitcaster-market/client-sdk/ctfRangeOrderAdmission'
 import {
@@ -99,6 +109,7 @@ import {
   ctfRangeOrderPreparationKeysetLookup,
   planPersistedCtfRangeOrderAuthorization,
   settlementCapabilityWorkFacts,
+  previewCtfRangeSettlementCapabilityWorkFacts,
   decodeCtfRangeOrderPreparationFromRecord as decodePreparationFromJournal,
   decodeSettlementCoordinatorPublicKey as requireCoordinatorKey,
   exactCtfRangeOrderPreparationMintKeysets,
@@ -125,6 +136,7 @@ import {
   type CtfRangeMintMetadata as LoadedMintMetadata,
   type CtfRangeMintMetadataClient,
 } from '@bitcaster-market/client-sdk/ctfRangeMintMetadata'
+import { isNumericRegistration } from '@bitcaster-market/client-sdk/ctfNumericCondition'
 import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
 import { selectWalletProofs } from '@bitcaster-market/client-sdk/walletProofSelection'
 import {
@@ -231,6 +243,7 @@ import {
   DaemonCounterSnapshotConflictError,
   getProofOperation,
   readDaemonCounterSnapshots,
+  guardedDaemonCounterTranscript,
   prepareCtfConsolidationProofOperationWithExactReservation,
   prepareProofOperationWithExactReservation,
   prepareCtfRangeRefundProofOperationFromDatabase,
@@ -458,6 +471,8 @@ export class DaemonCtfRangeOrderCoordinator {
         clientOrderId: request.clientOrderId,
       },
     )
+    const id = request.clientOrderId
+    this.#preparing.set(id, (this.#preparing.get(id) ?? 0) + 1)
     try {
       const observer = this.#dependencies.observeOrderTimeline
       const preparationIdentity = { clientOrderId: request.clientOrderId }
@@ -576,6 +591,7 @@ export class DaemonCtfRangeOrderCoordinator {
         admission: exactCapabilityRequest,
         recordAccepted: async (response) => {
           const capability = projectCtfRangeOrderAdmissionResponse(response, admissionIdentity)
+          requireImmediateFokResponse(response, authority.preparationInput)
           await this.#bindOrderAdmission(operation.operationId, capability)
           return response.settlementCapability!
         },
@@ -585,16 +601,42 @@ export class DaemonCtfRangeOrderCoordinator {
     } catch (error) {
       finishPreparation('failed')
       throw error
+    } finally {
+      const remaining = this.#preparing.get(id)! - 1
+      if (remaining) this.#preparing.set(id, remaining)
+      else this.#preparing.delete(id)
     }
   }
 
   /** Observe current wallet fee facts without binding an order or mint operation. */
-  async previewFeeFacts(
+  async previewFeeFacts(request: PrepareSettlementCapabilityInput, client: EngineClientLike) {
+    return this.rollFees(request, client, false)
+  }
+
+  async rollFees(
     request: PrepareSettlementCapabilityInput,
     client: EngineClientLike,
-  ): Promise<CtfRangeOrderFeeFacts> {
+    estimate: boolean,
+  ) {
     requireFokOrder(request.timeInForce)
     const { preparationInput, metadata, mint } = await this.#buildNewMintAuthority(request, client)
+    const plan = planPersistedCtfRangeOrderAuthorization(preparationInput)
+    const headroom = Number(plan.reservedFeeHeadroom)
+    if (estimate) {
+      const asset = { kind: 'regular', unit: 'msat' } as const
+      const fees: CtfRangeOrderFeeFacts = {
+        settlementInputFeeSubunits: plan.participantFeeAllocationUpperBound,
+        sourcePreparationFeeSubunits: String(
+          Math.ceil((preparationInput.maxInputs * preparationInput.offerKeyset.inputFeePpk) / 1000),
+        ),
+        consolidationFeeSubunits: '0',
+        sourceMode: 'wallet-send',
+        settlementAsset: asset,
+        sourcePreparationAsset: asset,
+        consolidationAsset: asset,
+      }
+      return { fees, headroom }
+    }
     const authority = preparedMintAuthority(
       preparationInput,
       request.walletSeedHex,
@@ -604,13 +646,80 @@ export class DaemonCtfRangeOrderCoordinator {
       this.#storage,
       this.#mutation.bind(this),
     )
-    return (
-      await planFreshSourceWithFees(
-        authority,
-        await freshSourceLimits(authority, this.#dependencies),
-        0,
+    const limits = await freshSourceLimits(authority, this.#dependencies)
+    const { feeFacts: fees } = await planFreshSourceWithFees(authority, limits, 0)
+    if (preparationInput.divisibility !== NUMERIC_MARKET_DIVISIBILITY) return { fees, headroom }
+    const tariff = calculateSettlementCapabilityTariff(
+      CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
+      previewCtfRangeSettlementCapabilityWorkFacts(preparationInput),
+    )
+    return { fees, headroom, tariff }
+  }
+
+  readonly #terminal = new EventEmitter()
+  /** Client order IDs that this process prepares now. */
+  readonly #preparing = new Map<string, number>()
+
+  async waitForRollOrder(id: string, caller?: AbortSignal) {
+    const controller = new AbortController()
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(60_000),
+      ...(caller ? [caller] : []),
+    ])
+    const ended = once(this.#terminal, id, { signal }).then(
+      () => true,
+      () => false,
+    )
+    try {
+      const saved = await this.#storage.read((db) =>
+        readRangePreparation(db, this.#getFence().scopeId, id),
       )
-    ).feeFacts
+      return saved?.lifecycleState === 'terminal' || (await ended)
+    } finally {
+      controller.abort()
+    }
+  }
+
+  async rollResult(seed: string, row: Roll, link: RollLink): Promise<RollResult> {
+    const fence = this.#getFence()
+    const record = await this.#storage.read((db) =>
+      readRangePreparation(db, fence.scopeId, link.operationId),
+    )
+    const sale = link.kind === 'sale'
+    const condition = sale ? row.sourceConditionId : row.targetConditionId
+    if (
+      !record ||
+      record.normalizedMint !== row.mint ||
+      record.conditionId !== condition ||
+      record.orderRouteId !== condition + '-' + row.side ||
+      record.side !== (sale ? 'Sell' : 'Buy') ||
+      record.tokenSide !== 'Outcome' ||
+      !record.feeConsentBytes
+    )
+      throw new Error('Wrong roll preparation')
+    if (record.lifecycleState !== 'terminal') return 'pending'
+    const input = preparationFromJournal(record)
+    const custodyOperationId = rangeCustodyOperationId(seed, link.operationId)
+    const coordinator = new DaemonCtfRangeCoordinator(this.#directory, fence)
+    const loaded = await coordinator.load(custodyOperationId)
+    if (!loaded || loaded.record.operation.state === 'aborted') return 'released'
+    if (loaded.record.operation.result.state !== 'applied') return 'pending'
+    const result = await coordinator.readAppliedResult({
+      custodyOperationId,
+      resolveKeyset: createCtfRangeOrderPreparationKeysetResolver(input),
+    })
+    this.#requireExactFokSettlement(input, loaded.operation, result)
+    const sum = (proofs: readonly { amount: unknown }[]) =>
+      proofs.reduce((n, p) => n + amountToNumber(p.amount), 0)
+    return appliedRollResult(
+      link,
+      record.amountSubunits,
+      sum(loaded.operation.inputs),
+      sum(result.receive),
+      sum(result.change),
+      decodeCtfRangeOrderFeeConsentArtifact(record.feeConsentBytes),
+    )
   }
 
   /** The latest recovery state of each pending operation and recent releases. */
@@ -991,11 +1100,11 @@ export class DaemonCtfRangeOrderCoordinator {
           client,
         )
         return
-      // A release 4 record whose stage response was lost. The engine no longer
-      // serves the stage route or the reference form, so no request can create
-      // its order. Like a prepared record, it waits for expiry, then refunds.
-      case 'capability-requested':
       case 'prepared':
+        if (await this.#endUnfundedPreparation(preparationInput.operationId, true)) return
+        break
+      // A release 4 request with a lost stage reply waits for expiry and refund.
+      case 'capability-requested':
         break
       case 'terminal':
         return
@@ -1010,15 +1119,20 @@ export class DaemonCtfRangeOrderCoordinator {
       this.#storage,
       this.#mutation.bind(this),
     )
-    const consentedFeeFacts =
-      preparationRecord.feeConsentBytes === null
-        ? undefined
-        : decodeCtfRangeOrderFeeConsentArtifact(preparationRecord.feeConsentBytes)
-    const sourceResult = await this.#prepareWalletSource(
+    const existing = await getProofOperation(preparationInput.sourceOperationId)
+    const wallet = lazySourceWallet(authority, walletSeedHex, this.#dependencies)
+    if (existing === null) {
+      await resumeExistingConsolidations(authority, walletSeedHex, wallet, this.#dependencies)
+      if (!(await this.#endUnfundedPreparation(preparationInput.operationId, true)))
+        throw new Error('Range preparation is still pending')
+      return
+    }
+    const sourceResult = await resumeExistingSource(
+      existing,
       authority,
       walletSeedHex,
-      consentedFeeFacts,
-      consentedFeeFacts !== undefined,
+      wallet,
+      this.#dependencies,
     )
     const operation = completeCtfRangeOrderAuthorization({
       preparation: authority.preparation,
@@ -1281,6 +1395,7 @@ export class DaemonCtfRangeOrderCoordinator {
       request.consolidateProofs,
       consentBytes,
       mint,
+      request.roll,
     )
     return preparedMintAuthority(
       durablePreparation,
@@ -1386,6 +1501,7 @@ export class DaemonCtfRangeOrderCoordinator {
     consolidateProofs: boolean,
     consentBytes: Uint8Array | null,
     mint: SeedCounterRestoreClient,
+    roll?: Roll,
   ): Promise<PersistedPreparationInput> {
     const { intent } = createCtfRangePreparationIntent({
       scopeId: this.#getFence().scopeId,
@@ -1413,6 +1529,7 @@ export class DaemonCtfRangeOrderCoordinator {
         advanceDaemonKeysetCounter(skip.keysetId, skip.nextCounter, this.#mutation(), binding),
       reserve: (counterStarts) =>
         reserveDaemonCtfPreparation({
+          roll,
           storage: this.#storage,
           mutation: this.#mutation(),
           intent,
@@ -2252,7 +2369,7 @@ export class DaemonCtfRangeOrderCoordinator {
                 inputs: prepared.request.inputs,
                 outputs: {
                   refund: serializeOutputDataArray(
-                    prepared.plan.outputs.map(OutputData.deserialize),
+                    prepared.plan.outputs.map(deserializeCashuOutput),
                   ),
                 },
                 metadata: {
@@ -2385,7 +2502,7 @@ export class DaemonCtfRangeOrderCoordinator {
                 inputs: prepared.request.inputs,
                 outputs: {
                   refund: serializeOutputDataArray(
-                    prepared.plan.outputs.map(OutputData.deserialize),
+                    prepared.plan.outputs.map(deserializeCashuOutput),
                   ),
                 },
                 metadata: {
@@ -2569,14 +2686,13 @@ export class DaemonCtfRangeOrderCoordinator {
         })
       },
     )
+    this.#terminal.emit(rangeOperationId)
   }
 
   async #prepareWalletSource(
     authority: PreparedMintAuthority,
     walletSeedHex: string,
     consentedFeeFacts?: CtfRangeOrderFeeFacts,
-    allowFreshSource = true,
-    wallet?: CtfRangeWalletLike,
   ): Promise<SourceResult> {
     try {
       return await prepareOrResumeSource(
@@ -2584,8 +2700,6 @@ export class DaemonCtfRangeOrderCoordinator {
         walletSeedHex,
         this.#dependencies,
         consentedFeeFacts,
-        allowFreshSource,
-        wallet,
       )
     } catch (error) {
       if (error instanceof ProofConsolidationRequiredError) {
@@ -2613,9 +2727,9 @@ export class DaemonCtfRangeOrderCoordinator {
   }
 
   /** End a refused attempt's journal when it holds no funds, so it leaves no recovery work. */
-  async #endUnfundedPreparation(rangeOperationId: string): Promise<void> {
+  async #endUnfundedPreparation(rangeOperationId: string, recovering = false) {
     const mutation = this.#mutation()
-    await withDurableCustodyUnitOfWork(
+    return withDurableCustodyUnitOfWork(
       this.#storage,
       mutation.fence,
       mutation.observedAtMs,
@@ -2623,6 +2737,11 @@ export class DaemonCtfRangeOrderCoordinator {
         const scopeId = mutation.fence.scopeId
         const journal = readRangePreparation(database, scopeId, rangeOperationId)
         if (journal?.lifecycleState !== 'prepared') return
+        if (recovering) {
+          if (readRangePreparationOperationLinks(database, scopeId, rangeOperationId).source) return
+          if (this.#preparing.has(journal.clientOrderId))
+            throw new Error('Range preparation is active')
+        }
         if (rangePreparationHoldsReservedFunds(database, scopeId, rangeOperationId)) return
         transitionRangePreparation(database, {
           scopeId,
@@ -2632,6 +2751,7 @@ export class DaemonCtfRangeOrderCoordinator {
           to: 'terminal',
           updatedAtMs: mutation.observedAtMs,
         })
+        return true
       },
     )
   }
@@ -2706,7 +2826,7 @@ async function loadMintMetadata(
 function persistedOrderRequest(
   input: PrepareSettlementCapabilityInput,
 ): PersistedPreparationInput['request'] {
-  const { walletSeedHex: _, consolidateProofs: ___, ...request } = input
+  const { walletSeedHex: _, consolidateProofs: ___, roll: _roll, ...request } = input
   return structuredClone(request) as PersistedPreparationInput['request']
 }
 
@@ -2716,19 +2836,25 @@ function requireFokOrder(timeInForce: unknown): asserts timeInForce is 'FOK' {
   }
 }
 
-async function loadEngineMarket(client: EngineClientLike, conditionId: string): Promise<unknown> {
+export async function loadEngineMarket(
+  client: EngineClientLike,
+  conditionId: string,
+): Promise<unknown> {
   const market =
     client.getMarket === undefined
       ? (
           await client.queryMarkets({
             ids: [conditionId],
+            numeric: 'include',
             state: 'All',
             limit: 1,
           })
         ).markets[0]
       : await client.getMarket(conditionId)
-  if (market === undefined || market === null) throw new Error('engine market is unavailable')
-  return market
+  if (market !== undefined && market !== null) return market
+  const registration = await client.getMarketRegistration?.(conditionId)
+  if (!isNumericRegistration(registration)) throw new Error('engine market is unavailable')
+  return registration
 }
 
 function persistedMintAuthority(
@@ -2784,10 +2910,8 @@ async function prepareOrResumeSource(
   walletSeedHex: string,
   dependencies: DaemonCtfRangeOrderCoordinatorDependencies,
   consentedFeeFacts?: CtfRangeOrderFeeFacts,
-  allowFreshSource = true,
-  providedWallet?: CtfRangeWalletLike,
 ): Promise<SourceResult> {
-  const wallet = lazySourceWallet(authority, walletSeedHex, dependencies, providedWallet)
+  const wallet = lazySourceWallet(authority, walletSeedHex, dependencies)
   const existing = await getProofOperation(authority.preparation.sourceOperationId)
   if (existing !== null) {
     return resumeExistingSource(existing, authority, walletSeedHex, wallet, dependencies)
@@ -2795,9 +2919,6 @@ async function prepareOrResumeSource(
   // Exact persisted work finishes before fresh selection. Fresh selection then
   // needs current mint limits and fee facts, never a bound from an old process.
   let round = await resumeExistingConsolidations(authority, walletSeedHex, wallet, dependencies)
-  if (!allowFreshSource) {
-    throw new Error('fresh range source preparation requires explicit fee consent')
-  }
   // Refuse before selection, so a sell that the earlier sell left short of
   // funds gets this refusal. Each reservation checks again in its transaction.
   const mutation = authority.mutation()
@@ -2875,12 +2996,10 @@ function lazySourceWallet(
   authority: PreparedMintAuthority,
   walletSeedHex: string,
   dependencies: DaemonCtfRangeOrderCoordinatorDependencies,
-  providedWallet: CtfRangeWalletLike | undefined,
 ): SourceWallet {
   // Loading a swap wallet is mint I/O. The mixed source and exact staged
   // recovery do not need it, so load it only for same-keyset work.
-  let loaded: Promise<CtfRangeWalletLike> | undefined =
-    providedWallet === undefined ? undefined : Promise.resolve(providedWallet)
+  let loaded: Promise<CtfRangeWalletLike> | undefined
   return () => {
     loaded ??= loadSourceWallet(authority, walletSeedHex, dependencies)
     return loaded
@@ -3179,6 +3298,8 @@ function assertConsolidationCanHelp(
   }
 }
 
+export const SALE_FEE_SHORTFALL =
+  'daemon wallet needs ordinary sats to pay the range source preparation fee'
 function assertShortfallConsolidationCanHelp(
   shortfall: CtfRangeSourceShortfall,
   offeredHasMore: boolean,
@@ -3187,7 +3308,7 @@ function assertShortfallConsolidationCanHelp(
     case 'offered':
       return
     case 'collateral':
-      throw new Error('daemon wallet needs ordinary sats to pay the range source preparation fee')
+      throw new Error(SALE_FEE_SHORTFALL)
     case 'mint-limits':
       if (offeredHasMore) return
       throw new Error(
@@ -3360,15 +3481,17 @@ async function prepareSourceOperation(
 async function sourceCounterTranscript(
   authority: PreparedMintAuthority,
   keysetIds: readonly string[],
+  seed?: Uint8Array,
 ): Promise<SpeculativeCounterTranscript> {
   const mutation = authority.mutation()
-  const snapshots = await readDaemonCounterSnapshots({
+  const input = {
     storage: createDaemonStateSqliteSession(profileDir()),
     mutation,
     keysetIds,
-    binding: { normalizedMint: authority.preparation.mintUrl, unit: 'msat' },
-  })
-  return createSpeculativeCounterTranscript(snapshots)
+    binding: { normalizedMint: authority.preparation.mintUrl, unit: 'msat' as const },
+  }
+  if (seed) return guardedDaemonCounterTranscript(input, seed, authority.mint)
+  return createSpeculativeCounterTranscript(await readDaemonCounterSnapshots(input))
 }
 
 async function availableSourceProofs(
@@ -3501,9 +3624,8 @@ async function consolidateSourceProofs(
       await resumeConsolidationOperation(existing, authority, walletSeedHex, wallet, dependencies)
       return
     }
-    const transcript = await sourceCounterTranscript(authority, [
-      authority.preparationInput.offerKeyset.id,
-    ])
+    const ids = [authority.preparationInput.offerKeyset.id]
+    const transcript = await sourceCounterTranscript(authority, ids, walletSeed(walletSeedHex))
     const operation = await prepareCtfRangeConsolidationOperation({
       operationId,
       rangeOperationId: authority.preparation.operationId,
@@ -4525,7 +4647,7 @@ function replacedRefundOutputGroups(
   refund: ProofOperationRecord,
 ): Array<Record<string, StoredOutputData[]>> {
   return decodeReplacedCtfRangeRefundOutputPlans(refund.metadata).map((plan) => ({
-    refund: serializeOutputDataArray(plan.outputs.map(OutputData.deserialize)),
+    refund: serializeOutputDataArray(plan.outputs.map(deserializeCashuOutput)),
   }))
 }
 

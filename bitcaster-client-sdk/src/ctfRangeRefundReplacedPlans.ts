@@ -1,4 +1,5 @@
-import { Amount, OutputData, type HasKeysetKeys } from '@cashu/cashu-ts'
+import { deserializeCashuOutput } from './cashuProofAdmission.ts'
+import { Amount, type HasKeysetKeys } from '@cashu/cashu-ts'
 import {
   decodeDurableSeedDerivedOutputPlan,
   reconstructDurableSeedDerivedOutputs,
@@ -68,7 +69,7 @@ export function assertReplacedCtfRangeRefundOutputPlans(input: {
 }): void {
   for (const plan of decodeReplacedCtfRangeRefundOutputPlans(input.metadata)) {
     const amounts = plan.outputs.map((output) =>
-      Amount.from(OutputData.deserialize(output).blindedMessage.amount).toNumber(),
+      Amount.from(deserializeCashuOutput(output).blindedMessage.amount).toNumber(),
     )
     if (amounts.reduce((sum, amount) => sum + amount, 0) !== input.total) {
       throw new Error('CTF range refund replaced output plan amount differs')

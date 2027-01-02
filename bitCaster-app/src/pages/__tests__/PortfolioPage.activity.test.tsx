@@ -20,10 +20,6 @@ vi.mock("../usePortfolioState", () => ({
       walletState: "ready",
       baseCurrency: "BTC",
       selectedTimeRange: "ALL",
-      profile: {
-        displayName: "Activity wallet",
-        avatarUrl: null,
-      },
       plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
       stats: { positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 },
       positions: [],
@@ -58,10 +54,15 @@ vi.mock("@/stores/activity-log", () => ({
     selector({ addActivity: vi.fn() }),
 }));
 vi.mock("@/stores/wallet", () => ({
-  useWalletStore: {
+  useBalance: () => 0,
+  useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     subscribe: () => () => {},
     getState: () => ({ mnemonic: null }),
-  },
+  }),
+}));
+vi.mock("@/lib/browserNumericRoll", () => ({
+  readBrowserRolls: async () => [],
+  subscribeBrowserRolls: () => () => {},
 }));
 vi.mock("@/lib/browserWalletProfile", () => {
   // The wallet recovery status reads the activation. No profile is active here.
@@ -108,7 +109,7 @@ function fill(fillId: string, amountSubunits: number, faceAmountSubunits: number
 
 describe("Portfolio route Activity records", () => {
   it.each(["en", "ja"])(
-    "shows each first-trade fee payment as a wallet expense in sats in %s",
+    "shows each prepaid fee payment as a wallet expense in sats in %s",
     async (language) => {
       await i18n.changeLanguage(language);
       const id = "11111111-1111-4111-8111-111111111111";
@@ -122,7 +123,7 @@ describe("Portfolio route Activity records", () => {
       );
       await userEvent.click(screen.getByRole("tab", { name: i18n.t("portfolio.activity") }));
       const row = screen.getByRole("article");
-      expect(row).toHaveTextContent(language === "en" ? "First-trade fee" : "初回取引手数料");
+      expect(row).toHaveTextContent(language === "en" ? "Prepaid fee" : "前払い手数料");
       expect(row).toHaveTextContent("-");
       expect(within(row).getByRole("group", { name: "21 sats" })).toBeVisible();
     },

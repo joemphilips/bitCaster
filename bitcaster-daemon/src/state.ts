@@ -1,3 +1,5 @@
+import type { Roll } from '@bitcaster-market/client-sdk/numericRoll'
+import { updateRoll } from './numericRollSqlite.ts'
 import {
   createCounterCtfRangePreparation,
   planCounterCtfRangePreparation,
@@ -23,8 +25,10 @@ import type { DurableCustodyMintKeysetAuthority } from '@bitcaster-market/client
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
+import * as scan from '@bitcaster-market/client-sdk/seedCounterGapScan'
 import type { Proof } from '@cashu/cashu-ts'
 import {
+  createSpeculativeCounterTranscript,
   type SpeculativeCounterTranscript,
   type SpeculativeCounterSnapshot,
 } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
@@ -535,6 +539,7 @@ export async function reserveDaemonKeysetCounter(
  * intent returns its retained record.
  */
 export async function reserveDaemonCtfPreparation(input: {
+  roll?: Roll
   storage: DaemonStateSqliteSession
   mutation: FencedStateMutation
   intent: CtfRangePreparationIntent
@@ -597,12 +602,36 @@ export async function reserveDaemonCtfPreparation(input: {
         receiveStart + counts.receiveCount,
         input.mutation.observedAtMs,
       )
-      return insertRangePreparation(database, {
+      const record = insertRangePreparation(database, {
         ...counterCtfRangePreparationIdentity(preparation, input.mutation.observedAtMs),
         consolidateProofs: preparation.preparationIntent.consolidateProofs,
       })
+      if (input.roll)
+        updateRoll(database, input.roll, null, {
+          operationId: record.rangeOperationId,
+          kind: record.side === 'Sell' ? 'sale' : 'purchase',
+        })
+      return record
     },
   )
+}
+
+export async function guardedDaemonCounterTranscript(
+  input: Parameters<typeof readDaemonCounterSnapshots>[0],
+  seed: Uint8Array,
+  client: Partial<scan.SeedCounterRestoreClient> | undefined,
+) {
+  const restore = client?.restore?.bind(client)
+  if (!restore) throw new Error('counter check needs a mint client')
+  const { storage, mutation, binding } = input
+  const snapshots = await readDaemonCounterSnapshots(input)
+  return createSpeculativeCounterTranscript(snapshots, async (range) => {
+    const skip = await scan.checkSeedCounterRange({ restore }, seed, range)
+    if (!skip) return null
+    await advanceDaemonKeysetCounter(range.keysetId, skip.nextCounter, mutation, binding, storage)
+    const [stored] = await readDaemonCounterSnapshots({ ...input, keysetIds: [skip.keysetId] })
+    return stored!.nextCounter ?? -1
+  })
 }
 
 export async function advanceDaemonKeysetCounter(
@@ -610,10 +639,11 @@ export async function advanceDaemonKeysetCounter(
   minimum: number,
   mutation: FencedStateMutation,
   binding: CounterBinding,
+  storage?: DaemonStateSqliteSession,
 ): Promise<void> {
   assertDaemonCounterInput(keysetId, minimum, DAEMON_COUNTER_MAX_NEXT)
   await withDurableCustodyUnitOfWork(
-    profileDir(),
+    storage ?? profileDir(),
     mutation.fence,
     mutation.observedAtMs,
     (database) =>
@@ -2211,6 +2241,8 @@ export async function readPositionClaimProofPageFenced(input: {
   readonly mintUrl: string
   readonly asset: Extract<StoredProofAsset, { kind: 'Outcome' }>
   readonly mutation: FencedStateMutation
+  /** The page starts after this proof, in the order of the keyset and the secret. */
+  readonly after?: Pick<StoredProofRecord['proof'], 'id' | 'secret'>
 }): Promise<StoredProofRecord[]> {
   return withDurableCustodyFencedRead(
     createDaemonStateSqliteSession(profileDir()),
@@ -2243,9 +2275,12 @@ export async function readPositionClaimProofPageFenced(input: {
           `SELECT * FROM target_wallet_proofs
         WHERE scope_id = ? AND normalized_mint = ? AND condition_id = ? AND outcome_set_id = ?
           AND asset_kind = 'outcome' AND unit = 'msat' AND base_asset = 'sat' AND state = 'available'
+          AND (keyset_id, secret) > (?, ?)
         ORDER BY keyset_id, secret LIMIT 64`,
         )
-        .all(...bindings) as Array<Record<string, unknown>>
+        .all(...bindings, input.after?.id ?? '', input.after?.secret ?? '') as Array<
+        Record<string, unknown>
+      >
       const records = rows.map(decodeWalletProofRow)
       let inputBytes = 0
       return records

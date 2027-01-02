@@ -37,6 +37,7 @@ import { assertNever } from "./enumDiscipline";
 import { publishRetainedOracleEvent } from "./oracleRelayTransport";
 import { createPreparedMarket, fetchMarketRegistrationForRecovery } from "./markets";
 import {
+  reclaimConditionRegistrationFee,
   confirmConditionRegistrationFee,
   deliverPreparedConditionRegistrationFee,
   deriveConditionRegistrationFeeOperationRef,
@@ -334,6 +335,17 @@ export async function completeBrowserMarketCreation(
     await preflightBrowserOracleCreation(preparation);
     session.requireBinding();
   }
+  const ref = preparation.registration.feeOperationRef;
+  const complete = () => registerBrowserMarket(session, preparation, retainPointer, onStep);
+  return ref ? navigator.locks.request(`bitcaster:creation:${ref}`, complete) : complete();
+}
+
+function registerBrowserMarket(
+  session: ReturnType<typeof browserMarketCreationSession>,
+  preparation: MarketCreationPreparation,
+  retainPointer: () => void,
+  onStep?: (step: CreationStep) => void,
+) {
   let fee: PreparedConditionRegistrationFee | null = null;
   const discarded = async (record: MarketCreationRecord) =>
     (await session.store.read(record.creationId)) === null;
@@ -363,6 +375,11 @@ export async function completeBrowserMarketCreation(
           case "already-spent":
             return "already-spent";
         }
+      },
+      async reclaimFee() {
+        session.requireBinding();
+        if (fee) await reclaimConditionRegistrationFee(fee);
+        session.requireBinding();
       },
       async confirmFee(record) {
         onStep?.("engine");

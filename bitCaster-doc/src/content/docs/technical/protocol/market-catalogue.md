@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-The `/api/v1/markets/query` endpoint returns the public market catalogue used by discovery pages and search flows. Each item is a `MarketCatalogueEntry` with the market identifier, outcomes, lifecycle state, creator-supplied display metadata, category tags, and trading summary metrics.
+This page describes the default `GET /api/v1/markets/query` response. For numeric discovery, prices and lifecycle messages, see [Numeric trading](/technical/reference/numeric-trading/). Each item is a `MarketCatalogueEntry` with the market identifier, outcomes, lifecycle state, creator-supplied display metadata, category tags, and trading summary metrics.
 
 The catalogue exposes lifetime/display metrics for market cards and discovery pages:
 

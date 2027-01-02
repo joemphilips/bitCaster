@@ -9,10 +9,13 @@ import {
   submitConditionAttestation,
   type ConditionOracleWitness,
   type ConditionResolution,
+  type NumericConditionResolution,
   type OracleAttestationRelayFilter,
   type OracleAttestationRelays,
 } from '@bitcaster-market/client-sdk/conditionResolution'
 import type { ConditionOracleEvidence } from '@bitcaster-market/client-sdk/conditionOracleEvidence'
+import type { CtfNumericResult } from '@bitcaster-market/client-sdk/ctfNumericPayout'
+import { verifyNumericConditionResolution } from '@bitcaster-market/client-sdk/managedConditionInventory'
 import type { RedeemWallet } from '@bitcaster-market/client-sdk/ctfRedeem'
 import { queryNativeActivityRelay } from './nativeActivityRelay.ts'
 import {
@@ -42,13 +45,22 @@ export interface DaemonConditionResolution {
       /** Decide from the announced maturity whether a pending condition gets a relay read. */
       readonly readRelays: (maturityEpoch: number) => boolean
     },
-  ): Promise<ConditionResolution>
+  ): Promise<MintConditionRecord>
   /** Submit oracle signatures to the mint. Answers the verified mint record of that result. */
   submit(
     conditionId: string,
     witness: ConditionOracleWitness,
     signal: AbortSignal,
   ): Promise<ConditionResolution>
+}
+
+/** The mint record of a condition of either type. */
+export type MintConditionRecord = ConditionResolution | NumericConditionResolution
+
+/** The record of an enum condition. A caller that knows only named outcomes refuses a numeric one. */
+export function enumConditionResolution(read: MintConditionRecord): ConditionResolution {
+  if ('numeric' in read) throw new Error('the condition is numeric')
+  return read
 }
 
 export function createDaemonConditionResolution(input: {
@@ -170,10 +182,9 @@ export async function closeConditionWithAttestation(input: {
   readonly relayPublished: boolean
 }> {
   const signal = AbortSignal.timeout(CONDITION_RESOLUTION_READ_TIMEOUT_MS)
-  const current = await input.resolution.read(input.conditionId, {
-    signal,
-    readRelays: () => false,
-  })
+  const current = enumConditionResolution(
+    await input.resolution.read(input.conditionId, { signal, readRelays: () => false }),
+  )
   const verified = selectRelayConditionAttestation({
     registeredAuthority: current.registeredAuthority,
     events: [JSON.parse(input.eventJson)],
@@ -214,8 +225,14 @@ export async function readDaemonPositionClaimResult(input: {
   readonly conditionId: string
   readonly outcomeCollection: string
   readonly resolution: DaemonConditionResolution
-}): Promise<{ readonly evidence: ConditionOracleEvidence; readonly resolvedOutcome: string }> {
-  let read: ConditionResolution
+}): Promise<{
+  /** The verified enum evidence, which can prove a losing leg. A numeric result has none. */
+  readonly evidence?: ConditionOracleEvidence
+  readonly resolvedOutcome: string
+  /** The verified result of a numeric condition. The claim redeems its side by ratio. */
+  readonly numericResult?: CtfNumericResult
+}> {
+  let read: MintConditionRecord
   try {
     read = await input.resolution.read(input.conditionId, {
       signal: AbortSignal.timeout(CONDITION_RESOLUTION_READ_TIMEOUT_MS),
@@ -226,14 +243,28 @@ export async function readDaemonPositionClaimResult(input: {
       'the condition result could not be read from the mint; try again later',
     )
   }
+  const binding = {
+    scopeId: input.fence.scopeId,
+    normalizedMint: input.profile.mintUrl,
+    unit: 'msat',
+    conditionId: input.conditionId,
+    canonicalParentCollectionId: null,
+  }
+  if ('numeric' in read) {
+    // A payout by ratio needs the number that the oracle signed. An unverified record gives none.
+    if (read.state.status !== 'resolved')
+      throw new PositionClaimResultUnavailableError(
+        'the numeric condition has no verified result yet; try again later',
+      )
+    const { numericResult } = verifyNumericConditionResolution(
+      binding,
+      read.numeric,
+      read.state.oracleWitness.oracle_sigs,
+    )
+    return { resolvedOutcome: read.state.attestedOutcome, numericResult }
+  }
   const result = conditionClaimResult({
-    binding: {
-      scopeId: input.fence.scopeId,
-      normalizedMint: input.profile.mintUrl,
-      unit: 'msat',
-      conditionId: input.conditionId,
-      canonicalParentCollectionId: null,
-    },
+    binding,
     outcomeCollection: input.outcomeCollection,
     record: read,
   })

@@ -13,13 +13,18 @@ import {
   MintConditionAttestationRefusedError,
   verifiedConditionEvidence,
   type ConditionOracleWitness,
-  type ConditionResolution,
   type RegisteredConditionAuthority,
 } from '@bitcaster-market/client-sdk/conditionResolution'
+import type { CtfNumericResult } from '@bitcaster-market/client-sdk/ctfNumericPayout'
+import {
+  ctfCollectionPayout,
+  type CtfConditionResult,
+} from '@bitcaster-market/client-sdk/heldPositionStatus'
 import type { DurableCustodyMintKeysetAuthority } from '@bitcaster-market/client-sdk/durableCustodyMintResult'
 import {
   CONDITION_RESOLUTION_READ_TIMEOUT_MS,
   type DaemonConditionResolution,
+  type MintConditionRecord,
 } from './nativeConditionResolution.ts'
 import { readNativePositionClaimInputKeyset } from './nativePositionClaim.ts'
 import {
@@ -32,8 +37,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Proof } from '@cashu/cashu-ts'
 import {
   createManagedConditionRetirementIntent,
+  persistVerifiedConditionResolution,
   prepareDlcConditionResolutionEvidence,
   verifyDlcConditionResolution,
+  verifyNumericConditionResolution,
   type ManagedConditionInventoryBinding,
 } from '@bitcaster-market/client-sdk/managedConditionInventory'
 import {
@@ -65,6 +72,7 @@ import {
   listRetiringManagedConditionBindings,
   loadManagedConditionInventory,
   assertManagedConditionMutationFromDatabase,
+  reopenManagedConditionRetirement,
   startManagedConditionRetirement,
 } from './managedConditionInventorySqlite.ts'
 import {
@@ -91,6 +99,13 @@ export const CONDITION_RETIREMENT_RESULT_UNAVAILABLE_CODE =
 export class ConditionRetirementResultUnavailableError extends Error {
   readonly code = CONDITION_RETIREMENT_RESULT_UNAVAILABLE_CODE
 }
+
+/**
+ * The mint record does not allow a new page of a started retirement. Each
+ * saved page is finished before a new page, so no request is in flight. The
+ * retirement then does not hold the funds commands. A later scan reads again.
+ */
+class RetirementMintRecordError extends Error {}
 
 /** The RPC code of a condition retirement that custody cannot redeem. Nothing is saved. */
 export const CONDITION_RETIREMENT_CUSTODY_INCOMPLETE_CODE =
@@ -191,7 +206,11 @@ export async function retireResolvedDaemonConditions(input: {
     } catch (error) {
       const cause = error instanceof ConditionRetirementResultUnavailableError ? error.cause : error
       const failure = { conditionId, error: boundedErrorText(cause) }
-      if (await retirementStarted(input.fence, input.profile, conditionId)) results.push(failure)
+      if (
+        !(error instanceof RetirementMintRecordError) &&
+        (await retirementStarted(input.fence, input.profile, conditionId))
+      )
+        results.push(failure)
       else discoveryFailures.push(failure)
     }
   }
@@ -215,7 +234,7 @@ async function readResolutionWithin(
   conditionId: string,
   timeoutMs: number,
   readRelays: (maturityEpoch: number) => boolean,
-): Promise<ConditionResolution> {
+): Promise<MintConditionRecord> {
   const controller = new AbortController()
   const timer = setTimeout(
     () => controller.abort(new Error('condition resolution read timed out')),
@@ -284,6 +303,8 @@ export async function resumeDaemonConditionRetirements(input: {
       })
       results.push({ conditionId: binding.conditionId, error: null })
     } catch (error) {
+      // The scan of the held conditions reports this one as a failed read.
+      if (error instanceof RetirementMintRecordError) continue
       results.push({ conditionId: binding.conditionId, error: boundedErrorText(error) })
     }
   }
@@ -333,9 +354,9 @@ async function runRetirement(input: RetirementInput, conditionId: string) {
   const binding = inventoryBinding(input.fence, input.profile, conditionId)
   const current = await loadManagedConditionInventory(binding)
   let verified: ReturnType<typeof verifyResolution> | null = null
-  let currentResolution: () => Promise<ConditionResolution>
+  let currentResolution: () => Promise<MintConditionRecord>
   if (current === null) {
-    let read: ConditionResolution
+    let read: MintConditionRecord
     try {
       read = await readResolutionWithin(
         input.resolution,
@@ -366,7 +387,7 @@ async function runRetirement(input: RetirementInput, conditionId: string) {
         maturityEpoch: read.maturityEpoch,
         automatic: input.intentKind === 'daemon-standing-policy',
       }
-    verified = verifyResolution(binding, read.registeredAuthority, read.state)
+    verified = verifyResolution(binding, read, read.state)
     currentResolution = async () => read
   } else {
     // A started retirement reads only the mint. An unreadable record throws before a new page.
@@ -381,6 +402,7 @@ async function runRetirement(input: RetirementInput, conditionId: string) {
       // A release 6 retirement froze a verified witness that the mint may not hold yet.
       // The mint redeems only by its record, so submit that witness once.
       if (
+        'numeric' in read ||
         read.state.status !== 'pending' ||
         frozenRetirementContext({ ...input, conditionId, persisted }, read.registeredAuthority) ===
           undefined
@@ -397,10 +419,19 @@ async function runRetirement(input: RetirementInput, conditionId: string) {
     current === null
       ? verified!.resolution.resolvedOutcome
       : retirementResolution(current).resolvedOutcome
+  const numericResult = once(async () =>
+    current === null
+      ? verified!.numericResult
+      : frozenNumericResult(binding, current, currentResolution),
+  )
+  const pages = { ...input, conditionId, currentResolution, numericResult }
+  // A saved page is finished first, from its saved request alone: no mint record, no fee.
+  if (input.acknowledge && current?.state.state === 'retiring')
+    await resumePreparedRetirementOperations({ ...pages, persisted: current })
   const preview = await buildRetirementPreview(
     conditionId,
     input.profile.mintUrl,
-    resolvedOutcome,
+    async () => (await numericResult()) ?? resolvedOutcome,
     input.walletDependencies,
   )
   const assertStartable = (database: DatabaseSync) => {
@@ -429,16 +460,22 @@ async function runRetirement(input: RetirementInput, conditionId: string) {
       observedAtMs: Date.now(),
     })
   }
+  if (persisted.state.state === 'retired')
+    persisted = await reopenManagedConditionRetirement({
+      fence: input.fence,
+      binding,
+      observedAtMs: Date.now(),
+      assertStartable,
+    })
   if (persisted.state.state === 'retired') return result(conditionId, 'retired', preview)
 
   if (persisted.state.state !== 'retiring') {
     throw new Error('managed condition retirement state is invalid')
   }
-  await resumePreparedRetirementOperations({ ...input, persisted, currentResolution })
   while (true) {
     const page = await nextRetirementPage(conditionId, input.profile.mintUrl)
     if (page === null) break
-    await redeemRetirementPage({ ...input, persisted, page, currentResolution })
+    await redeemRetirementPage({ ...pages, persisted, page })
   }
   await completeManagedConditionRetirement({
     fence: input.fence,
@@ -461,7 +498,8 @@ async function resumePreparedRetirementOperations(input: {
   readonly walletDependencies?: WalletOpsDependencies
   readonly persisted: NonNullable<Awaited<ReturnType<typeof loadManagedConditionInventory>>>
   /** The current mint record. A page is prepared only when the mint can redeem it. */
-  readonly currentResolution: () => Promise<ConditionResolution>
+  readonly currentResolution: () => Promise<MintConditionRecord>
+  readonly numericResult: () => Promise<CtfNumericResult | undefined>
 }): Promise<void> {
   const operations = Object.values((await ensureState('recovery')).proofOperations)
     .filter((operation) => operation.kind === 'ctf-redeem' && operation.state === 'prepared')
@@ -494,7 +532,9 @@ async function redeemRetirementPage(input: {
   readonly persisted: NonNullable<Awaited<ReturnType<typeof loadManagedConditionInventory>>>
   readonly page: RetirementPage
   /** The current mint record. A page is prepared only when the mint can redeem it. */
-  readonly currentResolution: () => Promise<ConditionResolution>
+  readonly currentResolution: () => Promise<MintConditionRecord>
+  /** The verified result of a numeric condition. Each new page then redeems its side by ratio. */
+  readonly numericResult: () => Promise<CtfNumericResult | undefined>
 }): Promise<void> {
   const resolution = retirementResolution(input.persisted)
   const operationId = retirementOperationId({
@@ -540,22 +580,26 @@ async function redeemRetirementPage(input: {
   let inputKeysets = existing?.metadata.oracleInputKeysets as
     | readonly DurableCustodyMintKeysetAuthority[]
     | undefined
+  // A saved page keeps the numeric facts of its saved request.
+  let numericResult = existing?.metadata.numericResult as CtfNumericResult | undefined
   if (existing === null) {
     // Prepare a new page only when the mint records the frozen outcome. An unreadable mint
     // record throws here.
     const current = await input.currentResolution()
+    numericResult = await input.numericResult()
     assertMintRecordsOutcome(current.state, resolution.resolvedOutcome)
-    context = frozenRetirementContext(input, current.registeredAuthority)
-    if (context !== undefined) {
-      inputKeysets = [
-        await readNativePositionClaimInputKeyset(
-          input.profile.mintUrl,
-          asset,
-          input.page.keysetId,
-          wallet,
-        ),
-      ]
-    }
+    // The enum context proves a losing page. The mint has no losing answer for a numeric side.
+    if (!('numeric' in current))
+      context = frozenRetirementContext(input, current.registeredAuthority)
+    // The keyset ID proves the input fee before the fee can retain the page. The redeem
+    // reads the same answer of the mint through this wallet.
+    const keyset = await readNativePositionClaimInputKeyset(
+      input.profile.mintUrl,
+      asset,
+      input.page.keysetId,
+      wallet,
+    )
+    if (context !== undefined) inputKeysets = [keyset]
   }
   try {
     const result = await preparation.run({
@@ -572,8 +616,9 @@ async function redeemRetirementPage(input: {
       oracleWitness: existing === null ? '' : (existing.metadata.oracleWitness as string),
       oracleResolutionContext: context,
       oracleInputKeysets: inputKeysets,
+      numericResult,
       proofs: input.page.proofs,
-      restoreOutputGroups,
+      restoreOutputGroups: input.walletDependencies?.restoreOutputGroups ?? restoreOutputGroups,
     })
     if (result.refused) throw new Error('condition retirement mint refusal remains pending')
   } catch (error) {
@@ -666,8 +711,46 @@ function frozenRetirementContext(
     current.evidenceFingerprint !== resolution.evidenceFingerprint ||
     current.authorityId !== resolution.authorityId
   )
-    throw new Error('retirement current evidence differs from frozen inventory resolution')
+    throw new RetirementMintRecordError(
+      'retirement current evidence differs from frozen inventory resolution',
+    )
   return verified.context
+}
+
+/**
+ * The numeric result of a started retirement, or undefined for an enum
+ * condition. The frozen witness of a numeric result has digit signatures. They
+ * are verified again against the current mint registration, which gives the
+ * range. A changed registration stops the retirement.
+ */
+async function frozenNumericResult(
+  binding: ManagedConditionInventoryBinding,
+  persisted: NonNullable<Awaited<ReturnType<typeof loadManagedConditionInventory>>>,
+  currentResolution: () => Promise<MintConditionRecord>,
+): Promise<CtfNumericResult | undefined> {
+  const { oracle_sigs: oracleSigs } = JSON.parse(persisted.oracleWitness) as {
+    oracle_sigs?: ReadonlyArray<{ digit_sigs?: unknown }>
+  }
+  if (oracleSigs?.[0]?.digit_sigs === undefined) return undefined
+  const current = await currentResolution()
+  let verified: ReturnType<typeof verifyNumericConditionResolution> | undefined
+  try {
+    if ('numeric' in current)
+      verified = verifyNumericConditionResolution(binding, current.numeric, oracleSigs)
+  } catch {
+    // The frozen signatures do not verify against this registration.
+  }
+  if (
+    verified === undefined ||
+    !isDeepStrictEqual(
+      persistVerifiedConditionResolution(verified.resolution),
+      retirementResolution(persisted),
+    )
+  )
+    throw new RetirementMintRecordError(
+      'retirement current evidence differs from frozen inventory resolution',
+    )
+  return verified.numericResult
 }
 
 /**
@@ -676,7 +759,7 @@ function frozenRetirementContext(
  * operation could never finish, and the unfinished retirement would hold the
  * funds commands.
  */
-function assertMintRecordsOutcome(state: ConditionResolution['state'], outcome: string): void {
+function assertMintRecordsOutcome(state: MintConditionRecord['state'], outcome: string): void {
   switch (state.status) {
     case 'resolved':
       if (state.attestedOutcome === outcome) return
@@ -690,7 +773,7 @@ function assertMintRecordsOutcome(state: ConditionResolution['state'], outcome: 
     default:
       assertNever(state)
   }
-  throw new Error('condition retirement has no mint result to redeem')
+  throw new RetirementMintRecordError('condition retirement has no mint result to redeem')
 }
 
 /**
@@ -827,58 +910,79 @@ async function nextRetirementPage(
 async function buildRetirementPreview(
   conditionId: string,
   mintUrl: string,
-  resolvedOutcome: string,
+  /** Read only when a proof is held: a started retirement then needs the mint record. */
+  readResult: () => Promise<CtfConditionResult>,
   dependencies: WalletOpsDependencies | undefined,
 ): Promise<RetirementPreview> {
-  const records = (await ensureState('recovery')).wallet.proofs.filter(
-    (record) =>
-      record.state === 'available' &&
-      record.mintUrl === mintUrl &&
-      record.asset.kind === 'Outcome' &&
-      record.asset.conditionId === conditionId,
-  )
-  const redeemable = records.filter((record) => proofMatchesOutcome(record, resolvedOutcome))
-  const retained = records.filter((record) => !proofMatchesOutcome(record, resolvedOutcome))
-  const keysetIds = redeemable.map((record) => requiredText(record.proof.id, 'retirement keyset'))
-  const feePpk = await resolveCtfConsolidationInputFees(mintUrl, keysetIds, dependencies)
-  const groups = new Map<string, Proof[]>()
-  for (const record of redeemable) {
-    const key = `${record.proof.id}\0${record.asset.kind === 'Outcome' ? record.asset.outcomeSetId : ''}`
-    groups.set(key, [...(groups.get(key) ?? []), normalizeProof(record.proof)])
+  const records = (await ensureState('recovery')).wallet.proofs
+    .filter(
+      (record) =>
+        record.state === 'available' &&
+        record.mintUrl === mintUrl &&
+        record.asset.kind === 'Outcome' &&
+        record.asset.conditionId === conditionId,
+    )
+    .sort(compareProofRecords)
+  const groups = new Map<string, StoredProofRecord[]>()
+  for (const record of records) {
+    const key = `${record.proof.id}\0${outcomeSetId(record)}`
+    groups.set(key, [...(groups.get(key) ?? []), record])
   }
-  let fee = 0
+  const face = (page: readonly StoredProofRecord[]) =>
+    page.reduce((sum, record) => sum + amountToNumber(record.proof.amount), 0)
+  const result = records.length === 0 ? '' : await readResult()
+  // The pages of `nextRetirementPage`. Only a page with a payout needs its fee.
+  const candidates: Array<{ page: StoredProofRecord[]; payout: number }> = []
   for (const group of groups.values()) {
     for (let offset = 0; offset < group.length; ) {
       const remaining = group.length - offset
       const count =
         remaining > RETIREMENT_PAGE_PROOF_MAX ? RETIREMENT_PAGE_PROOF_MAX - 1 : remaining
       const page = group.slice(offset, offset + count)
-      fee += computeInputFeeSubunitsForProofs(page, feePpk)
+      const payout = Number(ctfCollectionPayout(outcomeSetId(page[0]!), BigInt(face(page)), result))
+      if (payout > 0) candidates.push({ page, payout })
       offset += count
     }
   }
-  const gross = redeemable.reduce((sum, record) => sum + amountToNumber(record.proof.amount), 0)
-  const retainedAmount = retained.reduce(
-    (sum, record) => sum + amountToNumber(record.proof.amount),
-    0,
-  )
+  const feePpk =
+    candidates.length === 0
+      ? {}
+      : await resolveCtfConsolidationInputFees(
+          mintUrl,
+          candidates.map(({ page }) => requiredText(page[0]!.proof.id, 'retirement keyset')),
+          dependencies,
+        )
+  const redeemed: StoredProofRecord[] = []
+  let gross = 0
+  let fee = 0
+  for (const { page, payout } of candidates) {
+    const pageFee = computeInputFeeSubunitsForProofs(
+      page.map((record) => normalizeProof(record.proof)),
+      feePpk,
+    )
+    // The redemption keeps a page whose payout is not above its own fee.
+    if (payout <= pageFee) continue
+    redeemed.push(...page)
+    gross += payout
+    fee += pageFee
+  }
   return {
     proofCount: records.length,
-    redeemableProofCount: redeemable.length,
-    retainedProofCount: retained.length,
+    redeemableProofCount: redeemed.length,
+    retainedProofCount: records.length - redeemed.length,
     grossAmountSubunits: gross,
-    retainedAmountSubunits: retainedAmount,
+    retainedAmountSubunits: face(records) - face(redeemed),
     estimatedInputFeeSubunits: fee,
   }
 }
 
-function proofMatchesOutcome(record: StoredProofRecord, outcome: string): boolean {
-  return record.asset.kind === 'Outcome' && record.asset.outcomeSetId.split('|').includes(outcome)
+function outcomeSetId(record: StoredProofRecord): string {
+  return record.asset.kind === 'Outcome' ? record.asset.outcomeSetId : ''
 }
 
 /** Why a condition has no verified result with which a retirement can start. */
 function unavailableResultReason(
-  state: Exclude<ConditionResolution['state'], { status: 'resolved' }>,
+  state: Exclude<MintConditionRecord['state'], { status: 'resolved' }>,
 ): string {
   switch (state.status) {
     case 'pending':
@@ -894,11 +998,17 @@ function unavailableResultReason(
 
 function verifyResolution(
   binding: ManagedConditionInventoryBinding,
-  registeredAuthority: RegisteredConditionAuthority,
-  state: Extract<ConditionResolution['state'], { status: 'resolved' }>,
-): { resolution: ReturnType<typeof verifyDlcConditionResolution>; oracleWitness: string } {
+  read: MintConditionRecord,
+  state: Extract<MintConditionRecord['state'], { status: 'resolved' }>,
+): {
+  resolution: ReturnType<typeof verifyDlcConditionResolution>
+  oracleWitness: string
+  numericResult?: CtfNumericResult
+} {
+  if ('numeric' in read)
+    return verifyNumericConditionResolution(binding, read.numeric, state.oracleWitness.oracle_sigs)
   const prepared = prepareDlcConditionResolutionEvidence(state.attestedOutcome, state.oracleWitness)
-  const registered = bindRegisteredDlcConditionAuthority(binding, registeredAuthority)
+  const registered = bindRegisteredDlcConditionAuthority(binding, read.registeredAuthority)
   return {
     resolution: verifyDlcConditionResolution(binding, registered, prepared.evidence),
     oracleWitness: prepared.canonicalOracleWitness,

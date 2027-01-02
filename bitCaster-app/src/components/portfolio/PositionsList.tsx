@@ -23,6 +23,7 @@ interface PositionsListProps {
   onClaimPayout?: (positionId: string) => void;
   onDiscardLostPosition?: (positionId: string) => void;
   onViewPosition?: (positionId: string) => void;
+  onMovePosition?: (positionId: string) => void;
   onCashOutFunderShare?: (shareId: string) => void;
   onTakeBackFunding?: (fundingId: string) => void;
   onViewMarket?: (marketId: string) => void;
@@ -49,6 +50,7 @@ export function PositionsList({
   onClaimPayout,
   onDiscardLostPosition,
   onViewPosition,
+  onMovePosition,
   onCashOutFunderShare,
   onTakeBackFunding,
   onViewMarket,
@@ -159,7 +161,7 @@ export function PositionsList({
           </div>
         )
       ) : (
-        <div className="space-y-1">
+        <div className="enter-list space-y-1">
           {/* A row that waits for the user comes first. A growing share does not. */}
           {positionsTab === "closed" && shareRows}
           {filtered.map((position) => {
@@ -174,6 +176,7 @@ export function PositionsList({
                 onClaim={onClaimPayout}
                 onDiscard={onDiscardLostPosition}
                 onView={onViewPosition}
+                onMove={onMovePosition}
                 action={
                   positionAction?.positionId === position.id ? positionAction.kind : undefined
                 }

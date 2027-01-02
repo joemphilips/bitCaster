@@ -1,3 +1,4 @@
+import { requireValidCashuProofs } from '../src/cashuProofAdmission.ts'
 import { mintDenominationKeys, mintDenominationPrivateKey } from './support/mintDenominationKeys.ts'
 import assert from 'node:assert/strict'
 import {
@@ -721,7 +722,7 @@ test('does not reserve a counter range for zero source change', async () => {
   assert.equal(operation.metadata?.keepPlan, null)
 })
 
-test('prepares one exact collateral conversion with locked offer and ordinary complement', async () => {
+test('prepares one exact collateral conversion with locked offer and ordinary complement', async (t) => {
   const preparation = persistedPreparation('range-operation-collateral', 'Sell')
   const authorization = prepareCtfRangeOrderAuthorization({
     seed: new Uint8Array(64).fill(7),
@@ -814,6 +815,15 @@ test('prepares one exact collateral conversion with locked offer and ordinary co
   assert.equal(completed.authorization.reduce(sumProofAmount, 0), 1_000)
   assert.equal(completed.complement.reduce(sumProofAmount, 0), 1_000)
   assert.equal(completed.collateralChange.reduce(sumProofAmount, 0), 18_999)
+  const encode = t.mock.method(TextEncoder.prototype, 'encode')
+  for (const [proofs, keyset] of [
+    [completed.complement, preparation.complementKeyset],
+    [completed.collateralChange, preparation.receiveKeyset],
+  ] as const) {
+    requireValidCashuProofs(proofs, () => keyset)
+    for (const p of proofs) assert.ok(!encode.mock.calls.some((c) => c.arguments[0] === p.secret))
+  }
+  encode.mock.restore()
   assert.throws(
     () =>
       validateCtfRangeCollateralSourceOperation(

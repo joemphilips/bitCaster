@@ -1,3 +1,4 @@
+import { signedFirst } from "./interruptedRecovery";
 // @vitest-environment node
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it } from "vitest";
@@ -27,9 +28,10 @@ afterEach(async () => {
 });
 
 describe("browser canonical CTF redeem binding", () => {
-  it("binds the exact selected predecessor and request before mint submission", async () => {
+  it.each([false, true])("binds the exact predecessor, stale=%s", async (stale) => {
     const { adapter, database, scope, proof, counters, bind } = await fixture();
 
+    if (stale) await signedFirst(database);
     const record = await bind();
 
     expect(record.operation.semanticKind).toBe("ctf-redeem");
@@ -39,7 +41,7 @@ describe("browser canonical CTF redeem binding", () => {
       (await adapter.readOperation(scope, record.operation.operationId))?.operation.state,
     ).toBe("dispatch-intent");
     expect(await database.custodyReservations.count()).toBe(1);
-    expect((await counters.reserve(REGULAR_KEYSET.id, 0)).start).toBe(1);
+    expect((await counters.reserve(REGULAR_KEYSET.id, 0)).start).toBe(stale ? 152 : 1);
   });
 
   it("refuses a disappeared canonical predecessor without leaving an operation", async () => {
@@ -400,3 +402,6 @@ function recover(
     observedAtMs: 5,
   });
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

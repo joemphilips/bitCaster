@@ -1,4 +1,5 @@
 import { ParticipationScoreConsentChangedError } from "@bitcaster/client-sdk/participationScore";
+import { createTestLockManager } from "@/test/webLocks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TradingFeePaymentError } from "../participationScorePayment";
 import { BrowserParticipationScoreConsolidationRequiredError } from "../browserParticipationScoreDelivery";
@@ -48,6 +49,7 @@ const mocks = vi.hoisted(() => ({
   sourceInputs: [] as unknown[],
   engine: {
     getSettlementCapabilityAdmissionPolicy: vi.fn(),
+    getMarketRegistration: vi.fn(),
   },
   consolidateRound: vi.fn(),
   getBoundedCanonicalRangeProofsForKeyset: vi.fn(),
@@ -69,6 +71,7 @@ const mocks = vi.hoisted(() => ({
   advanceCounterPastMint: vi.fn(),
   advanceCounterPastSignedOutputs: vi.fn(),
   reserveChecked: vi.fn(),
+  reserveRollOrder: vi.fn((_row, reserve) => reserve()),
   checkMint: { kind: "test-check-mint" },
   scopeId: `custody:wallet:${"11".repeat(32)}`,
   database: {},
@@ -112,6 +115,7 @@ vi.mock("@/stores/proof-db", () => ({
 
 vi.mock("@/stores/ctf-range-order-db", () => ({
   readCtfRangePreparation: mocks.readPreparation,
+  reserveRollOrder: mocks.reserveRollOrder,
   readCtfRangePreparationForIntent: vi.fn().mockResolvedValue(null),
 }));
 
@@ -163,8 +167,7 @@ vi.mock("../cashu", () => ({
 }));
 
 vi.mock("../browserCtfRangeOrderCoordinator", () => ({
-  BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE:
-    "The wallet could not finish preparing this order. No order was submitted. Please try again.",
+  orderPreparationLock: (id: string) => "order:" + id,
   buildBrowserCtfRangeOrderPreparation: mocks.buildPreparation,
   browserCtfRangeOrderErrorMessage: (code: string) => `message for ${code}`,
   BrowserCtfRangeOrderError: class extends Error {
@@ -201,7 +204,9 @@ vi.mock("../browserFundedPlan", () => ({
 }));
 
 describe("submitBrowserCtfRangeOrder", () => {
+  const locks = createTestLockManager();
   beforeEach(() => {
+    vi.stubGlobal("navigator", { locks });
     vi.clearAllMocks();
     mocks.planConsolidation.mockReset();
     mocks.getBoundedCanonicalRangeProofsForKeyset.mockReset();
@@ -280,6 +285,7 @@ describe("submitBrowserCtfRangeOrder", () => {
 
     const submission = submitRangeOrder("client-retained-recovery");
     await vi.waitFor(() => expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce());
+    expect(locks.held("order:client-retained-recovery")).toBe(true);
     expect(wakes).toHaveLength(0);
     rejectAttempt(new Error("active attempt failed"));
     await expect(submission).rejects.toThrow("active attempt failed");
@@ -907,8 +913,8 @@ describe("submitBrowserCtfRangeOrder", () => {
       new TradingFeePaymentError("selectActiveMintBeforeSubmit"),
       en.trade.selectActiveMintBeforeSubmit,
     ],
-    [new BrowserParticipationScoreConsolidationRequiredError(), en.deposit.tooManyProofsFixed],
-    [new WalletOperationTooLargeError(), en.deposit.tooManyProofsFixed],
+    [new BrowserParticipationScoreConsolidationRequiredError(), "deposit.tooManyProofsFixed"],
+    [new WalletOperationTooLargeError(), "deposit.tooManyProofsFixed"],
   ] as const)("localizes fee preflight failure %s", async (error, message) => {
     mocks.ensureParticipationScoreForNextMatch.mockRejectedValueOnce(error);
     await submitBrowserCtfRangeOrder(scoreOrderInput());
@@ -918,6 +924,100 @@ describe("submitBrowserCtfRangeOrder", () => {
     await expect(
       beforeCreateCapability({ mintUrl: "https://mint.example", requiredScore: 7 }),
     ).rejects.toMatchObject({ message });
+  });
+
+  const roll = {
+    row: {} as import("@bitcaster/client-sdk/numericRoll").Roll,
+    rollDeadline: 42000,
+    retryReady: async () => true,
+  };
+
+  it("refuses consolidation both at roll preview and after the proof inventory changes", async () => {
+    const input = { ...scoreOrderInput(), roll, rollPlan: vi.fn() };
+    mocks.readReconciledParticipationScore.mockResolvedValue({ enabled: true, balance: 20 });
+    await estimateBrowserCtfRangeOrderFees(input);
+    expect(input.rollPlan).toHaveBeenCalledWith(
+      expect.objectContaining({ inputAmount: "401", reservedFeeHeadroom: "0" }),
+    );
+    mocks.candidates = fragmentedRegularCandidates();
+    const refusal = { code: "insufficient-funds", shortfall: "mint-limits" };
+    await expect(previewBrowserCtfRangeOrderFees(input)).rejects.toMatchObject(refusal);
+    await expect(submitBrowserCtfRangeOrder(input)).rejects.toMatchObject(refusal);
+    expect(mocks.planConsolidation).not.toHaveBeenCalled();
+    expect(mocks.consolidateRound).not.toHaveBeenCalled();
+  });
+
+  it.each(["HI", "LO"])(
+    "checks numeric %s before reservation and again after a debit",
+    async (outcomeId) => {
+      const base = scoreOrderInput();
+      const order: BrowserCtfRangeOrderSubmission = {
+        ...base,
+        market: { ...base.market, type: "numeric", divisibility: 1_000_000 },
+        ticket: {
+          marketId: "condition-1-" + outcomeId,
+          request: { ...base.ticket.request, outcomeId, amountSubunits: 1_000_000 },
+        },
+        reviewedPurchaseScore: 0,
+      };
+      mocks.buildPreparation.mockImplementation(({ request }) => ({
+        ...preparationFor(request),
+        divisibility: 1_000_000,
+      }));
+      const input = { ...order, consentedFeeFacts: await previewBrowserCtfRangeOrderFees(order) };
+      mocks.readReconciledParticipationScore.mockResolvedValueOnce({ enabled: true, balance: 101 });
+      await expect(submitBrowserCtfRangeOrder(input)).rejects.toBeInstanceOf(
+        ParticipationScoreConsentChangedError,
+      );
+      expect(mocks.reserveChecked).not.toHaveBeenCalled();
+      mocks.readReconciledParticipationScore.mockResolvedValueOnce({ enabled: true, balance: 102 });
+      await submitBrowserCtfRangeOrder(input);
+      expect(mocks.reserveChecked).toHaveBeenCalledOnce();
+      const { beforeCreateCapability } = mocks.coordinatorInput as {
+        beforeCreateCapability(input: {
+          mintUrl: string;
+          requiredScore: number;
+          deposit: number;
+        }): Promise<void>;
+      };
+      mocks.ensureParticipationScoreForNextMatch.mockImplementationOnce(async (args) => {
+        const sdk = await import("@bitcaster/client-sdk/participationScore");
+        const plan = sdk.planParticipationScoreTopUp(
+          { enabled: true, balance: 101 },
+          args.requiredScore,
+          args.deposit,
+        );
+        return sdk.bindParticipationScoreTopUp(plan, args.reviewedPurchaseScore);
+      });
+      await expect(
+        beforeCreateCapability({ mintUrl: input.mintUrl, requiredScore: 2, deposit: 100 }),
+      ).rejects.toBeInstanceOf(ParticipationScoreConsentChangedError);
+    },
+  );
+
+  it("never buys Score for a roll, even with a prior purchase limit", async () => {
+    const input = { ...scoreOrderInput(), roll, reviewedPurchaseScore: 100 };
+    await expect(submitBrowserCtfRangeOrder(input)).rejects.toBeInstanceOf(
+      ParticipationScoreConsentChangedError,
+    );
+    expect(mocks.reserveChecked).not.toHaveBeenCalled();
+    mocks.readReconciledParticipationScore.mockResolvedValue({ enabled: true, balance: 20 });
+    mocks.reserveChecked.mockImplementationOnce(({ counterStore, preparation }) => {
+      expect(locks.held("order:" + input.clientOrderId)).toBe(true);
+      return counterStore.reserveCtfPreparationInContext({ preparation });
+    });
+    await submitBrowserCtfRangeOrder(input);
+    expect(mocks.reserveRollOrder).toHaveBeenCalledWith(roll.row, expect.any(Function));
+    expect(mocks.reserveChecked.mock.calls[0][0].intent.consolidateProofs).toBe(false);
+    expect(mocks.prepareAndSubmit.mock.calls[0][0].roll).toBe(roll);
+    const { beforeCreateCapability } = mocks.coordinatorInput as {
+      beforeCreateCapability(input: { mintUrl: string; requiredScore: number }): Promise<void>;
+    };
+    mocks.ensureParticipationScoreForNextMatch.mockResolvedValue({ kind: "sufficient" });
+    await beforeCreateCapability({ mintUrl: input.mintUrl, requiredScore: 7 });
+    expect(mocks.ensureParticipationScoreForNextMatch).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewedPurchaseScore: 0 }),
+    );
   });
 
   it.each([0, 1])(
@@ -1097,7 +1197,7 @@ describe("submitBrowserCtfRangeOrder", () => {
   it("records a terminal order explanation without stale pending-funds recovery", async () => {
     const ended = new BrowserCtfRangeOrderError(
       "order-attempt-ended",
-      "The prepared order attempt ended before the order request. No order was submitted.",
+      en.walletRecovery.errors["order-attempt-ended"],
     );
     mocks.readPreparation.mockResolvedValue({ revision: 5, lifecycleState: "terminal" });
     mocks.prepareAndSubmit.mockRejectedValueOnce(ended);
@@ -1190,8 +1290,7 @@ describe("submitBrowserCtfRangeOrder", () => {
         }),
       ).rejects.toMatchObject({
         code: "source-preparation-failed",
-        message:
-          "The wallet could not finish preparing this order. No order was submitted. Please try again.",
+        message: "message for source-preparation-failed",
       });
       expect(mocks.classifyFundedPlan).not.toHaveBeenCalled();
       expect(mocks.consolidateRound).not.toHaveBeenCalled();
@@ -1207,7 +1306,7 @@ describe("submitBrowserCtfRangeOrder", () => {
     await expect(submitRangeOrder("client-pending-keyset")).rejects.toMatchObject({
       code: "source-preparation-failed",
       message:
-        "Some funds of this wallet are still pending at the mint. No order was submitted. Try again later.",
+        "Some funds of this wallet are still pending at the mint. No order was placed. Try again later.",
     });
     expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
   });
@@ -1410,7 +1509,7 @@ describe("submitBrowserCtfRangeOrder", () => {
           "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
         consentedFeeFacts: feeFacts("Buy", { source: "1" }),
       }),
-    ).rejects.toThrow("Wallet proof fees changed");
+    ).rejects.toThrow(en.trade.feesChanged);
 
     expect(mocks.consolidateRound).not.toHaveBeenCalled();
     expect(mocks.prepareAndSubmit).toHaveBeenCalledOnce();
@@ -1464,7 +1563,7 @@ describe("submitBrowserCtfRangeOrder", () => {
     ]);
 
     await expect(submitRangeOrder("client-replanned-fee", 1, "1")).rejects.toThrow(
-      "Wallet proof fees changed",
+      en.trade.feesChanged,
     );
 
     expect(mocks.consolidateRound).toHaveBeenCalledOnce();
@@ -1822,7 +1921,7 @@ describe("submitBrowserCtfRangeOrder", () => {
   it("records no wallet alert when the user stopped the order wait", async () => {
     const stopped = new BrowserCtfRangeOrderError(
       "order-submission-rejected",
-      "The engine rejected the order. It will not retry.",
+      en.walletRecovery.errors["order-submission-rejected"],
       null,
       { stopCause: "user-cancelled" },
     );
@@ -1842,6 +1941,7 @@ describe("submitBrowserCtfRangeOrder", () => {
 
   it.each([
     ["an engine refusal", false, "order-request-rejected", "order-submission-rejected"],
+    ["a refusal of a numeric market", false, "order-request-rejected", "numeric-near-bound"],
     ["a stop that interrupted an attempt", true, "order-requested", "order-submission-uncertain"],
   ] as const)("records the order alert after %s", async (_case, aborted, lifecycleState, code) => {
     const error = new BrowserCtfRangeOrderError(code, "message");
@@ -1879,7 +1979,7 @@ describe("submitBrowserCtfRangeOrder", () => {
   it("stores the mint code of a refused submission with its order alert", async () => {
     const ended = new BrowserCtfRangeOrderError(
       "order-attempt-ended",
-      "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
+      en.walletRecovery.fundsReleased,
     );
     Object.assign(ended, {
       mintError: { code: 11008, detail: "Duplicate outputs" },
@@ -2011,8 +2111,7 @@ describe("submitBrowserCtfRangeOrder", () => {
 
     await expect(submitRangeOrder("client-unchecked")).rejects.toMatchObject({
       code: "source-preparation-failed",
-      message:
-        "The wallet could not finish preparing this order. No order was submitted. Please try again.",
+      message: "message for source-preparation-failed",
     });
     expect(mocks.prepareAndSubmit).not.toHaveBeenCalled();
     // Nothing was reserved, so no durable order alert is written.
@@ -2179,7 +2278,7 @@ describe("previewBrowserCtfRangeOrderScore", () => {
       mintUrl: "https://mint.example",
     });
 
-    expect(preview).toEqual({ requiredScore: 2 });
+    expect(preview).toEqual({ requiredScore: 2, deposit: 0 });
     expect(mocks.previewWorkFacts).toHaveBeenCalledWith(
       expect.objectContaining({ version: 2, side: "Buy", amountSubunits: 1_000 }),
     );

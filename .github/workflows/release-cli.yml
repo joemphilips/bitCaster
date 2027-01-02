@@ -201,6 +201,8 @@ jobs:
 
           This is a beta prerelease. A later release can change commands, output, or stored data without a compatibility promise.
 
+          The daemon can upgrade the stored data of an earlier release at its first start. An earlier release cannot open the data afterwards. Do not restore an old copy of the data after new orders or payments: the copy does not contain them.
+
           You need Node.js 22.15 or later. The archives are for Linux on x64 and for macOS on Apple silicon. Windows is not supported.
 
           ## Install on Linux (x64)

@@ -564,6 +564,22 @@
       "types": "./dist/ctfConditionRegistration.d.ts",
       "import": "./dist/ctfConditionRegistration.js"
     },
+    "./numericRoll": {
+      "types": "./dist/numericRoll.d.ts",
+      "import": "./dist/numericRoll.js"
+    },
+    "./numericMarket": {
+      "types": "./dist/numericMarket.d.ts",
+      "import": "./dist/numericMarket.js"
+    },
+    "./ctfNumericCondition": {
+      "types": "./dist/ctfNumericCondition.d.ts",
+      "import": "./dist/ctfNumericCondition.js"
+    },
+    "./ctfNumericPayout": {
+      "types": "./dist/ctfNumericPayout.d.ts",
+      "import": "./dist/ctfNumericPayout.js"
+    },
     "./cashuProofAdmission": {
       "types": "./dist/cashuProofAdmission.d.ts",
       "import": "./dist/cashuProofAdmission.js"

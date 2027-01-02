@@ -1,3 +1,4 @@
+import { reclaimBrowserBearerWithdrawal } from "./browserBearerWithdrawal";
 import { sumProofs } from "@bitcaster/client-sdk/proofSelection";
 import {
   registrationFeeForPolicy,
@@ -132,7 +133,11 @@ export async function prepareConditionRegistrationFee(input: {
     operationRef,
     context,
   );
-  if (terminal?.deliveryState === "bearer-spent") {
+  if (
+    terminal?.deliveryState === "bearer-spent" ||
+    terminal?.deliveryState === "reclaim-prepared" ||
+    terminal?.deliveryState === "reclaimed"
+  ) {
     assertTerminalRegistrationFeeTransfer({
       transfer: terminal,
       transferId: operationRef,
@@ -141,6 +146,7 @@ export async function prepareConditionRegistrationFee(input: {
       amount: input.requiredFeeSubunits,
     });
     context.requireCapturedProfile();
+    if (terminal.deliveryState !== "bearer-spent") return finishFeeReturn(terminal);
     return { kind: "already-spent", transfer: terminal, context };
   }
   const wallet = await getWalletForUnit(input.mintUrl, feeUnit);
@@ -209,6 +215,32 @@ export async function prepareConditionRegistrationFee(input: {
   // the next transfer of this creation.
   if (transfer.deliveryState === "refused") throw new Error(i18n.t("wallet.usedInAnotherBrowser"));
   return { kind: "prepared", transfer, wallet, context };
+}
+
+export class RegistrationFeeReturned extends Error {}
+
+async function finishFeeReturn(transfer: DurableOutgoingCashuTransfer): Promise<never> {
+  if (transfer.deliveryState === "reclaim-prepared")
+    transfer = await reclaimBrowserBearerWithdrawal({ transfer });
+  if (transfer.deliveryState === "reclaimed") throw new RegistrationFeeReturned();
+  throw new Error("Registration fee return is incomplete.");
+}
+
+export async function reclaimConditionRegistrationFee(fee: PreparedConditionRegistrationFee) {
+  if (fee.kind !== "prepared") return;
+  fee.context.requireCapturedProfile();
+  const transfer = await readBrowserDurableOutgoingCashuTransfer({
+    transferId: fee.transfer.transferId,
+    context: fee.context,
+  });
+  fee.context.requireCapturedProfile();
+  if (
+    transfer?.deliveryState !== "delivery-pending" ||
+    !transfer.token?.unspentProofs ||
+    transfer.token.sha256 !== fee.transfer.token?.sha256
+  )
+    return;
+  return finishFeeReturn(await reclaimBrowserBearerWithdrawal({ transfer, wholeToken: true }));
 }
 
 export async function deliverPreparedConditionRegistrationFee(
@@ -372,7 +404,7 @@ async function classifyRegistrationFeeSpend(input: {
 
 function mapRegistrationFeeMintError(error: unknown): unknown {
   if (error instanceof MintError && error.code === 13044) {
-    return new Error("Registration fee was missing or insufficient.");
+    return new MintError(error.code, "Registration fee was missing or insufficient.", error.status);
   }
   return error;
 }

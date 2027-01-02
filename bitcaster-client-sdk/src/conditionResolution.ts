@@ -6,6 +6,11 @@ import {
   verifyCtfEnumAnnouncement,
 } from './ctfConditionRegistration.ts'
 import {
+  verifyCtfNumericAttestation,
+  verifyCtfNumericCondition,
+  type VerifiedCtfNumericCondition,
+} from './ctfNumericCondition.ts'
+import {
   bindRegisteredDlcConditionAuthority,
   requireVerifiedConditionOracleEvidence,
   unverifiedConditionOracleEvidence,
@@ -62,12 +67,19 @@ export interface ConditionOracleWitness {
   }[]
 }
 
-export type ConditionResolutionState =
+/** The witness of a numeric result: one signature of the one oracle for each digit. */
+export interface NumericOracleWitness {
+  readonly oracle_sigs: readonly [
+    { readonly oracle_pubkey: string; readonly digit_sigs: readonly string[] },
+  ]
+}
+
+export type ConditionResolutionState<Witness = ConditionOracleWitness> =
   /** A mint record whose oracle signatures the client verified against the registered announcements. */
   | {
       readonly status: 'resolved'
       readonly attestedOutcome: string
-      readonly oracleWitness: ConditionOracleWitness
+      readonly oracleWitness: Witness
     }
   /** No verified result yet. */
   | { readonly status: 'pending' }
@@ -86,6 +98,19 @@ export interface ConditionResolution {
   /** The earliest announced event maturity, in Unix seconds. */
   readonly maturityEpoch: number
   readonly state: ConditionResolutionState
+}
+
+/**
+ * The mint record of a numeric condition. Its result is a number, and
+ * `attestedOutcome` is the decimal text of the mint record. Each side has a
+ * payout by ratio.
+ */
+export interface NumericConditionResolution {
+  readonly conditionId: string
+  /** The verified registration: the oracle, its digit nonces and the range. */
+  readonly numeric: VerifiedCtfNumericCondition
+  readonly maturityEpoch: number
+  readonly state: ConditionResolutionState<NumericOracleWitness>
 }
 
 export interface OracleAttestationRelayFilter {
@@ -142,21 +167,74 @@ export function readMintConditionResolution(input: {
       ),
     ),
   }
+  return {
+    ...base,
+    state: mintAttestationState(info, (attestation) =>
+      mintRecordState(base.registeredAuthority, attestation),
+    ),
+  }
+}
+
+/**
+ * Read the mint record of a numeric condition. A recorded result counts only
+ * when the digit signatures give the reported number with the nonces of the
+ * registered announcement.
+ */
+export function readMintNumericConditionResolution(input: {
+  readonly condition: unknown
+  readonly mintUrl: string
+  readonly conditionId: string
+  readonly allowInsecureLoopbackHttp: boolean
+}): NumericConditionResolution {
+  const numeric = verifyCtfNumericCondition(input)
+  const state = mintAttestationState<NumericOracleWitness>(
+    input.condition as Record<string, unknown>,
+    ({ winning_outcome: reported, oracle_sigs: oracleSigs }) => {
+      if (typeof reported !== 'string') throw new Error('mint condition result is foreign')
+      if (oracleSigs === undefined || oracleSigs === null)
+        return { status: 'unverified', reportedOutcome: reported, reason: 'missing' }
+      try {
+        if (String(verifyCtfNumericAttestation(numeric, oracleSigs)) !== reported)
+          throw new Error('mint condition result differs from the signed number')
+      } catch {
+        return { status: 'unverified', reportedOutcome: reported, reason: 'invalid' }
+      }
+      const [{ digit_sigs }] = oracleSigs as NumericOracleWitness['oracle_sigs']
+      return {
+        status: 'resolved',
+        attestedOutcome: reported,
+        oracleWitness: {
+          oracle_sigs: [{ oracle_pubkey: numeric.oraclePublicKey, digit_sigs: [...digit_sigs] }],
+        },
+      }
+    },
+  )
+  return {
+    conditionId: numeric.conditionId,
+    numeric,
+    maturityEpoch: numeric.eventMaturityEpoch,
+    state,
+  }
+}
+
+function mintAttestationState<Witness>(
+  info: Record<string, unknown>,
+  recorded: (attestation: Record<string, unknown>) => ConditionResolutionState<Witness>,
+): ConditionResolutionState<Witness> {
   // NUT-CTF omits the attestation object until the mint records a result.
-  if (info.attestation === undefined || info.attestation === null)
-    return { ...base, state: { status: 'pending' } }
+  if (info.attestation === undefined || info.attestation === null) return { status: 'pending' }
   if (typeof info.attestation !== 'object' || Array.isArray(info.attestation))
     throw new Error('mint condition attestation is invalid')
   const attestation = info.attestation as Record<string, unknown>
   const status = mintAttestationStatus(attestation.status)
   switch (status) {
     case 'pending':
-      return { ...base, state: { status: 'pending' } }
+      return { status: 'pending' }
     case 'expired':
     case 'violation':
-      return { ...base, state: { status: 'refused', mintStatus: status } }
+      return { status: 'refused', mintStatus: status }
     case 'attested':
-      return { ...base, state: mintRecordState(base.registeredAuthority, attestation) }
+      return recorded(attestation)
     default:
       return assertNever(status)
   }
@@ -565,13 +643,17 @@ export async function resolveConditionResult(input: {
   readonly readMintCondition: () => Promise<unknown>
   readonly submitMintAttestation: MintAttestationSubmission
   readonly relays?: OracleAttestationRelays
-}): Promise<ConditionResolution> {
-  const mint = readMintConditionResolution({
+}): Promise<ConditionResolution | NumericConditionResolution> {
+  const record = {
     condition: await input.readMintCondition(),
     mintUrl: input.mintUrl,
     conditionId: input.conditionId,
     allowInsecureLoopbackHttp: input.allowInsecureLoopbackHttp,
-  })
+  }
+  // The oracle of a numeric condition sends its result to the mint itself. No relay is read.
+  if ((record.condition as { condition_type?: unknown } | null)?.condition_type === 'numeric')
+    return readMintNumericConditionResolution(record)
+  const mint = readMintConditionResolution(record)
   const state = mint.state
   switch (state.status) {
     case 'resolved':

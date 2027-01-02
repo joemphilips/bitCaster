@@ -1,3 +1,11 @@
+import { NUMERIC_MARKET_DIVISIBILITY } from './marketUnits.ts'
+
+/**
+ * A numeric market accepts an order only while its authorization is valid for
+ * 60 more seconds at the receipt. 15 seconds are for the delivery and the clocks.
+ */
+export const NUMERIC_ORDER_SEND_MARGIN_SECONDS = 75
+
 /** This wait policy does not establish rejection or authorize custody release. */
 export interface OrderQuotesRefreshingProgress {
   attempt: number
@@ -5,7 +13,16 @@ export interface OrderQuotesRefreshingProgress {
 }
 
 export interface OrderQuoteRefreshRetryOptions {
+  /** The expiry of the prepared authorization, not the configured lifetime. */
   authorizationExpiresAtUnixSeconds: number
+  /**
+   * The divisibility of the market. With 1,000,000, a numeric market, no
+   * attempt starts in the last 75 seconds of the authorization.
+   */
+  divisibility?: number
+  /** The monotonic end of the sends of one roll order. It includes the preparation and the previews before each retry. */
+  rollDeadline?: number
+  retryReady?: () => Promise<boolean>
   onWaiting?: (progress: OrderQuotesRefreshingProgress) => void
 }
 
@@ -60,7 +77,7 @@ function refusalCode(error: unknown): string | null {
 
 /** Timers, original expiry and attempt count bound one live submission action. */
 export async function runOrderQuoteRefreshRetry<T>(
-  submit: (signal: AbortSignal) => Promise<T>,
+  submit: (signal: AbortSignal, beforeSend?: () => void) => Promise<T>,
   isRefreshing: (error: unknown) => boolean,
   options: SubmitOrderOptions & { quoteRefreshRetry: OrderQuoteRefreshRetryOptions },
   commentDeadlineMs = Infinity,
@@ -72,17 +89,28 @@ export async function runOrderQuoteRefreshRetry<T>(
   if (!Number.isSafeInteger(authorizationMs) || authorizationMs <= 0)
     throw new Error('Order authorization expiry is invalid')
   const expiryMs = Math.min(authorizationMs, commentDeadlineMs)
+  // An attempt in flight can run until the expiry. No attempt starts after this time.
+  const lastStartMs =
+    options.quoteRefreshRetry.divisibility === NUMERIC_MARKET_DIVISIBILITY
+      ? Math.min(expiryMs, authorizationMs - NUMERIC_ORDER_SEND_MARGIN_SECONDS * 1_000)
+      : expiryMs
   const startedAt = performance.now()
   // Every stop below an attempt in flight follows only refusals that commit nothing.
+  let lastError: unknown
   let lastRefusal: string | null = null
   const stopped = (reason: 'cancelled' | 'expired' | 'budget') =>
     new OrderQuoteRefreshWaitStopped(reason, true, lastRefusal)
-  const remaining = () => Math.min(60_000 - (performance.now() - startedAt), expiryMs - Date.now())
+  const remaining = () =>
+    Math.min(
+      (options.quoteRefreshRetry.rollDeadline ?? Infinity) - performance.now(),
+      60_000 - (performance.now() - startedAt),
+      expiryMs - Date.now(),
+    )
   // Leave room for the delay before the wait, authorization and comment limits.
   const stop = (reservedMs: number) => {
     if (options.signal?.aborted) throw stopped('cancelled')
-    if (remaining() <= reservedMs)
-      throw stopped(expiryMs - Date.now() <= reservedMs ? 'expired' : 'budget')
+    if (lastStartMs - Date.now() <= reservedMs) throw stopped('expired')
+    if (remaining() <= reservedMs) throw stopped('budget')
   }
   for (let attempt = 1; attempt <= 30; attempt++) {
     stop(0)
@@ -96,7 +124,7 @@ export async function runOrderQuoteRefreshRetry<T>(
       () => controller.abort(new Error('Order request timed out')),
       attemptTimeoutMs,
     )
-    let refreshing = false
+    let checking = attempt > 1 && !!options.quoteRefreshRetry.retryReady
     try {
       return await new Promise<T>((resolve, reject) => {
         const aborted = () => reject(controller.signal.reason)
@@ -104,26 +132,34 @@ export async function runOrderQuoteRefreshRetry<T>(
         if (controller.signal.aborted) aborted()
         else
           Promise.resolve()
-            .then(() => {
+            .then(async () => {
+              const check = options.quoteRefreshRetry.retryReady
+              if (checking && check) {
+                const ready = await check()
+                checking = false
+                if (!ready) throw lastError
+                stop(0)
+              }
               controller.signal.throwIfAborted()
-              return submit(controller.signal)
+              return submit(controller.signal, () => stop(0))
             })
             .then(resolve, reject)
             .finally(() => controller.signal.removeEventListener('abort', aborted))
       })
     } catch (error) {
+      if (checking) throw Object.assign(stopped('cancelled'), { cause: error })
       // A cancel during an attempt leaves that attempt's result unknown.
       if (options.signal?.aborted)
         throw new OrderQuoteRefreshWaitStopped('cancelled', false, lastRefusal)
       // A timeout is ambiguous even if a late transport yields a readiness error.
       if (controller.signal.aborted || !isRefreshing(error)) throw error
-      refreshing = true
+      lastError = error
       lastRefusal = refusalCode(error)
     } finally {
       clearTimeout(timer)
       options.signal?.removeEventListener('abort', abort)
     }
-    if (!refreshing || attempt === 30) throw stopped('budget')
+    if (attempt === 30) throw stopped('budget')
     const delayMs = attempt === 1 ? 1_000 : 2_000
     stop(delayMs)
     options.quoteRefreshRetry.onWaiting?.({

@@ -76,3 +76,72 @@ export function listenForBrowserCtfRangeRecoveryWake(
   window.addEventListener(BROWSER_CTF_RANGE_RECOVERY_WAKE_EVENT, onWake);
   return () => window.removeEventListener(BROWSER_CTF_RANGE_RECOVERY_WAKE_EVENT, onWake);
 }
+
+/** Only foreground attempts publish. Recovery passes schedule their own retries. */
+export async function wakeOnUnfinished<T>(
+  scopeId: string,
+  attempt: Promise<T>,
+  pending?: (result: T) => boolean,
+): Promise<T> {
+  let unfinished = true;
+  try {
+    const result = await attempt;
+    unfinished = pending?.(result) ?? false;
+    return result;
+  } finally {
+    if (unfinished) publishBrowserCtfRangeRecoveryWake({ scopeId });
+  }
+}
+
+export const RECOVERY_RETRY_MS = 15_000;
+/** A longer time would make the timer run at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+export function startWalletRecoveryLoop(
+  scopeId: string,
+  pass: (current: () => boolean) => Promise<number | null>,
+  isCurrent: () => boolean = () => true,
+): () => void {
+  let stopped = false;
+  let running = false;
+  let rerun = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let dueAt = 0;
+
+  const current = () => !stopped && isCurrent();
+  const run = async () => {
+    if (!current()) return;
+    if (running) {
+      rerun = true;
+      return;
+    }
+    running = true;
+    do {
+      rerun = false;
+      const wait = await pass(current).catch(() => RECOVERY_RETRY_MS);
+      if (!current()) break;
+      const delay = wait === null ? null : Math.min(wait, MAX_TIMER_MS);
+      if (delay === null) {
+        clearTimeout(timer);
+        timer = undefined;
+      } else if (timer === undefined || Date.now() + delay < dueAt) {
+        clearTimeout(timer);
+        dueAt = Date.now() + delay;
+        timer = setTimeout(() => {
+          timer = undefined;
+          void run();
+        }, delay);
+      }
+    } while (rerun);
+    running = false;
+  };
+  const stopWake = listenForBrowserCtfRangeRecoveryWake(scopeId, run);
+  window.addEventListener("online", run);
+  void run();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    stopWake();
+    window.removeEventListener("online", run);
+  };
+}

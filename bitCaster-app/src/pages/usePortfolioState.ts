@@ -2,6 +2,7 @@ import { createDisplayResyncRepair } from "@bitcaster/client-sdk/displayResync";
 import { PortfolioReadBudget } from "@bitcaster/client-sdk/engineClient";
 import { useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { useTranslation } from "react-i18next";
 import {
   db,
   getCanonicalCurrentProofs,
@@ -18,6 +19,9 @@ import { readFunderSharePayouts } from "@/lib/browserFunderShare";
 import { readOnchainWithdrawals } from "@/lib/browserDurableWalletMelt";
 import { safeHostname } from "@/lib/url";
 import { canonicalizeOutcomeSet } from "@bitcaster/client-sdk/outcomeSets";
+import { ctfNumericPayout } from "@bitcaster/client-sdk/ctfNumericPayout";
+import { futuresTitle, hasNextMarket } from "@/lib/numericMarket";
+import { normalizeUrl } from "@/lib/url";
 import { createAuthenticatedBrowserEngineClient, type MarketCatalogueEntry } from "@/lib/markets";
 import {
   activeBrowserWalletScopeId,
@@ -38,7 +42,6 @@ import type {
   PLChartData,
   PLChartDataPoint,
   PortfolioStats,
-  UserProfile,
   Position,
   Fund,
   ActivityDisplayItem,
@@ -52,6 +55,7 @@ import { assertNever } from "@/lib/enumDiscipline";
 import { deriveDurableCustodyScopeId } from "@bitcaster/client-sdk/durableCustody";
 import {
   classifyHeldPosition,
+  numericResultAt as resultAt,
   summarizeHeldPositions,
 } from "@bitcaster/client-sdk/heldPositionStatus";
 import type {
@@ -132,7 +136,6 @@ interface PortfolioState {
   walletState: WalletState;
   baseCurrency: BaseCurrency;
   selectedTimeRange: PLTimeSelector;
-  profile: UserProfile;
   plChartData: PLChartData;
   /** Only the chart waits: the history of the selected range is loading. */
   plChartLoading: boolean;
@@ -147,8 +150,6 @@ interface PortfolioState {
 }
 
 const EMPTY_PL_CHART_DATA: PLChartData = { "1D": [], "1W": [], "1M": [], ALL: [] };
-
-const DEFAULT_PROFILE: UserProfile = { displayName: "", avatarUrl: null, bio: "" };
 
 export function computeStats(positions: Position[], funds: Fund[]): PortfolioStats {
   const activePositions = positions.filter((p) => p.status === "active");
@@ -216,17 +217,36 @@ function outcomeDisplayColor(
   return typeof color === "string" ? color : undefined;
 }
 
+function numericEnd(status: MarketCatalogueEntry["numericStatus"]) {
+  if (!status?.end && status?.resultValue == null) return null;
+  return status.end?.reason === "knock-out" ? ("early" as const) : ("on-time" as const);
+}
+
 export function enrichPositionWithCatalogue(
   position: Position,
   market: MarketCatalogueEntry | undefined,
 ): Position {
   const outcomeCollection = position.outcomeId ?? position.outcomeLabel ?? "";
+  const { numeric, numericStatus } = market ?? {};
   return {
     ...position,
     marketTitle: market?.title ?? position.marketTitle,
     marketImageUrl: market?.thumbnailUrl ?? position.marketImageUrl,
     side: positionSide(outcomeCollection, market),
     outcomeColor: outcomeDisplayColor(outcomeCollection, market),
+    ...(market &&
+      numeric && {
+        futures: {
+          facts: numeric,
+          ended: numericEnd(numericStatus),
+          next:
+            !!numericStatus &&
+            hasNextMarket(market.conditionId, {
+              ...numericStatus,
+              result: numericStatus.resultValue,
+            }),
+        },
+      }),
   };
 }
 
@@ -302,7 +322,6 @@ function localMonitoringAssetIdentity(
   try {
     if (
       selected.length >= market.outcomes.length ||
-      canonicalizeOutcomeSet(selected) !== position.outcomeCollection ||
       !selected.every((outcome) => market.outcomes.includes(outcome))
     )
       return null;
@@ -316,7 +335,7 @@ function localMonitoringAssetIdentity(
       outcomeUniverseDigest: computeAssetMonitoringOutcomeUniverseDigest(
         [...market.outcomes].sort(),
       ),
-      internalOutcomeSetId: position.outcomeCollection,
+      internalOutcomeSetId: canonicalizeOutcomeSet(selected),
     };
     return canonicalMonitoringAssetIdentity(asset);
   } catch {
@@ -559,6 +578,7 @@ export function usePortfolioState(): PortfolioState & {
   loadMoreAssets: () => void;
   dismissAssetPageError: () => void;
 } {
+  const { t } = useTranslation();
   const [baseCurrency] = useState<BaseCurrency>("BTC");
   const [selectedTimeRange, setSelectedTimeRange] = useState<PLTimeSelector>("ALL");
   // A portfolio read takes the range selected when it starts. A range change
@@ -630,14 +650,6 @@ export function usePortfolioState(): PortfolioState & {
 
   const nostrProfile = useSettingsStore((s) => s.nostrProfile);
   const connectionStatus = useSettingsStore((s) => s.signerConnectionStatus);
-  const profile: UserProfile = useMemo(() => {
-    if (connectionStatus !== "connected" || !nostrProfile) return DEFAULT_PROFILE;
-    return {
-      displayName: nostrProfile.displayName,
-      avatarUrl: nostrProfile.avatar || null,
-      bio: nostrProfile.bio,
-    };
-  }, [connectionStatus, nostrProfile]);
 
   const activityItems = useActivityLogStore((s) => s.items);
   const [createdMarkets] = useState<CreatedMarket[]>([]);
@@ -646,6 +658,7 @@ export function usePortfolioState(): PortfolioState & {
   const storeMints = useWalletStore((s) => s.mints);
   const walletMnemonic = useWalletStore((s) => s.mnemonic);
   const walletAccount = useWalletStore((s) => s.pairedPubkey);
+  const activeMint = useWalletStore((s) => normalizeUrl(s.activeMintUrl ?? ""));
   const walletState: WalletState = walletMnemonic ? "ready" : "none";
   const walletId = useMemo(() => browserWalletIdFromMnemonic(walletMnemonic), [walletMnemonic]);
   const walletScopeId = useMemo(
@@ -1192,6 +1205,8 @@ export function usePortfolioState(): PortfolioState & {
           const divisibility = parseMarketDivisibility(market?.divisibility);
           // Closure alone does not prove a loss. Only mint classification or an
           // attested outcome can classify this display row.
+          const numeric = market?.numeric;
+          const numericStatus = market?.numericStatus;
           const classification = classifyHeldPosition(entry, market);
           const historyOnly = classification.result === "history";
           const isClosed = classification.closed;
@@ -1199,7 +1214,16 @@ export function usePortfolioState(): PortfolioState & {
           const isLoser = classification.result === "loser";
           const isPending = classification.result === "pending";
           const status = isClosed ? "closed" : "active";
-          const currentValueMsat = isClosed && isWinner ? classification.claimableAmount : 0;
+          // Before its result, a numeric token has the value of the index.
+          const index =
+            isWinner || isLoser
+              ? null
+              : resultAt(numeric, numericStatus?.end?.print?.index ?? numericStatus?.index?.value);
+          const currentValueMsat = index
+            ? Number(ctfNumericPayout(entry.outcomeCollection, BigInt(entry.amount), index))
+            : isClosed && isWinner
+              ? classification.claimableAmount
+              : 0;
           const position: Position = {
             id: JSON.stringify([
               entry.mintUrl,
@@ -1219,7 +1243,7 @@ export function usePortfolioState(): PortfolioState & {
             retainedUnverifiedAmountSubunits: entry.retainedUnverifiedAmount,
             claimRecoveryPending: entry.claimRecoveryPending,
             removalPending: entry.removalPending,
-            canDiscard: !historyOnly && isLoser,
+            canDiscard: !numeric && !historyOnly && isLoser,
             monitoringAssetIdentity: localMonitoringAssetIdentity(entry, market) ?? undefined,
             baseAsset: entry.baseAsset,
             divisibility: divisibility ?? undefined,
@@ -1229,7 +1253,8 @@ export function usePortfolioState(): PortfolioState & {
             // authoritative attestation or the exact display-only asset monitor
             // supplies one. Face amount is not a current value and must not enter
             // portfolio totals.
-            valueKnown: !historyOnly && divisibility !== null && isClosed && !isPending,
+            valueKnown:
+              !historyOnly && divisibility !== null && (index !== null || (isClosed && !isPending)),
             status,
             isWinner,
             isLoser,
@@ -1411,13 +1436,24 @@ export function usePortfolioState(): PortfolioState & {
     walletState,
     baseCurrency,
     selectedTimeRange,
-    profile,
     plChartData,
     plChartLoading:
       chartShown && !retainingDisplay && rangeHistory === undefined && monitoringError === null,
     stats: { ...stats, predictionsCount: visiblePositions.length },
     recordCashOut,
-    positions: visiblePositions,
+    positions: visiblePositions.map((position) =>
+      position.futures
+        ? {
+            ...position,
+            marketTitle: futuresTitle(position.futures.facts, t) ?? position.marketTitle,
+            futures: {
+              ...position.futures,
+              // A move uses the mint that is active now.
+              next: position.futures.next && normalizeUrl(position.mintUrl ?? "") === activeMint,
+            },
+          }
+        : position,
+    ),
     funds,
     activity: displayedActivity,
     createdMarkets,

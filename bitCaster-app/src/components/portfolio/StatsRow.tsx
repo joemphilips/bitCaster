@@ -7,6 +7,8 @@ import { LoaderCircle } from "lucide-react";
 
 interface StatsRowProps {
   stats: PortfolioStats;
+  /** The sats that the wallet can spend now, in msat. Null is not known. Undefined shows no card. */
+  spendableMsat?: number | null;
   /** A seed restore runs or failed, so the total is not known. */
   positionsRestoring?: boolean;
   /**
@@ -29,7 +31,7 @@ function StatCard({
 }) {
   const { t } = useTranslation();
   return (
-    <div className={`flex-1 text-center py-3 border-slate-200 dark:border-slate-700 ${className}`}>
+    <div className={`flex-1 text-center py-3 border-slate-200 dark:border-white/10 ${className}`}>
       <div className="flex items-center justify-center gap-2 text-lg font-bold font-mono text-slate-900 dark:text-white">
         {value}
         {loading && (
@@ -86,6 +88,7 @@ export function shownTotalValueKnown(
 
 export function StatsRow({
   stats,
+  spendableMsat,
   positionsRestoring = false,
   zeroUnknown = positionsRestoring,
 }: StatsRowProps) {
@@ -96,9 +99,28 @@ export function StatsRow({
     zeroUnknown && totalsAreZero(stats.positionsValueByUnit, stats.positionsValueMsat)
       ? false
       : stats.positionsValueKnown;
+  const spendable = spendableMsat !== undefined;
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
+    <div
+      className={`grid grid-cols-2 border-y border-slate-200 dark:border-white/10 ${
+        spendable ? "sm:grid-cols-4" : "sm:grid-cols-3"
+      }`}
+    >
+      {/* The sats to trade with. The total also counts the positions. */}
+      {spendable && (
+        <StatCard
+          label={t("portfolio.balance")}
+          value={
+            spendableMsat === null ? (
+              "—"
+            ) : (
+              <InlineAmount amountSubunits={spendableMsat} baseAsset="sat" />
+            )
+          }
+        />
+      )}
       <StatCard
+        className={spendable ? "border-l" : ""}
         label={t("portfolio.totalValue")}
         loading={stats.totalValueLoading}
         value={formatTotals(
@@ -108,7 +130,7 @@ export function StatsRow({
         )}
       />
       <StatCard
-        className="border-l"
+        className={spendable ? "border-t sm:border-l sm:border-t-0" : "border-l"}
         label={t("portfolio.positionsValue")}
         loading={stats.positionsValueLoading}
         value={formatTotals(
@@ -118,7 +140,11 @@ export function StatsRow({
         )}
       />
       <StatCard
-        className="col-span-2 border-t sm:col-span-1 sm:border-t-0 sm:border-l"
+        className={
+          spendable
+            ? "border-l border-t sm:border-t-0"
+            : "col-span-2 border-t sm:col-span-1 sm:border-t-0 sm:border-l"
+        }
         label={t("portfolio.predictions")}
         value={
           zeroUnknown && stats.predictionsCount === 0 ? "—" : stats.predictionsCount.toString()

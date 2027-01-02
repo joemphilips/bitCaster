@@ -1,3 +1,5 @@
+import { isNumericPage } from './numericMarket.ts'
+import { deserializeCashuOutput } from './cashuProofAdmission.ts'
 // Exact persisted wallet-operation contract re-authored from 7e1385c with
 // wallet-scope and fail-closed authority corrections from f1cb65b/b683120.
 import {
@@ -37,6 +39,7 @@ import {
   decodeDurableSeedDerivedOutputPlan,
   type DurableSeedDerivedOutputPlan,
 } from './durableSeedDerivedOutputs.ts'
+import { classifyCashuMintFailure } from './mintRefusal.ts'
 import { classifyExactInputStates } from './exactInputStates.ts'
 import {
   addDurableWalletProofTransitionMetadata,
@@ -110,6 +113,7 @@ export type DurableFunderShareOperation = DurableWalletCommon & {
   preview: {
     walletId: WalletId
     accountSubject: string
+    page?: number
     conditionId: string
     amountMsat: number
     plan: DurableSeedDerivedOutputPlan
@@ -212,7 +216,7 @@ export interface DurableWalletSendOperationStore {
 export interface DurableWalletReceiveExecutionInput {
   readonly mode: 'execute' | 'recover'
   /** Ordinary imports can end when one spent input rules out the swap. Reclaims keep the rest. */
-  readonly allowPartlySpent?: boolean
+  readonly settle?: 'receive' | 'reclaim'
   readonly operationId: string
   readonly store: DurableWalletReceiveOperationStore
   readonly wallet: {
@@ -273,12 +277,39 @@ export type DurableWalletSendExecutionResult =
     }
   | { readonly state: 'nonterminal'; readonly keep: readonly []; readonly send: readonly [] }
 
+/** `keyset-changed`: the mint can never accept the saved swap, for example after a new keyset. */
+export type ReceiveAbortReason = 'recipient-spent' | 'partly-spent' | 'keyset-changed'
+
+/** Refusals that no later submission of the same swap can change while its inputs are unspent. */
+const FINAL_RECEIVE_REFUSAL_CODES: ReadonlySet<number> = new Set([
+  10001, // token not verified
+  11005, // transaction unbalanced: the mint changed its fee
+  11014, // too many inputs
+  11015, // too many outputs
+  12002, // keyset inactive
+  12003, // keyset expired
+  20008, // witness missing or invalid
+])
+
 export type DurableWalletReceiveExecutionResult =
   | { readonly state: 'completed' | 'external-applied'; readonly proofs: Proof[] }
-  /** Every exact input was spent and authenticated recovery returned no planned output. */
-  | { readonly state: 'recipient-spent'; readonly proofs: readonly [] }
-  | { readonly state: 'partly-spent'; readonly proofs: readonly [] }
+  | { readonly state: 'recipient-spent'; readonly proofs: readonly []; readonly cause?: unknown }
+  | { readonly state: 'keyset-changed'; readonly proofs: readonly []; readonly cause?: unknown }
+  | {
+      readonly state: 'partly-spent'
+      readonly proofs: readonly []
+      readonly cause?: unknown
+      readonly unspent?: readonly DurableWalletProof[]
+    }
   | { readonly state: 'nonterminal'; readonly proofs: readonly [] }
+
+export function isReceiveAbort(result: DurableWalletReceiveExecutionResult) {
+  return (
+    result.state === 'recipient-spent' ||
+    result.state === 'partly-spent' ||
+    result.state === 'keyset-changed'
+  )
+}
 
 export type DurableWalletMintExecutionResult =
   | { readonly state: 'completed' | 'external-applied'; readonly proofs: Proof[] }
@@ -365,7 +396,9 @@ function decodeFunderShareOperation(
   operation: Record<string, unknown>,
   preview: Record<string, unknown>,
 ): DurableFunderShareOperation {
-  exactKeys(preview, ['walletId', 'accountSubject', 'conditionId', 'amountMsat', 'plan'])
+  const fields = ['walletId', 'accountSubject', 'conditionId', 'amountMsat', 'plan']
+  if (isNumericPage(preview.page)) fields.push('page')
+  exactKeys(preview, fields)
   decodeDurableCustodyWalletId(preview.walletId)
   const { accountSubject, conditionId, amountMsat } = preview
   const plan = decodeDurableSeedDerivedOutputPlan(preview.plan)
@@ -398,6 +431,7 @@ function decodeFunderShareOperation(
     !/^[0-9a-f]{64}$/.test(accountSubject) ||
     typeof conditionId !== 'string' ||
     !/^[0-9a-f]{1,128}$/.test(conditionId) ||
+    (preview.page !== undefined && conditionId.length !== 64) ||
     !Number.isSafeInteger(amountMsat) ||
     amountMsat !== total ||
     operation.operationId !== funderShareOperationId(operation.mintUrl, preview)
@@ -465,7 +499,7 @@ export function toDurableCustodyProofOperationInput(
       const receive =
         operation.kind === 'funder-share'
           ? operation.preview.plan.outputs.map((o) =>
-              toCustodyOutput(serializeOutput(OutputData.deserialize(o))),
+              toCustodyOutput(serializeOutput(deserializeCashuOutput(o))),
             )
           : operation.preview.outputData.map(toCustodyOutput)
       const outputs = { receive }
@@ -1276,22 +1310,44 @@ export async function runDurableWalletReceiveOperation(
   const terminal = terminalReceiveResult(snapshot)
   if (terminal !== null) return terminal
   if (input.mode === 'execute') return submitPersistedReceive(input, snapshot.operation)
-  const inputs = snapshot.operation.preview.inputs
-  const states = await input.wallet.checkProofsStates(
-    inputs.map(({ id, secret }) => ({ id, secret })),
-  )
+  return checkReceive(input, snapshot.operation)
+}
+
+async function checkReceive(
+  input: DurableWalletReceiveExecutionInput,
+  operation: DurableWalletReceiveOperation,
+  refusalCode?: number,
+): Promise<DurableWalletReceiveExecutionResult> {
+  const inputs = operation.preview.inputs
+  let states: readonly ProofState[]
+  try {
+    states = await input.wallet.checkProofsStates(inputs.map(({ id, secret }) => ({ id, secret })))
+  } catch (error) {
+    if (refusalCode === undefined) throw error
+    return { state: 'nonterminal', proofs: [] }
+  }
   const classification = classifyExactInputStates(inputs, states)
   switch (classification.kind) {
     case 'spent':
-      return recoverSpentReceive(input, snapshot.operation, 'recipient-spent')
+      return recoverSpentReceive(input, operation, 'recipient-spent')
     case 'unspent':
-      return submitPersistedReceive(input, snapshot.operation)
+      if (refusalCode === undefined) return submitPersistedReceive(input, operation)
+      if (FINAL_RECEIVE_REFUSAL_CODES.has(refusalCode))
+        return recoverSpentReceive(input, operation, 'keyset-changed')
+      return { state: 'nonterminal', proofs: [] }
     case 'mismatch':
       throw new Error('durable wallet receive proof-state response is foreign or incomplete')
     case 'mixed':
     case 'pending':
-      if (input.allowPartlySpent === true && states.some(({ state }) => state === 'SPENT'))
-        return recoverSpentReceive(input, snapshot.operation, 'partly-spent')
+      if (classification.kind === 'mixed' && input.settle === 'reclaim') {
+        const result = await recoverSpentReceive(input, operation, 'partly-spent')
+        return result.state === 'partly-spent'
+          ? { ...result, unspent: inputs.filter((_, i) => classification.states[i] === 'UNSPENT') }
+          : result
+      }
+
+      if (input.settle === 'receive' && states.some(({ state }) => state === 'SPENT'))
+        return recoverSpentReceive(input, operation, 'partly-spent')
       return { state: 'nonterminal', proofs: [] }
     case 'unknown-state':
       return { state: 'nonterminal', proofs: [] }
@@ -1302,7 +1358,7 @@ export async function runDurableWalletReceiveOperation(
 async function recoverSpentReceive(
   input: DurableWalletReceiveExecutionInput,
   operation: DurableWalletReceiveOperation,
-  emptyState: 'recipient-spent' | 'partly-spent',
+  emptyState: ReceiveAbortReason,
 ): Promise<DurableWalletReceiveExecutionResult> {
   let restored: Readonly<Record<string, readonly Proof[]>>
   let receive: Proof[]
@@ -1313,7 +1369,7 @@ async function recoverSpentReceive(
     })
     if (isExactEmptyReceiveResult(restored)) return { state: emptyState, proofs: [] }
     // Signed outputs conflict with a partial spend. Wait for a consistent reading.
-    if (emptyState === 'partly-spent') return { state: 'nonterminal', proofs: [] }
+    if (emptyState !== 'recipient-spent') return { state: 'nonterminal', proofs: [] }
     receive = verifyDurableWalletReceiveResult(operation, restored)
   } catch {
     // Transport, malformed, and partial restore evidence retain the operation for retry.
@@ -1387,6 +1443,22 @@ async function submitPersistedReceive(
   input: DurableWalletReceiveExecutionInput,
   operation: DurableWalletReceiveOperation,
 ): Promise<DurableWalletReceiveExecutionResult> {
+  try {
+    const result = await swapReceive(input, operation)
+    return persistExactReceiveResult(input.store, operation, result)
+  } catch (cause) {
+    const failure = classifyCashuMintFailure(cause)
+    if (!input.settle || failure.kind !== 'refusal') throw cause
+    const checked = await checkReceive(input, operation, failure.code)
+    if (checked.state === 'nonterminal') throw cause
+    return isReceiveAbort(checked) ? { ...checked, cause } : checked
+  }
+}
+
+async function swapReceive(
+  input: DurableWalletReceiveExecutionInput,
+  operation: DurableWalletReceiveOperation,
+) {
   if (operation.asset === 'conditional') {
     if (input.wallet.completeConditionalSwap === undefined) {
       throw new Error('durable conditional wallet receive is unavailable')
@@ -1397,13 +1469,13 @@ async function submitPersistedReceive(
     if (Object.keys(result).length !== 1 || !Array.isArray(result.receive)) {
       throw new Error('durable conditional wallet receive result has foreign groups')
     }
-    return persistExactReceiveResult(input.store, operation, result)
+    return result
   }
   const result = await input.wallet.completeSwap(hydrateDurableWalletReceivePreview(operation))
   if (result.send.length !== 0) {
     throw new Error('durable wallet receive mint result contains a foreign send group')
   }
-  return persistExactReceiveResult(input.store, operation, { receive: result.keep })
+  return { receive: result.keep }
 }
 
 async function persistExactReceiveResult(

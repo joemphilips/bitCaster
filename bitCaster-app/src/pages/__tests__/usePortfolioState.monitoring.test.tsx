@@ -43,7 +43,6 @@ const mocks = vi.hoisted(() => ({
   signerRevision: 0,
   // The portfolio read is signed, so most cases run with a connected signer.
   connectionStatus: "connected" as "connected" | "connecting" | "disconnected",
-  profile: null as import("@/types/settings").NostrProfile | null,
 }));
 
 const monitoredConditionId = "b".repeat(64);
@@ -115,7 +114,7 @@ vi.mock("@/stores/wallet", () => ({
 }));
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (state: object) => unknown) =>
-    selector({ nostrProfile: mocks.profile, signerConnectionStatus: mocks.connectionStatus }),
+    selector({ nostrProfile: null, signerConnectionStatus: mocks.connectionStatus }),
 }));
 vi.mock("@/stores/activity-log", () => ({
   useActivityLogStore: (selector: (state: object) => unknown) =>
@@ -391,9 +390,11 @@ function canonicalConditionalCustody(
 function stubCatalogue({
   failedBatchStart,
   closedConditionId,
+  outcomes = ["NO", "YES"],
 }: {
   failedBatchStart?: string;
   closedConditionId: string;
+  outcomes?: string[];
 }) {
   const requests: Array<{
     conditionIds: string[];
@@ -415,7 +416,7 @@ function stubCatalogue({
         JSON.stringify({
           markets: requestedIds.map((conditionId) => ({
             conditionId,
-            outcomes: ["NO", "YES"],
+            outcomes,
             divisibility: 1_000,
             state: conditionId === closedConditionId ? "closed" : "open",
             finalOutcome: conditionId === closedConditionId ? "YES" : null,
@@ -600,38 +601,9 @@ describe("usePortfolioState monitoring facade", () => {
     expect(result.current.stats.predictionsCount).toBe(1);
   });
 
-  it("shows profile metadata only for a runtime-authorized signer and keeps the description", async () => {
-    mocks.getPortfolio.mockResolvedValue(completePortfolioResponse());
-    mocks.profile = {
-      pubkey: "a".repeat(64),
-      displayName: "Researcher",
-      avatar: "https://example.test/avatar.png",
-      bio: "Independent research",
-      nip05: "",
-      nip05verified: false,
-    };
-    mocks.connectionStatus = "disconnected";
-    const view = renderHook(() => usePortfolioState());
-    expect(view.result.current.profile.displayName).toBe("");
-    mocks.connectionStatus = "connecting";
-    view.rerender();
-    expect(view.result.current.profile.displayName).toBe("");
-    mocks.connectionStatus = "connected";
-    view.rerender();
-    expect(view.result.current.profile).toEqual({
-      displayName: "Researcher",
-      avatarUrl: "https://example.test/avatar.png",
-      bio: "Independent research",
-    });
-    mocks.connectionStatus = "disconnected";
-    view.rerender();
-    expect(view.result.current.profile.displayName).toBe("");
-  });
-
   afterEach(() => {
     Object.assign(portfolioReadBudget, new PortfolioReadBudget());
     mocks.connectionStatus = "connected";
-    mocks.profile = null;
     vi.useRealTimers();
     vi.unstubAllGlobals();
     mocks.getPortfolio.mockReset();
@@ -1040,6 +1012,27 @@ describe("usePortfolioState monitoring facade", () => {
       });
     },
   );
+
+  it("finds the value of a collection that the mint lists in the order of the market", async () => {
+    const conditionId = conditionIdFor(0);
+    mocks.readCustody.mockResolvedValue([canonicalConditionalCustody(conditionId, "C|A")]);
+    stubCatalogue({ closedConditionId: "", outcomes: ["C", "A", "B"] });
+
+    const [position] = await localPositionsAfterMonitoringFailure();
+
+    expect(position!.monitoringAssetIdentity).toBe(
+      canonicalMonitoringAssetIdentity({
+        kind: "conditional",
+        canonicalMintUrl: "https://mint.example",
+        cashuUnit: "msat",
+        displayBaseAsset: "sat",
+        conditionId,
+        parentConditionId: rootParentConditionId,
+        outcomeUniverseDigest: computeAssetMonitoringOutcomeUniverseDigest(["A", "B", "C"]),
+        internalOutcomeSetId: "A|C",
+      }),
+    );
+  });
 
   it("keeps canonical holdings and successful sibling enrichment when a middle catalogue batch fails", async () => {
     const conditionIds = Array.from({ length: 101 }, (_, index) => conditionIdFor(index));

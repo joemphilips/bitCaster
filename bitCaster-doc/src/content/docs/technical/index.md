@@ -50,7 +50,7 @@ See [Authentication](/technical/protocol/authentication/) for the signing flow.
 
 Use the CLI as an application interface for a custom GUI or TUI, scripts,
 and trading AI agents. Commands provide JSON results for programs to consume.
-For example, `bitcaster-cli order book <market-id>` reads the public order book.
+For Predictions, `bitcaster-cli order book <market-id>` reads the public order book. For Futures prices, history, subscriptions and orders, see [Numeric trading](/technical/reference/numeric-trading/).
 Set and trust the engine URL with
 `bitcaster-cli config set --engine-url <url> --trust-engine-url`.
 See [CLI settings](#cli-settings) for the environment variables and options.
@@ -602,7 +602,7 @@ Share the returned `encoded` value. The receive identity belongs to the wallet s
 not the login signer. Request commands remain available with a disconnected signer.
 Keep configured relays and the daemon available for relay delivery.
 Read `wallet request status <request-id>` or `wallet request watch <request-id>`.
-Only `credited` confirms wallet credit. `pending` does not.
+Only `credited` confirms wallet credit. `pending` does not. `failed` is final.
 Use `wallet request recover <request-id>` for the same incomplete receipt.
 Stopping the watch does not cancel the request or receiver.
 See [Deposits, withdrawals, and mint fees](/technical/reference/payments/) for the receive workflow.
@@ -937,7 +937,7 @@ If the key changes, subscribe again. Register the new subscription with the old 
 | `GET /api/v1/account/push-registrations` | Returns active `registrations` with those three response fields, oldest first. |
 | `DELETE /api/v1/account/push-registrations/{registrationId}` | Ends only the matching active registration. An inactive ID changes nothing. |
 | `DELETE /api/v1/account/push-registrations` | Ends all registrations of this account older than the signed `created_at`. |
-| `GET /api/v1/account/notices` | Returns up to 100 `notices` from the last 30 days, newest first, without paging. |
+| `GET /api/v1/account/notices` | Returns up to 100 `notices` from the last 30 days, newest first, without paging. Set `numeric` to `exclude` (default), `include` or `only`. Notices of numeric markets have the kind `ended` or `successor` and carry `feed` and `slot`. `ended` also carries `reason`: `knock-out`, `end-date`, `outage` or null. |
 
 Use the canonical HTTPS URL of a supported push service on port 443 without user information.
 Encode the uncompressed P-256 key (`p256dh`) and the 16-byte secret (`auth`) in unpadded base64url.
@@ -1103,7 +1103,7 @@ See [Public FOK preview](/technical/architecture/trading-model/#public-fok-previ
 for read-only trade estimates, executable capacity, and separate fee calculation.
 
 The first-release server accepts only public FOK orders. The GUI and CLI submit
-FOK orders. Each public attempt uses one one-shot capability. FOK uses the book
+FOK orders. Each public attempt uses one one-shot capability. Numeric FOK orders use an oracle reading. Other FOK orders use the book
 state at admission. It commits the full requested quantity or cancels the
 complete request. Public FAK, GTC, GTD, continuation, and residual
 reauthorization are not available.
@@ -1175,7 +1175,7 @@ After a confirmed settlement, an owner-filtered
 `SettlementGroupStateChanged` update can refresh the active portfolio. This
 best-effort display update does not prove custody or authorize spending.
 
-For price and closure updates, invoke `SetPortfolioValuationSubscriptions`
+For Futures, use `JoinNumericMarket`. For price and closure updates in Predictions, invoke `SetPortfolioValuationSubscriptions`
 on the market hub with the desired condition IDs. This replaces the set for
 that connection. It accepts at most 200 entries, including duplicates.
 Use exact condition IDs from the API. An empty array removes the subscriptions.

@@ -335,7 +335,7 @@ test('paid native mint invoice outputs can fund a retained-input melt', async ()
     const quoteStates = new Map<string, 'UNPAID' | 'PAID'>([])
     const quoteOutputs = new Map<string, OutputData>()
     const mintWallet = {
-      mint: { mintUrl: MINT_URL },
+      mint: { mintUrl: MINT_URL, restore: async () => ({ outputs: [] }) },
       async loadMint() {},
       async createMintQuoteBolt11(amountMsat: number) {
         const quote = 'invoice-funded-melt-source'
@@ -399,6 +399,7 @@ test('paid native mint invoice outputs can fund a retained-input melt', async ()
       },
     }
     const mintQuotes = new NativeBolt11MintQuoteCoordinator({
+      seed: Buffer.alloc(64, 0x31),
       directory: fixture.directory,
       getFence: () => fixture.fence,
       walletFor: async (_mintUrl, _unit, source) => ({

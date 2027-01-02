@@ -10,9 +10,7 @@ COPY cashu-ts/package.json cashu-ts/package.json
 COPY cashu-ts/lib cashu-ts/lib
 RUN npm install --no-save --omit=dev --ignore-scripts ./cashu-ts
 
-COPY bitcaster-client-sdk/src/ctfRegistration.ts bitcaster-client-sdk/src/ctfRegistration.ts
-COPY bitcaster-client-sdk/src/outcomeSets.ts bitcaster-client-sdk/src/outcomeSets.ts
-COPY bitcaster-client-sdk/src/proofSelection.ts bitcaster-client-sdk/src/proofSelection.ts
+COPY bitcaster-client-sdk/src bitcaster-client-sdk/src
 COPY bitcaster-daemon/scripts/register-condition.ts bitcaster-daemon/scripts/register-condition.ts
 COPY tools/seed-conditions/seed.sh /usr/local/bin/seed.sh
 RUN chmod +x /usr/local/bin/seed.sh

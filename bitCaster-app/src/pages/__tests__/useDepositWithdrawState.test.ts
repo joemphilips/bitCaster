@@ -24,7 +24,7 @@ import {
   createAmountlessCashuPaymentRequest,
   derivePaymentRequestReceiveKeyPair,
 } from "@bitcaster/client-sdk/paymentRequest";
-import { WalletUserError } from "@/lib/walletOperationError";
+import { WalletInputFeeChangedError, WalletUserError } from "@/lib/walletOperationError";
 import {
   Amount,
   getEncodedTokenV4,
@@ -1396,7 +1396,9 @@ describe("useDepositWithdrawState", () => {
       act(() => result.current.onNumpadPress("5"));
       await act(async () => result.current.onSendEcash());
 
-      expect(result.current.error).toBe("The balance on this mint is too low for this amount.");
+      expect(result.current.error).toBe(
+        "The balance on this mint is too low for this amount and the mint fee. Use a smaller amount or deposit more.",
+      );
       expect(useActivityLogStore.getState().items).toEqual([]);
     });
 
@@ -1507,7 +1509,10 @@ describe("useDepositWithdrawState", () => {
         "The mint refused this payment. Nothing was paid. The funds stay in your wallet.",
       ],
       // Raw error text is not shown.
-      ["error", "The wallet operation could not start. Try again."],
+      [
+        "error",
+        "We could not confirm that this finished. Check your balance before you try again.",
+      ],
     ] as const)(
       "shows melt success only for confirmed payment: %s",
       async (outcome, expectedError) => {
@@ -1558,6 +1563,34 @@ describe("useDepositWithdrawState", () => {
         });
       },
     );
+
+    it("pays with a higher mint fee after the user confirms it", async () => {
+      const cashu = await import("@/lib/cashu");
+      vi.mocked(cashu.createMeltQuote).mockResolvedValueOnce({
+        quote: "q1",
+        amount: 1000,
+        fee_reserve: 10,
+        inputFeeMsat: 3,
+        state: "UNPAID",
+        expiry: 0,
+      } as never);
+      vi.mocked(cashu.meltProofs)
+        .mockRejectedValueOnce(new WalletInputFeeChangedError(11))
+        .mockResolvedValueOnce({ paid: true, change: [] });
+      const { result } = renderHook(() => useDepositWithdrawState("withdraw", onDismiss));
+      act(() => result.current.onSelectMethod("lightning"));
+      await act(async () => result.current.onLightningInputChange(INVOICE_10_SAT));
+      await act(async () => result.current.onContinueLightning());
+      await act(() => result.current.onConfirmMelt());
+
+      expect(result.current.error).toBe(
+        "The mint fee changed. Check the new total, then confirm again.",
+      );
+      expect(result.current.meltQuote?.inputFeeMsat).toBe(11);
+      await act(() => result.current.onConfirmMelt());
+      expect(vi.mocked(cashu.meltProofs).mock.lastCall![0].inputFeeMsat).toBe(11);
+      expect(result.current.currentView).toBe("success");
+    });
   });
 });
 

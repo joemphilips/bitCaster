@@ -1,3 +1,4 @@
+import { planCounters } from "./browserSeedCounterGuard";
 import Dexie, { liveQuery } from "dexie";
 import { useNotificationsStore } from "@/stores/notifications";
 import {
@@ -35,7 +36,6 @@ import {
   type OnchainDepositStore,
   type OnchainDepositWallet,
 } from "@bitcaster/client-sdk/onchainDeposit";
-import { createSpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   browserDurableWalletMintStore,
   captureBrowserMintPersistenceContext,
@@ -763,9 +763,8 @@ async function prepareMintOperation(
     async () => {
       context.requireCapturedProfile();
       for (let attempt = 0; attempt < PREPARATION_ATTEMPTS; attempt += 1) {
-        const transcript = createSpeculativeCounterTranscript([
-          await counters.readSnapshotInContext({ mintUrl, unit: UNIT }, pinned.id),
-        ]);
+        const target = { mintUrl, unit: UNIT };
+        const transcript = await planCounters(context.seed, counters, target, pinned, wallet.mint);
         const draft = await runtime.draftWalletFor(mintUrl, transcript.counterSource);
         context.requireCapturedProfile();
         requirePinnedMintKeyset(draft, pinned, KEYSET_LABEL);

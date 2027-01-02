@@ -199,7 +199,7 @@ describe("DurableWalletErrors", () => {
     render(<DurableWalletErrors />);
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "The mint result is uncertain. Funds recovery is pending.",
+      en.walletRecovery.errors["mint-source-uncertain"],
     );
     fireEvent.click(screen.getByRole("button", { name: "Dismiss this wallet alert" }));
 
@@ -216,18 +216,18 @@ describe("DurableWalletErrors", () => {
     "score-top-up-required",
     "score-top-up-cancelled",
     "settlement-capability-score-required",
-  ])("puts the first-trade fee help next to the %s alert", (code) => {
+  ])("puts the prepaid fee help next to the %s alert", (code) => {
     const original = mocks.page;
     mocks.page = { ...original, messages: [{ ...original.messages[0]!, code, kind: "order" }] };
     try {
       render(<DurableWalletErrors />);
 
       const alert = screen.getByRole("alert");
-      expect(alert).toHaveTextContent("first-trade fee");
+      expect(alert).toHaveTextContent("prepaid fee");
       expect(
-        within(alert).getByRole("button", { name: "About the first-trade fee" }),
+        within(alert).getByRole("button", { name: "About the prepaid fee" }),
       ).toHaveAccessibleDescription(
-        "An anti-spam fee. You usually pay it only on your first trade. See the technical docs.",
+        "An anti-spam fee. You pay it in advance, each trade uses a little of it, and it is topped up when it runs low. See the technical docs.",
       );
     } finally {
       mocks.page = original;
@@ -276,9 +276,7 @@ describe("DurableWalletErrors", () => {
 
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent(en.walletRecovery.orderFailure);
-      expect(alert).toHaveTextContent(
-        "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.",
-      );
+      expect(alert).toHaveTextContent(en.walletRecovery.fundsReleased);
       expect(alert).toHaveTextContent("Mint code: 11008");
     } finally {
       mocks.page = original;
@@ -303,6 +301,7 @@ describe("DurableWalletErrors", () => {
 
       const alert = screen.getByRole("alert");
       expect(alert).toHaveTextContent("Mint code: 11002");
+      expect(alert).toHaveTextContent(en.walletRecovery.recoveryStopped);
       fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
 
       expect(mocks.retry).toHaveBeenCalledWith({ scopeId: "scope-1", operationId: "range-1" });
@@ -312,10 +311,10 @@ describe("DurableWalletErrors", () => {
     }
   });
 
-  it("shows no first-trade fee help on another alert", () => {
+  it("shows no prepaid fee help on another alert", () => {
     render(<DurableWalletErrors />);
 
-    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About the prepaid fee" })).toBeNull();
   });
 
   // An empty row in the stack would add one more uneven gap.

@@ -7,6 +7,12 @@ import type { ClaimCelebration } from "@/types/portfolio";
 
 const DISPLAY_MS = 3000;
 
+/** The payout of a price market can be less than its cost, so it is no reason to congratulate. */
+function messageKey({ isOwnFunding, position }: ClaimCelebration): string {
+  if (isOwnFunding) return "portfolio.takeBackReturned";
+  return position.futures ? "portfolio.claimReceived" : "portfolio.claimCongratulations";
+}
+
 export function ClaimCelebrationRow({ celebration }: { celebration: ClaimCelebration }) {
   const { t } = useTranslation();
   const [now, setNow] = useState(Date.now);
@@ -26,19 +32,21 @@ export function ClaimCelebrationRow({ celebration }: { celebration: ClaimCelebra
       data-position-id={celebration.position.id}
       className="relative mb-2 overflow-hidden rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-800 dark:bg-blue-950/40"
     >
-      <div
-        data-testid="claim-confetti"
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 motion-reduce:hidden"
-      >
-        {Array.from({ length: 8 }, (_, index) => (
-          <span
-            key={index}
-            className={`absolute top-2 h-1.5 w-1 rounded-sm opacity-0 animate-[claim-confetti_900ms_ease-out_both] ${index % 2 === 0 ? "bg-amber-400" : "bg-blue-400"}`}
-            style={{ left: `${9 + index * 12}%`, animationDelay: `${index * 45}ms` }}
-          />
-        ))}
-      </div>
+      {!celebration.position.futures && (
+        <div
+          data-testid="claim-confetti"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 motion-reduce:hidden"
+        >
+          {Array.from({ length: 8 }, (_, index) => (
+            <span
+              key={index}
+              className={`absolute top-2 h-1.5 w-1 rounded-sm opacity-0 animate-[claim-confetti_900ms_ease-out_both] ${index % 2 === 0 ? "bg-amber-400" : "bg-blue-400"}`}
+              style={{ left: `${9 + index * 12}%`, animationDelay: `${index * 45}ms` }}
+            />
+          ))}
+        </div>
+      )}
       <div className="relative flex items-start gap-3 p-3">
         <Check
           aria-hidden="true"
@@ -50,11 +58,7 @@ export function ClaimCelebrationRow({ celebration }: { celebration: ClaimCelebra
           </p>
           <p role="status" className="mt-1 text-sm font-medium text-blue-900 dark:text-blue-100">
             <Trans
-              i18nKey={
-                celebration.isOwnFunding
-                  ? "portfolio.takeBackReturned"
-                  : "portfolio.claimCongratulations"
-              }
+              i18nKey={messageKey(celebration)}
               components={{
                 amount: (
                   <InlineAmount

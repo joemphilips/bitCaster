@@ -493,3 +493,28 @@ class MemoryCounterSource implements CounterSource {
     this.next = Math.max(this.next, minNext)
   }
 }
+
+test('a validated output cannot change any stored field on the same seed plan', async () => {
+  const input = { seed: SEED, keyset: KEYSET, amounts: [2] }
+  const plan = await reserveDurableSeedDerivedOutputs({
+    ...input,
+    counterSource: new MemoryCounterSource(),
+  })
+  reconstructDurableSeedDerivedOutputs({ ...input, plan })
+  const { blindedMessage } = plan.outputs[0]!
+  for (const change of [
+    { blindedMessage: { ...blindedMessage, amount: '3' } },
+    { blindedMessage: { ...blindedMessage, id: '01' + 'b'.repeat(64) } },
+    { blindedMessage: { ...blindedMessage, B_: '02' + '11'.repeat(32) } },
+    { secret: '61' },
+    { blindingFactor: '1' },
+    { ephemeralE: '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798' },
+  ]) {
+    assert.throws(() =>
+      reconstructDurableSeedDerivedOutputs({
+        ...input,
+        plan: changedOutput(plan, (output) => ({ ...output, ...change })),
+      }),
+    )
+  }
+})

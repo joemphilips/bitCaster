@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, useNavigate, useLocation } from "react-router";
+import { BrowserRouter, Routes, Route, matchPath, useNavigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import {
   AppShell,
@@ -9,41 +9,30 @@ import {
 import { SettlementProgress } from "@/components/shell/SettlementProgress";
 import { BetaNotice } from "@/components/shell/BetaNotice";
 import { PendingWalletMelts } from "@/components/shell/PendingWalletMelts";
-import { MarketsPage } from "@/pages/MarketsPage";
+import { MarketsViews } from "@/pages/MarketsViews";
 import { MarketDetailPage } from "@/pages/MarketDetailPage";
-import { PortfolioPage } from "@/pages/PortfolioPage";
+import { FuturesAssetPage } from "@/pages/FuturesAssetPage";
+import { MyPage, UserRoute } from "@/pages/MyPage";
 import { CreatorPage } from "@/pages/CreatorPage";
 import { MarketCreationPage } from "@/pages/MarketCreationPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { scheduleSettingsPreload } from "@/components/settings/settingsModule";
 import { MintDetailPage } from "@/pages/MintDetailPage";
-import { UserPage } from "@/pages/UserPage";
 import { useEffect, useRef, useState } from "react";
 import { useBookmarkSync } from "@/stores/useBookmarkSync";
 import { useFollowStore } from "@/stores/follows";
+import { useFuturesStore } from "@/stores/futures";
 import { useAccountNoticeSync } from "@/hooks/useAccountNoticeSync";
+import { useAutomaticRoll } from "@/hooks/useAutomaticRoll";
 import { useCreatorSync } from "@/stores/useCreatorSync";
 import { useActivityLogSync } from "@/stores/useActivityLogSync";
 import { useOrderSettlementLifecycle } from "@/hooks/useOrderSettlementLifecycle";
 import { useHeldPositionCloseNotifications } from "@/hooks/useHeldPositionCloseNotifications";
 import { useOnchainDepositStartCheck } from "@/hooks/useOnchainDepositStartCheck";
 import { useSettingsStore } from "@/stores/settings";
-import {
-  getWalletForMnemonicUnit,
-  useBalance,
-  useWalletStore,
-  DEFAULT_MINT_URL,
-} from "@/stores/wallet";
+import { useBalance, useWalletStore, DEFAULT_MINT_URL } from "@/stores/wallet";
 import { ToastContainer } from "@/components/ui/Toast";
-import { captureBrowserMintPersistenceContext } from "@/lib/cashu";
-import {
-  recoverBrowserDurableBolt11MintQuotesInPass,
-  watchPendingBrowserDurableBolt11MintQuotes,
-} from "@/lib/browserDurableBolt11MintQuote";
-import {
-  recoverBrowserDurableWalletMeltsInPass,
-  walletMeltRecoveryDelayMs,
-} from "@/lib/browserDurableWalletMelt";
+import { useBrowserPaymentRecovery } from "@/hooks/useBrowserPaymentRecovery";
 import { startNip17Listener, stopNip17Listener } from "@/lib/nip17-listener";
 import { effectiveRelayUrls } from "@/lib/relayDefaults";
 import { refreshMintInfoWithoutActivating, userAddAndSelectMint } from "@/lib/walletOps";
@@ -60,10 +49,10 @@ import { useConnectedSignerPubkey } from "@/hooks/useConnectedSignerPubkey";
 import { DEFAULT_MARKET_BASE_ASSET } from "@bitcaster/client-sdk/marketUnits";
 import {
   MAX_NOSTR_PROFILE_NAME_CHARACTERS,
+  parseNostrPublicKey,
   sanitizeNostrDisplayText,
 } from "@bitcaster/client-sdk/nostrProfilePage";
 import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
-import { browserWalletScopeIdFromMnemonic } from "@/lib/browserWalletProfile";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { SecretBackupDialogs } from "@/components/shared/SecretBackupDialogs";
@@ -126,12 +115,21 @@ export function ShellRoutes({
     useBalance(undefined, { baseAsset: DEFAULT_MARKET_BASE_ASSET }),
   );
 
+  // An engine without an open numeric market shows no second view.
+  const hasFutures = useFuturesStore((s) => !!s.markets?.length);
+  const onFutures = location.pathname.startsWith("/futures");
+  useEffect(() => void useFuturesStore.getState().load(), []);
+  // The route reads each form of a key, so the bar compares keys and not addresses.
+  const routeKey = matchPath("/user/:pubkey", location.pathname)?.params.pubkey;
   const navigationItems = [
     {
-      label: t("nav.markets"),
+      label: t("nav.predictions"),
       href: "/markets",
       isActive: location.pathname === "/" || location.pathname.startsWith("/markets"),
     },
+    ...(hasFutures || onFutures
+      ? [{ label: t("nav.futures"), href: "/futures", isActive: onFutures }]
+      : []),
   ];
 
   const user = {
@@ -150,6 +148,17 @@ export function ShellRoutes({
   return (
     <AppShell
       navigationItems={navigationItems}
+      onPortfolio={
+        location.pathname.startsWith("/portfolio") ||
+        // The own key opens My page.
+        (!!ownPubkey && !!routeKey && parseNostrPublicKey(routeKey) === ownPubkey)
+      }
+      // One market: the page has its own way back and its own actions at the bottom.
+      immersive={
+        /^\/(markets|futures)\/[^/]+\/?$/.test(location.pathname) ||
+        // The settings are pages behind My page, with their own way back.
+        !!matchPath("/settings", location.pathname)
+      }
       user={user}
       isLoggedIn={isLoggedIn}
       hasAccount={hasSeed || hasSigner}
@@ -179,14 +188,16 @@ export function ShellRoutes({
         />
       </ShellBanners>
       <Routes>
-        <Route path="/" element={<MarketsPage />} />
-        <Route path="/markets" element={<MarketsPage />} />
+        <Route path="/" element={<MarketsViews />} />
+        <Route path="/markets" element={<MarketsViews />} />
         <Route path="/markets/:id" element={<MarketDetailPage />} />
-        <Route path="/portfolio" element={<PortfolioPage />} />
+        <Route path="/futures" element={<MarketsViews />} />
+        <Route path="/futures/:asset" element={<FuturesAssetPage />} />
+        <Route path="/portfolio" element={<MyPage />} />
         <Route path="/creator" element={<CreatorPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/mint-details" element={<MintDetailPage />} />
-        <Route path="/user/:pubkey" element={<UserPage />} />
+        <Route path="/user/:pubkey" element={<UserRoute />} />
       </Routes>
       {logoutConfirmation && <NostrLogoutConfirmModal {...logoutConfirmation} />}
       <PushAskDialog />
@@ -197,10 +208,11 @@ export function ShellRoutes({
 function titleForPath(pathname: string): string {
   if (pathname === "/" || pathname === "/markets") return "bitCaster/All Markets";
   if (pathname.startsWith("/markets/")) return "bitCaster/Market";
-  if (pathname === "/portfolio") return "bitCaster/Portfolio";
+  if (pathname.startsWith("/futures")) return "bitCaster/Futures";
+  if (pathname === "/portfolio") return "bitCaster/My page";
   if (pathname === "/creator/new") return "bitCaster/Create Market";
   if (pathname === "/creator") return "bitCaster/Creator";
-  if (pathname === "/settings") return "bitCaster/Settings";
+  if (matchPath("/settings", pathname)) return "bitCaster/Settings";
   if (pathname === "/mint-details") return "bitCaster/Mint Details";
   if (pathname.startsWith("/user/")) return "bitCaster/User";
   return "bitCaster";
@@ -209,6 +221,7 @@ function titleForPath(pathname: string): string {
 function AppRoutes() {
   const location = useLocation();
   useBookmarkSync();
+  useAutomaticRoll();
   const connected = useConnectedSignerPubkey();
   const subject = useWalletStore((s) => (s.pairedPubkey === connected ? connected : null));
   useEffect(() => {
@@ -255,132 +268,8 @@ function AppRoutes() {
     walletMintUrls,
   });
 
-  // BOLT11 quote recovery is independent from CTF range recovery. One pass
-  // checks each pending quote at most once. An online event starts a new pass.
-  // The app also watches each unexpired pending quote, so a deposit completes
-  // after its sheet closes.
-  useEffect(() => {
-    if (!walletMnemonic || !nostrSignerReady) return;
-    const scopeId = browserWalletScopeIdFromMnemonic(walletMnemonic);
-    if (scopeId === null) return;
-    let cancelled = false;
-    let running = false;
-    let rerunRequested = false;
-    const runPass = async () => {
-      if (running) {
-        rerunRequested = true;
-        return;
-      }
-      running = true;
-      try {
-        do {
-          rerunRequested = false;
-          const passCutoffMs = Date.now();
-          let hasMore: boolean;
-          try {
-            do {
-              const result = await recoverBrowserDurableBolt11MintQuotesInPass({ passCutoffMs });
-              hasMore = result.hasMore;
-            } while (!cancelled && hasMore);
-          } catch {
-            // A later online event can request one fresh bounded pass.
-          }
-        } while (!cancelled && rerunRequested);
-      } finally {
-        running = false;
-      }
-    };
-    const onOnline = () => void runPass();
-    window.addEventListener("online", onOnline);
-    void runPass();
-    const stopWatchingQuotes = watchPendingBrowserDurableBolt11MintQuotes();
-    return () => {
-      cancelled = true;
-      window.removeEventListener("online", onOnline);
-      stopWatchingQuotes();
-    };
-  }, [nostrSignerReady, walletMnemonic]);
-
+  useBrowserPaymentRecovery(walletMnemonic, nostrSignerReady);
   useOnchainDepositStartCheck(walletMnemonic, nostrSignerReady);
-
-  // Wallet melts are persisted before mint I/O. Recover their bounded active
-  // work after startup and when connectivity returns.
-  useEffect(() => {
-    if (!walletMnemonic || !nostrSignerReady) return;
-    const scopeId = browserWalletScopeIdFromMnemonic(walletMnemonic);
-    if (scopeId === null) return;
-    let cancelled = false;
-    let running = false;
-    let rerunRequested = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let timerDueAt = 0;
-    // A shorter delay replaces a later timer, so an unsettled melt never waits for the slow
-    // on-chain cadence.
-    const schedule = (delayMs: number) => {
-      if (cancelled) return;
-      const dueAt = Date.now() + delayMs;
-      if (timer !== undefined) {
-        if (dueAt >= timerDueAt) return;
-        clearTimeout(timer);
-      }
-      timerDueAt = dueAt;
-      timer = setTimeout(() => {
-        timer = undefined;
-        void runPass();
-      }, delayMs);
-    };
-    const runPass = async () => {
-      if (running) {
-        rerunRequested = true;
-        return;
-      }
-      running = true;
-      const waiting = { pending: 0, waitingOnchain: 0 };
-      try {
-        do {
-          rerunRequested = false;
-          let cursor: string | null = null;
-          let hasMore = true;
-          do {
-            if (cancelled) return;
-            const context = captureBrowserMintPersistenceContext();
-            const result = await recoverBrowserDurableWalletMeltsInPass({
-              context,
-              cursor,
-              walletForMint: async (mintUrl, unit) =>
-                (await getWalletForMnemonicUnit(
-                  mintUrl,
-                  unit,
-                  walletMnemonic,
-                )) as import("@/lib/browserDurableWalletMelt").BrowserDurableWalletMeltWallet,
-            });
-            waiting.pending += result.pending;
-            waiting.waitingOnchain += result.waitingOnchain;
-            cursor = result.nextCursor;
-            hasMore = result.hasMore;
-          } while (!cancelled && hasMore);
-        } while (!cancelled && rerunRequested);
-      } catch {
-        waiting.pending += 1;
-      } finally {
-        running = false;
-        const delayMs = walletMeltRecoveryDelayMs(waiting);
-        if (delayMs !== null) schedule(delayMs);
-        if (rerunRequested && !cancelled) {
-          rerunRequested = false;
-          void runPass();
-        }
-      }
-    };
-    const onOnline = () => void runPass();
-    window.addEventListener("online", onOnline);
-    void runPass();
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) clearTimeout(timer);
-      window.removeEventListener("online", onOnline);
-    };
-  }, [nostrSignerReady, walletMnemonic]);
 
   // Continuous NIP-17 listener so inbound payment-request DMs are
   // processed regardless of which route is mounted. The per-view

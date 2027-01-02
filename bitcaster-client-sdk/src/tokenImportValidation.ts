@@ -517,6 +517,7 @@ export type TokenImportValidationErrorCode =
   | 'invalid_bounds'
   | 'encoded_too_large'
   | 'invalid_token'
+  | 'locked_token'
   | 'proof_limit_exceeded'
   | 'mint_limit_exceeded'
   | 'keyset_limit_exceeded'
@@ -798,6 +799,12 @@ function preflightDecodedImport(
   return { canonicalMintUrls: [...keysetsByMint.keys()].sort(), proofs, keysetsByMint }
 }
 
+/**
+ * A secret that needs no signature: printable text that is not a NUT-10 array. A mint
+ * refuses each swap of another proof, and the saved receive would then stay open.
+ */
+const BEARER_SECRET = /^[\x21-\x5a\x5c-\x7e][\x20-\x7e]{0,1023}$/
+
 function collectTokenPreflight(
   token: Token,
   tokenIndex: number,
@@ -821,6 +828,9 @@ function collectTokenPreflight(
 
   for (const [proofIndex, proof] of token.proofs.entries()) {
     const encodedKeysetId = requireEncodedKeysetId(proof?.id, tokenIndex, proofIndex)
+    if (!BEARER_SECRET.test(proof.secret) || proof.witness) {
+      fail('locked_token', 'This token is locked. Ask the sender for a token without a lock.')
+    }
     mintKeysets.add(encodedKeysetId)
     proofs.push({ tokenIndex, proofIndex, canonicalMintUrl, encodedKeysetId })
     enforceCountBounds(proofs.length, keysetsByMint, bounds)

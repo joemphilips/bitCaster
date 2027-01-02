@@ -100,6 +100,8 @@ paths:
                 type: string
         '401':
           description: Missing or invalid NIP-98 authentication
+        '403':
+          description: Another key than the one of the operator sent a numeric market.
         '409':
           description: Market already exists for this condition
           content:
@@ -108,6 +110,15 @@ paths:
                 type: string
         '413':
           description: The complete request body exceeds the 6 MiB limit.
+        '422':
+          description: >
+            The mint condition cannot have this market, for example because the
+            outcomes are not those of the oracle announcement.
+        '503':
+          description: >
+            The facts of the mint condition are not available now, or a numeric
+            market has no price parameters for its feed yet. Send the request
+            again later.
 
   /api/v1/markets/{conditionId}/registration:
     get:
@@ -135,6 +146,102 @@ paths:
           description: Anonymous or authenticated market-query rate limit exceeded
         '500':
           description: The registration authority could not be read
+
+  /api/v1/markets/{conditionId}/allocation:
+    get:
+      operationId: getNumericAllocation
+      summary: Read the allocation of a numeric market as the current lister
+      description: >
+        none means no allocation, including after a final refusal. An ended
+        market cannot take a new payment. receiving means the payment still
+        waits. live means credited. closing means the market ended and the
+        return is not ready. returning gives the next page. returned gives
+        the final statement. paidMsat is the gross payment. creditedMsat
+        excludes the receive fee. returnedMsat is the sum of paid pages.
+        keptMsat is the balance left after payments and page fees.
+      security: [{ nip98: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      responses:
+        '200':
+          description: The current state. This request does not collect a payment.
+          headers: { Cache-Control: { $ref: '#/components/headers/FunderShareNoStore' } }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/NumericAllocationAbsent'
+                  - $ref: '#/components/schemas/NumericAllocationPending'
+                  - $ref: '#/components/schemas/NumericReturnPage'
+                  - $ref: '#/components/schemas/NumericReturnStatement'
+        '400': { description: Invalid condition ID }
+        '401': { description: Missing or invalid authentication }
+        '403': { description: Only the current lister can read this allocation }
+        '404': { description: No numeric market with this ID }
+        '429': { description: Rate limit exceeded. Wait for Retry-After if present. }
+        '503': { description: The allocation is unavailable. Try again later. }
+
+  /api/v1/markets/{conditionId}/allocation/return:
+    post:
+      operationId: returnNumericAllocation
+      summary: Collect one page or the final statement as the current lister
+      security: [{ nip98: [] }]
+      description: >
+        Sign the body with NIP-98. Start at page 1. For a positive amount,
+        store the output plan before sending it. Use distinct blinded points
+        of one active regular msat keyset. Their sum must equal amountMsat.
+        Keep every plan until payment. Match each returned B_ to its plan.
+        A repeat of a paid page returns the original signatures even after
+        the final statement. Send an empty array for the zero amount to
+        request or repeat that statement. For a closed market in receiving,
+        send page 1 with an empty array to check for a late payment.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NumericReturnRequest' }
+      responses:
+        '200':
+          description: >
+            The paid page or final statement. An empty request also returns the
+            current allocation after a late payment or for the current positive page.
+          headers: { Cache-Control: { $ref: '#/components/headers/FunderShareNoStore' } }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/NumericReturnReceipt'
+                  - $ref: '#/components/schemas/NumericAllocationAbsent'
+                  - $ref: '#/components/schemas/NumericAllocationPending'
+                  - $ref: '#/components/schemas/NumericReturnPage'
+                  - $ref: '#/components/schemas/NumericReturnStatement'
+        '202':
+          description: >
+            An empty output list returns a receiving allocation only while the late payment is pending.
+            With positive outputs, an uncertain payment or a timeout during payment returns no body.
+            Repeat the same request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NumericAllocationReceiving' }
+        '400': { description: Invalid condition ID, page or outputs }
+        '401': { description: Missing or invalid authentication or body hash }
+        '403': { description: Only the current lister can collect a return }
+        '404': { description: No numeric market with this ID }
+        '409':
+          description: >
+            Only allocation-wrong-page includes allocation with the open page or statement.
+            If no payment can finish and the outputs do not sum to the current page amount,
+            including zero, the code is allocation-new-outputs-required.
+            After allocation-new-outputs-required, read the allocation again.
+            Make outputs for its amount and keep the previous plan.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/NumericReturnConflict' }
+        '413': { description: The request exceeds 65536 bytes }
+        '429': { description: Rate limit exceeded. Wait for Retry-After if present. }
+        '503': { description: Payment is unavailable. Keep the plan and retry later. }
 
   /api/v1/markets/{conditionId}/funder-share:
     get:
@@ -205,7 +312,7 @@ paths:
         '202':
           description: The result is not certain yet, and a payment can have started. Send the same request again.
         '400':
-          description: "Invalid condition ID or outputs. Application code: funder-share-invalid-outputs."
+          description: 'Invalid condition ID or outputs. Application code: funder-share-invalid-outputs.'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/ProblemDetails' }
@@ -302,6 +409,29 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/markets/{conditionId}/index-history:
+    get:
+      operationId: getMarketIndexHistory
+      summary: Read the index history of a numeric market
+      description: >
+        The feed can have samples before the market opened. The window ends at the market stop or now.
+        Each five-minute interval has at most one sample. The answer keeps every k-th sample from
+        the newest in time order. The smallest such k limits the answer to 500 points. All covers 200 days.
+      parameters:
+        - $ref: '#/components/parameters/ConditionId'
+        - name: timeframe
+          in: query
+          schema: { type: string, enum: [1h, 24h, 7d, 30d, all], default: 7d }
+      responses:
+        '200':
+          description: Index values in the unit of the bounds
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NumericIndexHistoryResponse' }
+        '400': { description: Invalid condition id or timeframe }
+        '404': { description: No such numeric market }
+        '503': { description: Index history is temporarily unavailable }
+
   /api/v1/markets/{conditionId}/price-history:
     get:
       operationId: getMarketPriceHistory
@@ -312,6 +442,7 @@ paths:
         commits and are filtered to the requested timeframe. Compound
         outcome-set matches are projected only when settlement commits, and
         the response never uses compound outcome ids.
+        A numeric market has no price history here: `outcomes` is empty.
         The response is the latest applied history. The read does not wait for
         newer trades. The server sends `ConfirmedTradeRecorded` after this
         history includes the trade, or after a bounded wait. Read the history
@@ -397,6 +528,55 @@ paths:
           description: Anonymous or authenticated market-query rate limit exceeded
         '503':
           description: The snapshot could not prove the requested position within the read deadline.
+
+  /api/v1/numeric-parameters:
+    post:
+      operationId: reviseNumericParameters
+      summary: Send the next price parameters of a feed (operator only)
+      security: []
+      description: >
+        Stores the next revision of the parameters that price the orders of
+        numeric markets. The signature of the operator over the exact text is
+        the only permission, so the request has no NIP-98 header. The same
+        revision again changes nothing. The largest body has 4,096 bytes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignedNumericParameters'
+      responses:
+        '204':
+          description: The revision is stored.
+        '400':
+          description: >
+            The text is not a revision for this server with the signature of
+            its operator, or numeric markets are switched off. The body has
+            the reason.
+          content:
+            application/json:
+              schema:
+                type: string
+        '409':
+          description: >
+            The revision breaks a rule, for example with a wrong number. The
+            body names the rule.
+          content:
+            application/json:
+              schema:
+                type: string
+        '413':
+          description: The body is too large.
+        '429':
+          description: Rate limit exceeded
+        '503':
+          description: >
+            The server has no price of this feed now, or it could not store
+            the revision in time. Send the same revision again later.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/markets/{conditionId}/comments/{commentId}/hide:
     post:
@@ -1113,6 +1293,15 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: >
+            order-cancellation-conflict. The condition has a numeric market.
+            An order there fills at once or not at all, so the server cancels
+            no order of the batch.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '429':
           description: >
             order-batch-limited. The application item-weighted rate limit
@@ -1200,6 +1389,13 @@ paths:
             gets order-invalid-request. order-invalid-note means that
             nostrNote or nostrNoteDeletion fails a check of NostrTradeNote or
             NostrNoteDeletion; nothing is written and nothing is charged.
+            A numeric market takes only an order for HI or LO that fills
+            completely, with a pool authorization and without a comment or a
+            note. Another order there gets order-invalid-request. The
+            authorization of an order there must expire 60 to 600 seconds
+            after the server receives the request; another one gets
+            order-invalid-request. An amount that is not a whole number of
+            shares gets settlement-capability-policy-rejected.
             settlement-capability-policy-rejected means
             the capability does not meet the admission policy, including an
             authorization that expires less than 15 seconds after the request,
@@ -1220,8 +1416,11 @@ paths:
         '402':
           description: >
             settlement-capability-score-required means the Participation Score
-            balance is below the binding tariff. Nothing is written and nothing
-            is charged.
+            balance is too low. An ordinary order needs its binding tariff. A
+            numeric order needs its tariff and its Score deposit: 2.5 Score for
+            each share, rounded up, and at least 100 Score. The Score deposit
+            covers a possible reused-output penalty. Nothing is written and
+            nothing is charged.
           content:
             application/problem+json:
               schema:
@@ -1229,6 +1428,9 @@ paths:
         '403':
           description: >
             The application closed-market gate returns market-closed.
+            numeric-market-ended means that the numeric market reached a bound
+            or its end, or that its end is at most 60 seconds away; nothing
+            is written.
             Framework authorization failures can return a different body.
           content:
             application/problem+json:
@@ -1258,8 +1460,20 @@ paths:
             means that the stageIdempotencyKey, the clientOrderId or a proof is
             already used by another operation or route; nothing is written.
             settlement-capability-market-unavailable means the market does not
-            accept the capability now. A submission failure alone does not
-            authorize a refund.
+            accept the capability now.
+            A numeric market can refuse an order before it stores anything.
+            numeric-near-bound means that the price is too near a bound of the
+            market. numeric-position-limit means that the market cannot take
+            the amount now; a smaller order can succeed. numeric-flow-limit
+            means that the market took too much in this direction in the last
+            three seconds, or that the Participation Score balance does not
+            also cover the caller's other open numeric orders (the Score deposit
+            of each order that is not settled, and the tariff of each order that
+            waits for a price); a smaller order can succeed, and the same
+            request may be sent again. numeric-order-too-small means that the mint
+            fees are above the margin of the market on this order; a larger
+            order can succeed. A submission failure alone does not authorize a
+            refund.
           content:
             application/problem+json:
               schema:
@@ -1306,6 +1520,10 @@ paths:
             before both limits.
             Waiting can be stopped. Stopping or this refusal does not authorize
             custody release or prove that another copy cannot be accepted.
+            order-price-unavailable means that a numeric market cannot price
+            the order now, for example because it has no current price or
+            because it has too many orders; nothing is written, and the same
+            request may be sent again.
             order-admission-unavailable, order-processing-unavailable,
             settlement-capability-admission-unavailable (mint authority or
             durable capability authority unavailable), generic 503,
@@ -1341,11 +1559,16 @@ paths:
               $ref: '#/components/schemas/PreviewFokOrderRequest'
       responses:
         '200':
-          description: Read-only FOK preview result.
+          description: >
+            Read-only FOK preview result. A numeric market answers with
+            PreviewNumericOrderResponse. Each other market answers with
+            PreviewFokOrderResponse.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PreviewFokOrderResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/PreviewFokOrderResponse'
+                  - $ref: '#/components/schemas/PreviewNumericOrderResponse'
         '400':
           description: Invalid market route, price, face amount, or request shape.
           content:
@@ -1547,7 +1770,9 @@ paths:
         '409':
           description: >
             order-cancellation-conflict. Order state changed before
-            cancellation could be committed. Retry the original request.
+            cancellation could be committed. Retry the original request. An
+            order of a numeric market fills at once or not at all, and it
+            always gets this answer.
           content:
             application/problem+json:
               schema:
@@ -1598,6 +1823,64 @@ paths:
         '404':
           description: >
             order-not-found. The order is unavailable for this request.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/{marketId}/orders/{orderId}/numeric-receipt:
+    get:
+      operationId: getNumericOrderReceipt
+      summary: Read why an order of a numeric market got its price
+      security:
+        - nip98: []
+      description: >
+        Returns the facts that gave the price of an accepted order of a numeric
+        market: the times of the engine, the reading of the oracle with its
+        signed text, and each reading that the engine skipped. The receipt
+        exists for each accepted order, also for one that did not fill or
+        did not settle. It never changes. Only the owner of the order can read
+        it.
+
+
+        The receipt proves that the oracle signed the reading. The payment
+        follows from the price and the size. The price also contains a part
+        that depends on the other orders of the market, and the receipt does not
+        show this part. It also does not prove when the engine received the
+        order, or why the engine skipped a reading. Take the key of the oracle stream from the public
+        documents, and not from an answer of the engine.
+      parameters:
+        - $ref: '#/components/parameters/MarketId'
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: The order's unique identifier.
+      responses:
+        '200':
+          description: The receipt of the order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NumericOrderReceipt'
+        '400':
+          description: >
+            order-invalid-request. Application request validation failed.
+            Framework input validation can return a different body shape.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing or invalid NIP-98 authentication
+        '403':
+          description: The order belongs to another authenticated owner.
+        '404':
+          description: >
+            order-not-found. The market is not a numeric market, or it never
+            accepted this order on this route.
           content:
             application/problem+json:
               schema:
@@ -1690,7 +1973,6 @@ paths:
         '404':
           description: No thumbnail for this condition
 
-
   /api/v1/participation-score:
     get:
       operationId: getParticipationScore
@@ -1706,9 +1988,10 @@ paths:
         is charged once for each successful capability binding. It is not a
         per-order, per-fill, or settlement-failure fee and is not returned by
         this endpoint. The reused-output penalty is a separate charge, not a
-        tariff: 100 Score, charged once when an output of the caller's order
-        was already used by another operation and the order is removed from
-        its settlement.
+        tariff. It is charged once when an output of the caller's order was
+        already used by another operation and the order is removed from its
+        settlement: 100 Score for an ordinary order, and the Score deposit
+        for a numeric order.
       responses:
         '200':
           description: Participation Score state for the authenticated pubkey
@@ -2084,6 +2367,11 @@ paths:
         follows and notice settings of the account, newest first, at most
         100, with no paging. Older or excess notices are lost. Read again
         when the app starts and when it becomes visible.
+      parameters:
+        - name: numeric
+          in: query
+          schema: { type: string, enum: [exclude, include, only], default: exclude }
+          description: Exclude numeric notices, include both types, or return only numeric notices.
       responses:
         '200':
           description: The recent notices of the account
@@ -2091,6 +2379,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccountNoticesResponse'
+        '400':
+          $ref: '#/components/responses/AccountInvalidRequest'
         '401':
           $ref: '#/components/responses/AccountUnauthenticated'
         '429':
@@ -2150,7 +2440,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DurableCashuDeliveryStatus'
         '400':
-          description: "Invalid delivery or funding request. Application codes: cashu-delivery-invalid-request, market-funding-invalid-request. A new market funding needs a cashuB token of regular msat ecash from the mint of the engine. Each proof needs a valid NUT-12 DLEQ and a secret of 64 lowercase hexadecimal characters. A proof must have no witness and no P2PK blinding data, and its keyset must not be expired. The proofs are distinct, their sum is requestedAmount, and their input fee is below that sum. The complete swap request of the token (NUT-03) is at most 65,536 bytes; a token with many small proofs can be above this limit. The mint must report each proof as unspent. A spent proof, a pending proof or another mint gets this response. The engine then admits no delivery."
+          description: 'Invalid delivery or funding request. Application codes: cashu-delivery-invalid-request, market-funding-invalid-request. A new market funding needs a cashuB token of regular msat ecash from the mint of the engine. Each proof needs a valid NUT-12 DLEQ and a secret of 64 lowercase hexadecimal characters. A proof must have no witness and no P2PK blinding data, and its keyset must not be expired. The proofs are distinct, their sum is requestedAmount, and their input fee is below that sum. The complete swap request of the token (NUT-03) is at most 65,536 bytes; a token with many small proofs can be above this limit. The mint must report each proof as unspent. A spent proof, a pending proof or another mint gets this response. The engine then admits no delivery.'
           content:
             application/problem+json:
               schema:
@@ -2158,19 +2448,19 @@ paths:
         '401':
           description: Missing or invalid authentication.
         '403':
-          description: "Subject mismatch or a closed funding market. Application codes: cashu-delivery-forbidden, market-closed."
+          description: 'Subject mismatch or a closed funding market. Application codes: cashu-delivery-forbidden, market-closed.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
-          description: "Funding market not found. Application code: market-funding-market-not-found."
+          description: 'Funding market not found. Application code: market-funding-market-not-found.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: "The delivery conflicts with saved state, or the engine rejected this market funding. Application codes: cashu-delivery-conflict, market-funding-rejected. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones. The refusal of a new Participation Score payment while Participation Score is disabled has no application code."
+          description: 'The delivery conflicts with saved state, or the engine rejected this market funding. Application codes: cashu-delivery-conflict, market-funding-rejected. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones. The refusal of a new Participation Score payment while Participation Score is disabled has no application code.'
           content:
             application/problem+json:
               schema:
@@ -2187,19 +2477,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '500':
-          description: "An unexpected failure. This response has no application code. Check the original delivery before retrying."
+          description: 'An unexpected failure. This response has no application code. Check the original delivery before retrying.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '502':
-          description: "The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. After the market closed, cashu-delivery-recipient-unavailable also means that the payment is still open. Submit the same delivery again later. A payment that the mint never accepted can stay pending forever. After the market has its result, you can swap the same proofs at the mint. When this swap succeeds, the payment can never be credited, and the engine can reject it. Score-specific failures can use another body."
+          description: 'The funding recipient is unavailable or its receipt could not be verified. Application codes: cashu-delivery-recipient-unavailable, cashu-delivery-invalid-receipt. Keep the original delivery for recovery. After the market closed, cashu-delivery-recipient-unavailable also means that the payment is still open. Submit the same delivery again later. A payment that the mint never accepted can stay pending forever. After the market has its result, you can swap the same proofs at the mint. When this swap succeeds, the payment can never be credited, and the engine can reject it. Score-specific failures can use another body.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
-          description: "The delivery state could not be read, or a new payment could not be checked. Application codes: cashu-delivery-state-unavailable, market-funding-check-unavailable. The engine can already hold the delivery. Keep the original delivery and submit it again. An unavailable Participation Score mint check gives this status without an application code."
+          description: 'The delivery state could not be read, or a new payment could not be checked. Application codes: cashu-delivery-state-unavailable, market-funding-check-unavailable. The engine can already hold the delivery. Keep the original delivery and submit it again. An unavailable Participation Score mint check gives this status without an application code.'
           content:
             application/problem+json:
               schema:
@@ -2230,19 +2520,19 @@ paths:
         '401':
           description: Missing or invalid authentication.
         '403':
-          description: "The delivery belongs to a different subject. Application code: cashu-delivery-forbidden."
+          description: 'The delivery belongs to a different subject. Application code: cashu-delivery-forbidden.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
-          description: "No delivery exists, or the identifier is invalid. Handler code: cashu-delivery-not-found. Route constraints can return a different body."
+          description: 'No delivery exists, or the identifier is invalid. Handler code: cashu-delivery-not-found. Route constraints can return a different body.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: "The saved delivery was rejected. Application codes: market-funding-rejected for market funding, cashu-delivery-conflict for Participation Score. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones."
+          description: 'The saved delivery was rejected. Application codes: market-funding-rejected for market funding, cashu-delivery-conflict for Participation Score. market-funding-rejected is final: this payment gets no credit. The market ended before the engine sent the payment to the mint, or another operation spent one of its proofs first. Ask the mint for the state of each proof and swap the unspent ones.'
           content:
             application/problem+json:
               schema:
@@ -2262,7 +2552,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '503':
-          description: "The delivery state could not be read. Application code: cashu-delivery-state-unavailable. This response does not show that the delivery is absent. Read it again."
+          description: 'The delivery state could not be read. Application code: cashu-delivery-state-unavailable. This response does not show that the delivery is absent. Read it again.'
           content:
             application/problem+json:
               schema:
@@ -2361,6 +2651,14 @@ paths:
         (`state`, `volume*`, and `createdAt`). A market
         missing either side of that public data is omitted from the catalogue
         until both are available.
+
+
+        Numeric markets are in the answer with `numeric=include` or `numeric=only`. The
+        entry of a numeric market has the two keys `numeric` and
+        `numericStatus`, and no other entry has them. A numeric market comes
+        into the lists when it can trade. Before that, only a request that names
+        it in `ids` gets it. It does not wait for the mint condition data. The
+        text search and `/api/v1/market-tags` have no numeric markets.
       security:
         - {}
         - nip98: []
@@ -2433,7 +2731,11 @@ paths:
             Full-text market search query. When present, results are ordered by
             relevance. The active `tag`, `state`, `creator_pubkey`, `oracle_pubkey`, and `ids`
             filters also constrain the search. Capped at 200 normalized
-            characters.
+            characters. The search finds no numeric market.
+        - name: numeric
+          in: query
+          schema: { type: string, enum: [exclude, include, only], default: exclude }
+          description: Exclude numeric markets, include both kinds, or return only numeric markets.
         - name: sort
           in: query
           required: false
@@ -2479,7 +2781,8 @@ paths:
           description: >
             Invalid query parameters — typo'd `state`/`sort` value, malformed
             `creator_pubkey` or `oracle_pubkey`, `ids` over the 100-cap, `page_size` outside
-            `[1, 50]`, or a tampered/malformed `cursor`.
+            `[1, 50]`, an invalid `numeric` value, or a
+            tampered/malformed `cursor`.
           content:
             application/problem+json:
               schema:
@@ -3102,7 +3405,7 @@ paths:
         '401':
           $ref: '#/components/responses/RecoveryIndexUnauthenticated'
         '408':
-          description: "The body did not arrive within the deadline. Application code: recovery-index-body-timeout. Send the write again."
+          description: 'The body did not arrive within the deadline. Application code: recovery-index-body-timeout. Send the write again.'
           content:
             application/problem+json:
               schema:
@@ -3110,13 +3413,13 @@ paths:
         '409':
           $ref: '#/components/responses/RecoveryIndexConflict'
         '411':
-          description: "The request has no `Content-Length`. Application code: recovery-index-length-required."
+          description: 'The request has no `Content-Length`. Application code: recovery-index-length-required.'
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/RecoveryIndexProblemDetails'
         '413':
-          description: "The body is larger than 65,573 bytes. Application code: recovery-index-document-too-large."
+          description: 'The body is larger than 65,573 bytes. Application code: recovery-index-document-too-large.'
           content:
             application/problem+json:
               schema:
@@ -3460,7 +3763,7 @@ components:
           schema:
             $ref: '#/components/schemas/RecoveryIndexProblemDetails'
     RecoveryIndexUnavailable:
-      description: "The recovery index is temporarily unavailable. Application code: recovery-index-unavailable."
+      description: 'The recovery index is temporarily unavailable. Application code: recovery-index-unavailable.'
       content:
         application/problem+json:
           schema:
@@ -3566,7 +3869,23 @@ components:
     DurableCashuDeliverySubmission:
       type: object
       additionalProperties: false
-      required: [schemaVersion, deliveryId, accountSubject, recipientKind, purpose, destinationId, productBindingSha256, mintUrl, unit, requestedAmount, creditPolicy, tokenSha256, tokenEncodedLength, token]
+      required:
+        [
+          schemaVersion,
+          deliveryId,
+          accountSubject,
+          recipientKind,
+          purpose,
+          destinationId,
+          productBindingSha256,
+          mintUrl,
+          unit,
+          requestedAmount,
+          creditPolicy,
+          tokenSha256,
+          tokenEncodedLength,
+          token,
+        ]
       properties:
         schemaVersion:
           type: integer
@@ -3633,7 +3952,22 @@ components:
         requestedAmount, creditPolicy, tokenSha256, tokenEncodedLength. SHA-256 uses
         UTF-8 fields joined by NUL after the domain string
         "bitcaster/durable-cashu-delivery/v1".
-      required: [schemaVersion, deliveryId, accountSubject, recipientKind, purpose, destinationId, productBindingSha256, mintUrl, unit, requestedAmount, creditPolicy, tokenSha256, tokenEncodedLength]
+      required:
+        [
+          schemaVersion,
+          deliveryId,
+          accountSubject,
+          recipientKind,
+          purpose,
+          destinationId,
+          productBindingSha256,
+          mintUrl,
+          unit,
+          requestedAmount,
+          creditPolicy,
+          tokenSha256,
+          tokenEncodedLength,
+        ]
       properties:
         schemaVersion:
           type: integer
@@ -4098,7 +4432,9 @@ components:
           minimum: 0
           description: >
             Required nonnegative aggregate quote-payment maximum in msat for
-            Buy FOK. Use the accepted preview payment. Absent or null for Sell.
+            Buy FOK. Use the accepted preview payment. In a numeric market, use
+            the number of shares times `price`, because the order gets another
+            price reading than the preview. Absent or null for Sell.
             This bound does not include mint fees or replace the per-fill price.
         minQuotePaymentSubunits:
           type:
@@ -4108,7 +4444,9 @@ components:
           minimum: 0
           description: >
             Required nonnegative aggregate quote-payment minimum in msat for
-            Sell FOK. Use the accepted preview payment. Absent or null for Buy.
+            Sell FOK. Use the accepted preview payment. In a numeric market, use
+            the number of shares times `price`, because the order gets another
+            price reading than the preview. Absent or null for Buy.
             This bound does not include mint fees or replace the per-fill price.
         amountSubunits:
           allOf:
@@ -4339,9 +4677,8 @@ components:
         Market price numerator `k`. Valid range is `1 <= k <= D - 1`, where
         `D` is the market's immutable `divisibility`. Immutable price
         denominator D is per-market. Current yes/no and categorical markets
-        use D=1000 (0.1% precision). Numeric market creation and trading are
-        currently disabled; D=1000000 (0.0001% precision) is reserved for a
-        future numeric trade representation.
+        use D=1000 (0.1% precision). Numeric markets use D=1000000 (0.0001%
+        precision).
 
     BaseAsset:
       type: string
@@ -4723,6 +5060,172 @@ components:
             help. True only for `insufficient_liquidity` when fresh capacity
             might make the request executable; it never guarantees execution.
 
+    PreviewNumericOrderResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - fullFillAvailable
+        - reason
+        - previewRevision
+        - quotePaymentSubunits
+        - averagePrice
+        - worstPrice
+        - currentLatestTradePrice
+        - projectedFinalPrice
+        - priceDenominator
+        - subsidyMayHelp
+        - numeric
+      description: >
+        The read-only preview of one order of a numeric market. The request is
+        PreviewFokOrderRequest with `tokenSide` `Outcome`, a route of HI or LO
+        and a whole number of shares of 1000000 subunits. The price is the
+        price of one share of the requested token for the requested size, at
+        one price reading of the oracle and one state of the market. An order
+        can get another reading, so its price can differ. The preview reads
+        the risk limits of the market only. A fill also needs funds of the
+        market at the mint, so an order can still get numeric-position-limit
+        or numeric-order-too-small.
+      properties:
+        fullFillAvailable:
+          type: boolean
+          description: >
+            True only when `numeric.refusal` is null and the price is inside
+            the request limit `price`: at most the limit for a Buy, at least
+            the limit for a Sell.
+        reason:
+          $ref: '#/components/schemas/FokPreviewReason'
+          description: >
+            `fillable` and `price_limit` have a price and no refusal.
+            `insufficient_liquidity` goes with numeric-position-limit and
+            numeric-flow-limit, `market_unavailable` with numeric-near-bound
+            and numeric-market-ended, `temporarily_unavailable` with
+            order-price-unavailable. `request_too_large` is not used.
+        previewRevision:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 256
+          description: >
+            Opaque text that names the reading and the price parameters. Null
+            when there is no usable reading. Display metadata only.
+        quotePaymentSubunits:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          maximum: 100000000000000
+          description: >
+            The number of shares times `worstPrice`. Null when there is no
+            price. This excludes client-composed fees.
+        averagePrice:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: Equal to `worstPrice`.
+        worstPrice:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: >
+            The price of one share of the requested token, in subunits. Null
+            when `numeric.refusal` is not null.
+        currentLatestTradePrice:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: Always null for a numeric market.
+        projectedFinalPrice:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: Equal to `worstPrice`.
+        priceDenominator:
+          type: integer
+          format: int32
+          minimum: 1000000
+          maximum: 1000000
+          description: The price denominator of each numeric market, 1000000.
+        subsidyMayHelp:
+          type: boolean
+          description: Always false for a numeric market.
+        numeric:
+          $ref: '#/components/schemas/NumericOrderPreviewFacts'
+
+    NumericOrderPreviewFacts:
+      type: object
+      additionalProperties: false
+      required:
+        - readingNumber
+        - readingTime
+        - readingIndex
+        - carryRatePpm
+        - parameterRevision
+        - maxFaceAmountSubunits
+        - refusal
+      properties:
+        readingNumber:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          description: >
+            The number of the price reading that gave the price. Null when
+            there is no usable reading.
+        readingTime:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          description: >
+            The time of that reading in Unix milliseconds. Null exactly when
+            `readingNumber` is null.
+        readingIndex:
+          type: [integer, 'null']
+          format: int64
+          minimum: 1
+          description: Index of the price reading. Null without a reading.
+        carryRatePpm:
+          type: [integer, 'null']
+          format: int32
+          minimum: -200000
+          maximum: 200000
+          description: Annual carry in parts per million for this reading. Null without a reading.
+        parameterRevision:
+          type: [integer, 'null']
+          format: int32
+          minimum: 1
+          description: Parameter revision for this reading. Null without a reading.
+        maxFaceAmountSubunits:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          maximum: 100000000000000
+          description: >
+            The largest face amount of this token and side that the risk
+            limits of the market permit at this reading and state, a whole
+            number of shares. 0 when no size is permitted. Near a bound of the
+            market, this answer can be too small. Null when the
+            server did not calculate it. With a price it is not null and not
+            below the requested amount.
+        refusal:
+          type: [string, 'null']
+          enum:
+            - numeric-position-limit
+            - numeric-flow-limit
+            - numeric-near-bound
+            - numeric-market-ended
+            - order-price-unavailable
+            - null
+          description: >
+            Null, or the code that an order of this size would get now from
+            the risk limits. numeric-position-limit means that the market
+            cannot take the amount now. numeric-flow-limit means that the
+            market took too much in this direction in the last seconds.
+            numeric-near-bound means that the price is too near a bound.
+            numeric-market-ended means that the market takes no more orders.
+            order-price-unavailable means that the market has no price for
+            the order now.
+
     OrderLifecycleStatus:
       type: string
       enum:
@@ -5037,7 +5540,9 @@ components:
         makerOrderId:
           type: string
           format: uuid
-          description: The resting order that was matched against.
+          description: >
+            The resting order that was matched against. In a numeric market an
+            order has no resting partner, and this is the order itself.
         amountSubunits:
           allOf:
             - $ref: '#/components/schemas/CollateralSubunits'
@@ -5911,7 +6416,8 @@ components:
         Lifecycle-change notification pushed over the market hub when a
         condition's market transitions state (e.g. open -> closed). Sent to
         every per-outcome market group of the condition. Carries only
-        wire-visible, public lifecycle data.
+        wire-visible, public lifecycle data. A numeric market sends
+        `NumericMarketStatusChanged` and never this message.
       required:
         - conditionId
         - state
@@ -6011,10 +6517,11 @@ components:
           type: string
           enum: [yesno, categorical, numeric]
           description: >
-            Market outcome type. Use `yesno` or `categorical` for currently
-            supported markets. The `numeric` value remains in the wire enum
-            for compatibility, but numeric market creation and trading are
-            currently disabled.
+            Market outcome type. A `numeric` market pays by the place of a
+            number between two bounds. Its outcomes are exactly `HI` and `LO`,
+            in this order and without a color, and the mint condition gives the
+            bounds. Only the operator of the exchange can register a numeric
+            market.
         baseAsset:
           $ref: '#/components/schemas/BaseAsset'
           description: >
@@ -6037,6 +6544,8 @@ components:
             for this condition. The engine persists its oracle pubkey, DLC
             event id, and maturity time so direct oracle attestations can
             close the market.
+            Required for a `numeric` market, in exactly the text that the mint
+            returns for the condition.
 
     MarketTagState:
       type: string
@@ -6054,6 +6563,26 @@ components:
         marketCount:
           type: integer
           minimum: 1
+
+    SignedNumericParameters:
+      type: object
+      required:
+        - message
+        - signature
+      properties:
+        message:
+          type: string
+          description: >
+            The JSON text of the revision, exactly as it was signed. Its fields
+            are operator_pubkey, oracle_pubkey, feed, number, first_reading,
+            carry_rate_ppm, half_spread10_ppm, half_spread20_ppm,
+            half_spread_wide_ppm, skew_ppm, band_ppm and flow_ppm.
+        signature:
+          type: string
+          description: >
+            The BIP-340 signature in hexadecimal characters. The signed value is
+            the tagged hash of the UTF-8 text with the tag
+            bitcaster/numeric/parameters/v1.
 
     CreateMarketResponse:
       type: object
@@ -6094,9 +6623,8 @@ components:
           format: int32
           enum: [1000, 1000000]
           description: >
-            Immutable price denominator `D`, server-determined. Current
-            yes/no and categorical markets use `1000`; `1000000` is reserved
-            for a future numeric trade representation.
+            Immutable price denominator `D`, server-determined. Yes/no and
+            categorical markets use `1000`, and numeric markets use `1000000`.
 
     MarketFunderShareState:
       type: string
@@ -6174,6 +6702,96 @@ components:
         nextCursor:
           type: [string, 'null']
           description: Null on the last page.
+    NumericAllocationAbsent:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [none] }
+    NumericAllocationPending:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state, paidMsat]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [receiving, live, closing] }
+        paidMsat: { type: integer, format: int64, minimum: 1 }
+    NumericAllocationReceiving:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state, paidMsat]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [receiving] }
+        paidMsat: { type: integer, format: int64, minimum: 1 }
+    NumericReturnConflict:
+      type: object
+      description: Problem details for a return conflict.
+      required: [code]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        traceId: { type: string }
+        code:
+          type: string
+          enum: [allocation-none, allocation-not-final, allocation-wrong-page, allocation-new-outputs-required]
+        allocation:
+          oneOf:
+            - $ref: '#/components/schemas/NumericReturnPage'
+            - $ref: '#/components/schemas/NumericReturnStatement'
+    NumericReturnPage:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state, paidMsat, page, amountMsat]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [returning] }
+        paidMsat: { type: integer, format: int64, minimum: 1 }
+        page: { type: integer, format: int32, minimum: 1 }
+        amountMsat:
+          type: integer
+          format: int64
+          anyOf: [{ type: integer, const: 0 }, { type: integer, minimum: 1000 }]
+    NumericReturnStatement:
+      type: object
+      additionalProperties: false
+      required: [conditionId, state, paidMsat, creditedMsat, returnedMsat, keptMsat, completedAt]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        state: { type: string, enum: [returned] }
+        paidMsat: { type: integer, format: int64, minimum: 1 }
+        creditedMsat: { type: integer, format: int64, minimum: 1 }
+        returnedMsat: { type: integer, format: int64, minimum: 0 }
+        keptMsat: { type: integer, format: int64, minimum: 0 }
+        completedAt: { type: string, format: date-time }
+    NumericReturnRequest:
+      type: object
+      additionalProperties: false
+      required: [page, outputs]
+      properties:
+        page: { type: integer, format: int32, minimum: 1 }
+        outputs:
+          type: array
+          minItems: 0
+          maxItems: 256
+          items: { $ref: '#/components/schemas/FunderShareBlindedOutput' }
+    NumericReturnReceipt:
+      type: object
+      additionalProperties: false
+      required: [conditionId, page, amountMsat, outputs]
+      properties:
+        conditionId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        page: { type: integer, format: int32, minimum: 1 }
+        amountMsat: { type: integer, format: int64, minimum: 1000 }
+        outputs:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items: { $ref: '#/components/schemas/FunderSharePaidOutput' }
     FunderShareBlindedOutput:
       type: object
       additionalProperties: false
@@ -6283,8 +6901,8 @@ components:
           type: integer
           format: int32
           description: >
-            Immutable registered market price denominator. Current markets use
-            1000; 1000000 is reserved for a future numeric trade representation.
+            Immutable registered market price denominator. Yes/no and
+            categorical markets use 1000, and numeric markets use 1000000.
         thumbnailUrl:
           type: string
           nullable: true
@@ -6294,6 +6912,253 @@ components:
           items:
             $ref: '#/components/schemas/MarketOutcomeDetails'
           description: Registered display details aligned with the outcome identity list.
+        numeric:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketFacts'
+            - type: 'null'
+          description: The facts of a numeric market. Null for each other market.
+
+    NumericMarketFacts:
+      type: object
+      description: >
+        The registered facts of a numeric market. A pair of one HI and one LO
+        share pays 1000 sat. At the end value `v`, HI pays the part
+        `(v - lower) / (upper - lower)` of it, from 0 to 1, and LO pays the
+        rest. The mint rounds the payout of each redemption down to a whole
+        msat.
+      required:
+        - feed
+        - slot
+        - generation
+        - lower
+        - upper
+        - precision
+        - unit
+        - endsAt
+        - oraclePubkey
+        - oracleEventId
+      properties:
+        feed:
+          type: string
+          description: The price feed of the oracle, for example `usd1`.
+        slot:
+          type: string
+          description: >
+            The place of the market in its feed: `n10` and `n20` for the narrow
+            markets, or `w` with the end date in UTC, for example
+            `w202703261500`.
+        generation:
+          type: integer
+          format: int32
+          minimum: 1
+          description: >
+            The number of the market in its slot. In `n10` and `n20`, a new
+            market has the next number. It ends on the first Friday at 15:00
+            UTC that is more than 24 hours after the price that sets its
+            bounds. It opens when no open market has that end date, so it can
+            be open before this one ends. A wide market gets a successor with
+            the next number only when it ends before its end date.
+        lower:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The lower bound. HI pays 0 at this value and below it.
+        upper:
+          type: integer
+          format: int64
+          description: The upper bound. HI pays everything at this value and above it.
+        precision:
+          type: integer
+          format: int32
+          description: The bounds and the end value count units of `10^precision`.
+        unit:
+          type: string
+          description: The unit in the oracle announcement, for example `msats/USD`.
+        endsAt:
+          type: string
+          format: date-time
+          description: The end date. The market can end earlier at a bound.
+        oraclePubkey:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        oracleEventId:
+          type: string
+          description: >
+            The feed, the slot and the generation with six digits, for example
+            `usd1-n10-000042`.
+
+    NumericMarketStatus:
+      type: object
+      description: >
+        What changes in a numeric market. A client ignores a key that it does
+        not know.
+      required:
+        - end
+        - resultValue
+        - currentConditionId
+        - index
+      properties:
+        end:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketEnd'
+            - type: 'null'
+          description: >
+            The end of the range, or null while the engine knows no end. It
+            never changes and never goes back to null: a client that has an end
+            keeps it.
+        resultValue:
+          type: [integer, 'null']
+          format: int64
+          description: >
+            The number that the oracle signed, in the unit of the bounds. It can
+            be outside the bounds, and zero is a result. Limit it to the bounds
+            for the payout. When it is set, HI and LO can be redeemed. It never
+            changes and never goes back to null: a client that has a result
+            keeps it.
+        currentConditionId:
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{64}$'
+          description: >
+            The current market in the series of this market, or null. It is the
+            open market with liquidity that has the latest end date. All
+            markets of one feed with an end date in the slot are one series.
+            The slots `n10` and `n20` of a feed are two others. It can be this
+            market.
+        index:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketIndex'
+            - type: 'null'
+          description: >
+            The index of the feed at the time of the answer, also after the end
+            of this market. Null when the last second had no valid reading.
+
+    NumericMarketEnd:
+      type: object
+      required:
+        - reason
+        - endedAt
+        - print
+      properties:
+        reason:
+          type: string
+          enum: [knock-out, end-date, outage]
+          description: >
+            `knock-out`: the index was at a bound. `end-date`: the end date
+            came. `outage`: the end date came while the oracle had no index.
+        endedAt:
+          type: string
+          format: date-time
+          description: The time of the print, or the end date after an outage.
+        print:
+          $ref: '#/components/schemas/NumericMarketPrint'
+
+    NumericMarketPrint:
+      type: object
+      description: The reading of the oracle that gives the end value. After an outage it is older than the end.
+      required:
+        - number
+        - time
+        - index
+      properties:
+        number:
+          type: integer
+          format: int64
+        time:
+          type: integer
+          format: int64
+          description: Milliseconds of Unix time.
+        index:
+          type: integer
+          format: int64
+          description: The end value, in the unit of the bounds. It can be outside the bounds.
+
+    NumericMarketIndex:
+      type: object
+      required:
+        - value
+        - readingTime
+      properties:
+        value:
+          type: integer
+          format: int64
+          description: The index, in the unit of the bounds.
+        readingTime:
+          type: integer
+          format: int64
+          description: The time of the reading in milliseconds of Unix time.
+
+    NumericMarketStatusChanged:
+      type: object
+      description: >
+        The complete status of a numeric market, sent over the market hub. The
+        server sends it after a join, when the market ends, when it gets its
+        result, and when another market becomes the current one of its series. A
+        second copy changes nothing. `end` and `resultValue` never go back to
+        null, so a client keeps the value that it has.
+      required:
+        - conditionId
+        - numericStatus
+      properties:
+        conditionId:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        numericStatus:
+          $ref: '#/components/schemas/NumericMarketStatus'
+
+    NumericMarketTick:
+      type: object
+      description: >
+        The index and the prices of an open numeric market, sent over the market
+        hub about once each second. Each price is the one that the preview of an
+        order for one share gives at this moment, in msat for one share of
+        1000 sat. A price is null while the market takes no such order.
+        A client ignores a key that it does not know. It takes a tick when
+        `readingNumber` is equal to or higher than the one of its last tick,
+        because a trade changes the prices at the same reading.
+      required:
+        - conditionId
+        - readingNumber
+        - readingTime
+        - index
+        - hiBuy
+        - hiSell
+        - loBuy
+        - loSell
+      properties:
+        conditionId:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        readingNumber:
+          type: integer
+          format: int64
+          description: The number of the oracle reading.
+        readingTime:
+          type: integer
+          format: int64
+          description: The time of the reading in milliseconds of Unix time.
+        index:
+          type: [integer, 'null']
+          format: int64
+          description: The index, in the unit of the bounds. Null when the reading has none.
+        hiBuy:
+          type: [integer, 'null']
+          format: int32
+          description: What a buyer pays for one HI share.
+        hiSell:
+          type: [integer, 'null']
+          format: int32
+          description: What a seller gets for one HI share.
+        loBuy:
+          type: [integer, 'null']
+          format: int32
+          description: What a buyer pays for one LO share.
+        loSell:
+          type: [integer, 'null']
+          format: int32
+          description: What a seller gets for one LO share.
 
     MarketPriceHistoryPoint:
       type: object
@@ -6321,7 +7186,7 @@ components:
             Market price numerator `k`. Valid range is `1 <= k <= D - 1`,
             where `D` is the market's immutable `divisibility`. Current yes/no
             and categorical markets use D=1000 (0.1% price precision).
-            Numeric market creation and trading are currently disabled.
+            Numeric markets use D=1000000.
         volumeSubunits:
           type: integer
           format: int64
@@ -6348,6 +7213,20 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/MarketPriceHistoryPoint'
+
+    NumericIndexHistoryResponse:
+      type: object
+      required: [conditionId, feed, points]
+      properties:
+        conditionId: { type: string }
+        feed: { type: string, pattern: '^[a-z]{1,16}[1-9][0-9]{0,3}$' }
+        points: { type: array, maxItems: 500, items: { $ref: '#/components/schemas/NumericIndexPoint' } }
+    NumericIndexPoint:
+      type: object
+      required: [time, index]
+      properties:
+        time: { type: integer, format: int64, minimum: 0, description: Unix time in milliseconds. }
+        index: { type: integer, format: int64 }
 
     MarketPriceHistoryResponse:
       type: object
@@ -6563,7 +7442,7 @@ components:
       enum: [autoBookmark, resolutionNotices, creationNotices]
       description: >
         `autoBookmark`: "Bookmark markets I trade in". `resolutionNotices`: the
-        verified resolution of a bookmarked market. `creationNotices`: a new
+        verified resolution, numeric end or successor of a bookmarked market. `creationNotices`: a new
         market of a followed creator.
 
     AccountSettings:
@@ -6637,10 +7516,12 @@ components:
 
     AccountNoticeKind:
       type: string
-      enum: [resolved, created]
+      enum: [resolved, created, ended, successor]
       description: >
         `resolved`: the verified resolution of a bookmarked market.
         `created`: a new market of a followed creator.
+        `ended`: the first stop or result of a bookmarked numeric market.
+        `successor`: a new current market replaces a bookmarked market in the same series.
 
     AccountNotice:
       type: object
@@ -6649,7 +7530,7 @@ components:
       properties:
         noticeId:
           type: string
-          description: '`{conditionId}-resolved` or `{conditionId}-created`. A push of the same notice has the same identity.'
+          description: '`{conditionId}-{kind}`. A push of the same notice has the same identity.'
         kind:
           $ref: '#/components/schemas/AccountNoticeKind'
         conditionId:
@@ -6659,6 +7540,22 @@ components:
           nullable: true
           pattern: '^[0-9a-f]{64}$'
           description: The creator of a `created` notice. Null for a `resolved` notice.
+        feed:
+          type: string
+          description: Required for ended and successor only.
+        slot:
+          type: string
+          description: Required for ended and successor only.
+        reason:
+          type: string
+          nullable: true
+          enum: [knock-out, end-date, outage, null]
+          description: Required for ended only. Null until the stop is known.
+        previousEndsAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Successor only. The scheduled end of the market before it, while that market was open at `occurredAt`. A position can move until then or until an early end. Null when it had ended.
         occurredAt:
           type: string
           format: date-time
@@ -6785,7 +7682,6 @@ components:
           type: boolean
           description: True mutes the subject. False unmutes it.
 
-
     MarketMetadataSnapshot:
       type: object
       required:
@@ -6857,7 +7753,6 @@ components:
             Markets created by this pubkey. May be empty if the creator has
             not registered any markets yet.
 
-
     ParticipationScoreResponse:
       type: object
       required:
@@ -6900,9 +7795,10 @@ components:
         `purchase` credits purchased Score. `capability-binding` is the
         admission charge of an order. `invalid-capability-validation` is the
         charge for an invalid proof or DLEQ validation attempt.
-        `reused-output-penalty` is the 100 Score penalty for an order whose
-        output was already used by another operation, so that the order was
-        removed from its settlement.
+        `reused-output-penalty` is the penalty for an order whose output was
+        already used by another operation, so that the order was removed from
+        its settlement. It is 100 Score, or the Score deposit of a numeric
+        order.
 
     ParticipationScoreHistoryEntry:
       type: object
@@ -6994,6 +7890,150 @@ components:
             - type: 'null'
           description: The recorded settlement failure, or null when none is recorded.
 
+    NumericOrderReceipt:
+      type: object
+      description: >
+        Why an accepted order of a numeric market got its price. All times are
+        milliseconds of Unix time.
+      additionalProperties: false
+      required:
+        - orderId
+        - marketId
+        - side
+        - faceAmountSubunits
+        - price
+        - quotePaymentSubunits
+        - ruleVersion
+        - parameterRevision
+        - receivedAt
+        - waitMs
+        - maximumDelayMs
+        - reading
+        - skippedReadings
+        - message
+        - signature
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        marketId:
+          type: string
+          description: The route of the order, `{conditionId}-HI` or `{conditionId}-LO`.
+        side:
+          $ref: '#/components/schemas/OrderSide'
+        faceAmountSubunits:
+          type: integer
+          format: int64
+          minimum: 1000000
+          description: The size of the order. One share is 1000000.
+        price:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 999999
+          description: The price of one share of the ordered token in msat.
+        quotePaymentSubunits:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >
+            The number of shares times `price`, in msat and without the fees of
+            the mint.
+        ruleVersion:
+          type: integer
+          format: int32
+          description: The version of the price rule.
+        parameterRevision:
+          type: integer
+          format: int32
+          description: The revision of the parameters of the price rule.
+        receivedAt:
+          type: integer
+          format: int64
+          description: The time when the engine received the order.
+        waitMs:
+          type: integer
+          format: int32
+          description: >
+            The price comes from a reading that is at least this much later
+            than `receivedAt`.
+        maximumDelayMs:
+          type: integer
+          format: int32
+          description: >
+            The highest `delay` of a reading that can price an order of a
+            narrow market.
+        reading:
+          $ref: '#/components/schemas/NumericReceiptReading'
+        skippedReadings:
+          type: array
+          items:
+            $ref: '#/components/schemas/NumericSkippedReading'
+          description: >
+            Each reading from `receivedAt` plus `waitMs` to the one that gave
+            the price.
+        message:
+          type: string
+          description: >
+            The text that the oracle signed for this reading, exactly as the
+            engine received it.
+        signature:
+          type: string
+          pattern: '^[0-9a-f]{128}$'
+          description: >
+            The BIP-340 signature of the oracle over the tagged hash of
+            `message` with the tag `bitcaster/oracle/stream/v1`.
+
+    NumericReceiptReading:
+      type: object
+      description: The reading of the oracle that gave the price.
+      additionalProperties: false
+      required:
+        - number
+        - time
+        - index
+        - move
+        - delay
+      properties:
+        number:
+          type: integer
+          format: int64
+          description: The number of the reading, `time` divided by 200 and rounded down.
+        time:
+          type: integer
+          format: int64
+        index:
+          type: integer
+          format: int64
+          description: The index value, in the unit of the bounds of the market.
+        move:
+          type: integer
+          format: int64
+          description: The recent move of the index that the oracle states for this reading.
+        delay:
+          type: [integer, 'null']
+          format: int64
+          description: The delay of the price sources in milliseconds, or null when the oracle states none.
+
+    NumericSkippedReading:
+      type: object
+      additionalProperties: false
+      required:
+        - number
+        - reason
+      properties:
+        number:
+          type: integer
+          format: int64
+        reason:
+          type: string
+          enum: [missing, invalid, clock, range, late, no-move]
+          description: >
+            `missing`: the engine did not receive the reading. `invalid`: it has
+            no valid index. `clock`: its time does not agree with the clock of
+            the engine. `range`: the market was not open at this reading. `late`:
+            its delay is above `maximumDelayMs`. `no-move`: the oracle states no
+            recent move.
 
     LatestConfirmedTrade:
       type: object
@@ -7063,6 +8103,8 @@ components:
             outcome books use `marketId = "{conditionId}-{outcomeName}"`;
             the one-vs-rest complement is selected on order submission with
             `tokenSide = "Complement"` rather than a compound public market ID.
+            A numeric market always has `HI` and `LO`. It has no order book and
+            no complement.
           items:
             type: string
         outcomeDetails:
@@ -7117,7 +8159,8 @@ components:
           description: >
             Oracle attestation deadline carried from the mintd condition
             snapshot. The market auto-closes at this instant when the kind-89
-            attestation has not yet been observed.
+            attestation has not yet been observed. For a numeric market, it is
+            the end date, and the market can end earlier at a bound.
         closedAt:
           type: string
           format: date-time
@@ -7125,21 +8168,27 @@ components:
           description: >
             Engine-side close timestamp. Null while the market is open. Closed
             market detail pages use this value as the resolution date; deadline
-            remains the scheduled oracle maturity time.
+            remains the scheduled oracle maturity time. For a numeric market, it
+            is the same time as `numericStatus.end.endedAt`. It stays null for a
+            closed numeric market when the engine has the result and not the end.
         finalOutcome:
           type: string
           nullable: true
           description: >
             Winning outcome known to the engine after an oracle attestation
             close. Null for deadline-only closes or markets that have not yet
-            resolved.
+            resolved. Always null for a numeric market: its result is the number
+            in `numericStatus.resultValue`, and HI and LO share the payout.
         state:
           type: string
           enum: [open, closed]
           description: >
             Engine-side lifecycle state. `open` accepts new orders; `closed`
             does not. Source of truth is the matching engine's lifecycle state,
-            NOT mintd's attestation status.
+            NOT mintd's attestation status. A numeric market is `closed` when
+            `numericStatus.end` or `numericStatus.resultValue` is set. While it
+            is `open`, an order can still be refused: before the market has
+            liquidity, and after its end date.
         createdAt:
           type: string
           format: date-time
@@ -7222,7 +8271,9 @@ components:
             When the engine last successfully pulled the mintd condition
             snapshot used to populate this entry's mintd-sourced fields.
             Mirrored on every entry so callers can render staleness
-            indicators per market without an additional request.
+            indicators per market without an additional request. An entry of a
+            numeric market has no mintd-sourced field, so this time says nothing
+            about it.
         latestConfirmedTrades:
           type: array
           minItems: 0
@@ -7242,7 +8293,22 @@ components:
             During a short read-model catch-up, a request without `ids` can get
             the last array that the engine read for this market. That array
             can lag the latest confirmed trade. An empty array then means that
-            no confirmed trade existed at that read.
+            no confirmed trade existed at that read. A numeric market always has
+            an empty array. Its prices come with `NumericMarketTick`.
+        numeric:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketFacts'
+            - type: 'null'
+          description: >
+            The facts of a numeric market. Absent for each other market.
+        numericStatus:
+          x-nullable: true
+          oneOf:
+            - $ref: '#/components/schemas/NumericMarketStatus'
+            - type: 'null'
+          description: >
+            The state of a numeric market. Absent for each other market.
 
     MarketCatalogueResponse:
       type: object

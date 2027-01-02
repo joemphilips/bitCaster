@@ -35,7 +35,7 @@ export function FundsList({ funds, read, recoveryStatus }: FundsListProps) {
   // amount can fade to the normal style.
   const seen = new Map<string, number>();
   return (
-    <ul className="space-y-1" aria-label={t("portfolio.funds")}>
+    <ul className="enter-list space-y-1" aria-label={t("portfolio.funds")}>
       {funds.map((fund) => {
         const mint = normalizeUrl(fund.mintUrl);
         const index = seen.get(mint) ?? 0;

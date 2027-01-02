@@ -56,6 +56,7 @@ import { refreshMintInfoWithoutActivating } from "@/lib/walletOps";
 import {
   MAX_CONDITION_REGISTRATION_FEE_SUBUNITS,
   getAvailableRegularBalanceSubunits,
+  RegistrationFeeReturned,
   registrationFeeForPolicy,
   requiredMarketCreationOutcomeCollections,
 } from "@/lib/marketRegistrationFee";
@@ -83,23 +84,11 @@ type RegistrationFeePrompt = {
 };
 type RegistrationFeeTopUpStage = "closed" | "modal" | "overlay";
 
+/** Read the settings again before each payment, because the mint can change its fee. */
 async function activeMintCapabilities() {
-  const wallet = useWalletStore.getState();
-  let mint = wallet.mints.find((candidate) => candidate.url === wallet.activeMintUrl);
-  let capabilities = detectMintCapabilities(mint?.info);
-  if (!mint && wallet.activeMintUrl) {
-    await refreshMintInfoWithoutActivating(wallet.activeMintUrl);
-    const refreshed = useWalletStore.getState();
-    mint = refreshed.mints.find((candidate) => candidate.url === refreshed.activeMintUrl);
-    capabilities = detectMintCapabilities(mint?.info);
-  }
-  if (mint && !capabilities.ctfSettings) {
-    await refreshMintInfoWithoutActivating(mint.url);
-    const refreshed = useWalletStore.getState();
-    mint = refreshed.mints.find((candidate) => candidate.url === refreshed.activeMintUrl);
-    capabilities = detectMintCapabilities(mint?.info);
-  }
-  return capabilities;
+  await refreshMintInfoWithoutActivating(useWalletStore.getState().activeMintUrl);
+  const { mints, activeMintUrl } = useWalletStore.getState();
+  return detectMintCapabilities(mints.find((mint) => mint.url === activeMintUrl)?.info);
 }
 
 function defaultYesNoOutcomes(): WizardOutcome[] {
@@ -192,8 +181,18 @@ function wizardMarketInput(draft: WizardDraft): MarketCreationInput {
   };
 }
 
+class CreationChanged extends Error {}
+
+/** A stale tab must not replace a later payment when it resumes or returns a fee. */
+function anotherCreationSaved(creationId: string) {
+  const persisted = JSON.parse(localStorage.getItem("bitcaster-market-draft") ?? "null");
+  const saved = persisted?.state?.draft?.creation?.creationId;
+  return saved !== undefined && saved !== creationId;
+}
+
 /** Write the pointer to storage. Keep the current pointer object when it names this creation. */
 function retainCreationPointer(pointer: BrowserMarketCreationPointer) {
+  if (anotherCreationSaved(pointer.creationId)) throw new CreationChanged();
   useMarketDraftStore.getState().setDraft((previous) => ({
     ...previous,
     creation: previous.creation?.creationId === pointer.creationId ? previous.creation : pointer,
@@ -780,7 +779,7 @@ export function useMarketCreationState() {
   );
 
   const submitMarket = useCallback(
-    async (options: { registrationFeeConfirmed: boolean; resume?: boolean }) => {
+    async (options: { confirmedFee?: number; resume?: boolean } = {}) => {
       if (isSubmitting) return;
       setCreationStep(
         options.resume && currentRetainedRecord
@@ -791,6 +790,7 @@ export function useMarketCreationState() {
       );
       setSubmitError(null);
       const draft = useMarketDraftStore.getState().draft;
+      let attemptedId: string | undefined;
       let session: ReturnType<typeof browserMarketCreationSession> | undefined;
       try {
         if (!useMarketDraftStore.getState().hasCreationPersistence())
@@ -831,7 +831,9 @@ export function useMarketCreationState() {
           if (!isCurrentDraftThumbnail(draft.thumbnailId))
             throw new Error(t("marketCreation.creationStorageUnavailable"));
           await prepareMarketCreationRequest(normalized.metadata, thumbnail);
-          const capabilities = await activeMintCapabilities();
+          const capabilities = await activeMintCapabilities().catch(() => {
+            throw new Error(t("marketCreation.creationIncompleteError"));
+          });
           if (!capabilities.ctfSettings)
             throw new Error(
               capabilities.ctf
@@ -855,7 +857,7 @@ export function useMarketCreationState() {
                 ),
               }),
             );
-          if (feeAmount > 0 && !options.registrationFeeConfirmed) {
+          if (feeAmount > 0 && feeAmount !== options.confirmedFee) {
             const balance = await getAvailableRegularBalanceSubunits(
               session.binding.mintUrl,
               normalized.metadata.baseAsset,
@@ -893,6 +895,7 @@ export function useMarketCreationState() {
           });
         }
         setRetainedRecord(record);
+        attemptedId = record.creationId;
         const savedPointer = { creationId: record.creationId, binding: session.binding };
         const result = await completeBrowserMarketCreation(
           session,
@@ -952,6 +955,19 @@ export function useMarketCreationState() {
         setCreatedMarketDivisibility(snapshotDivisibility);
         setCreatedMarketConditionId(result.conditionId);
       } catch (error) {
+        if (
+          error instanceof CreationChanged ||
+          (attemptedId && anotherCreationSaved(attemptedId))
+        ) {
+          await useMarketDraftStore.persist.rehydrate();
+          return;
+        }
+        if (error instanceof RegistrationFeeReturned && attemptedId) {
+          releaseCreationPointer(attemptedId);
+          setRetainedRecord(null);
+          setSubmitError(t("marketCreation.registrationFeeReturned"));
+          return;
+        }
         const oracleKeyError = oracleKeyConflictMessage(error);
         const capacityError =
           error instanceof OracleBackupCapacityError
@@ -1017,11 +1033,11 @@ export function useMarketCreationState() {
   );
 
   const onCreateMarket = useCallback(async () => {
-    await submitMarket({ registrationFeeConfirmed: false });
+    await submitMarket();
   }, [submitMarket]);
 
   const onResumeCreation = useCallback(async () => {
-    await submitMarket({ registrationFeeConfirmed: false, resume: true });
+    await submitMarket({ resume: true });
   }, [submitMarket]);
 
   const onDismissCreationError = useCallback(() => {
@@ -1066,8 +1082,8 @@ export function useMarketCreationState() {
 
   const onConfirmRegistrationFee = useCallback(async () => {
     setRegistrationFeePrompt(null);
-    await submitMarket({ registrationFeeConfirmed: true });
-  }, [submitMarket]);
+    await submitMarket({ confirmedFee: registrationFeePrompt?.feeSubunits });
+  }, [submitMarket, registrationFeePrompt]);
 
   const onCancelRegistrationFee = useCallback(() => {
     setRegistrationFeePrompt(null);
@@ -1085,7 +1101,7 @@ export function useMarketCreationState() {
   const onRegistrationFeeTopUpSuccess = useCallback(async () => {
     setRegistrationFeeTopUpStage("closed");
     setRegistrationFeeTopUp(null);
-    await submitMarket({ registrationFeeConfirmed: false });
+    await submitMarket();
   }, [submitMarket]);
 
   return {

@@ -33,6 +33,12 @@ public interface IMarketHubClient
 
     /// <summary>The chat changes of one room, sent to its chat group at most once each second.</summary>
     Task MarketChatBatch(MarketChatBatchMessage message);
+
+    /// <summary>The complete status of a numeric market, sent to the caller after a join and to its group after each change.</summary>
+    Task NumericMarketStatusChanged(NumericMarketStatusChanged message);
+
+    /// <summary>The index and the prices of an open numeric market, sent to its group about once each second.</summary>
+    Task NumericMarketTick(NumericMarketTick message);
 }
 
 public sealed record OrderAcceptedDelta(

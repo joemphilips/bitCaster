@@ -1,4 +1,11 @@
+import vectors from "../../../../test-vectors/numeric-oracle-v1.json";
+import { useNumericMarket } from "@/hooks/useNumericMarket";
+import { fetchNumericMarket, fetchOrderBook } from "../markets";
+import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { refreshOrderBook } from "@/lib/orderBookRefresh";
+vi.mock("@/lib/orderBookRefresh", () => ({ refreshOrderBook: vi.fn(async () => undefined) }));
 
 const signalrMock = vi.hoisted(() => {
   const connection = {
@@ -22,7 +29,7 @@ const signalrMock = vi.hoisted(() => {
     registeredHandlers.set(eventName, handler);
   });
 
-  return { connection, registeredHandlers };
+  return { connection, registeredHandlers, reconnect: vi.fn() };
 });
 
 vi.mock("@microsoft/signalr", () => ({
@@ -30,7 +37,8 @@ vi.mock("@microsoft/signalr", () => ({
     withUrl() {
       return this;
     }
-    withAutomaticReconnect() {
+    withAutomaticReconnect(policy: unknown) {
+      signalrMock.reconnect(policy);
       return this;
     }
     build() {
@@ -48,6 +56,10 @@ import {
   applyConfirmedTradeDelta,
   disconnect,
   joinMarket,
+  joinNumericMarket,
+  leaveNumericMarket,
+  onNumericMarketStatusChanged,
+  onNumericMarketTick,
   onConfirmedTradeRecorded,
   onMarketCommentsChanged,
   onMarketFundingUpdated,
@@ -143,6 +155,16 @@ describe("onAnyMarketStatusChanged", () => {
 });
 
 describe("joinMarket reconnect recovery", () => {
+  it("tries again after an outage of any length", async () => {
+    await joinMarket("cond-YES");
+    const policy = signalrMock.reconnect.mock.lastCall![0];
+    const delays = [0, 1, 2, 3, 4, 1_000].map((previousRetryCount) =>
+      policy.nextRetryDelayInMilliseconds({ previousRetryCount }),
+    );
+    expect(delays).toEqual([0, 2_000, 5_000, 10_000, 30_000, 30_000]);
+    leaveMarket("cond-YES");
+  });
+
   it("shares an in-flight refusal with every owner instead of treating a refcount as success", async () => {
     let rejectJoin!: (reason: Error) => void;
     let entered!: () => void;
@@ -912,4 +934,204 @@ it("repairs a subscribed portfolio with no conditional assets on global loss", a
   receive({ token: "4".repeat(32), conditionId: null });
   expect(repair).toHaveBeenCalledWith("4".repeat(32));
   observer.dispose();
+});
+
+const mintUrl = "https://mint.example";
+const vector = vectors.markets[0];
+vi.mock("@bitcaster/client-sdk/ctfRangeMintMetadata", () => ({
+  loadCtfRangeMintMetadata: async (input: { mintUrl: string; conditionId: string }) => {
+    if (input.mintUrl !== mintUrl) throw new Error("unreadable mint record");
+    return {
+      numeric: {
+        conditionId: input.conditionId,
+        loBound: vector.lo_bound,
+        hiBound: vector.hi_bound,
+        precision: 0,
+        oraclePublicKey: vectors.public_key,
+        eventId: vector.event_id,
+        valueUnit: vector.unit,
+        eventMaturityEpoch: vector.end,
+      },
+    };
+  },
+}));
+
+describe("numeric groups", () => {
+  const conditionId = "3f".repeat(32);
+  const row = {
+    conditionId,
+    creatorPubkey: null,
+    baseAsset: "sat",
+    outcomes: ["HI", "LO"],
+    divisibility: 1_000_000,
+    thumbnailUrl: null,
+    outcomeDetails: [{ name: "HI" }, { name: "LO" }],
+    numeric: {
+      feed: "usd1",
+      slot: "n10",
+      generation: 42,
+      lower: vector.lo_bound,
+      upper: vector.hi_bound,
+      precision: 0,
+      unit: vector.unit,
+      endsAt: new Date(vector.end * 1000).toISOString(),
+      oraclePubkey: vectors.public_key,
+      oracleEventId: vector.event_id,
+    },
+  };
+  const numericStatus = { end: null, resultValue: 0, currentConditionId: null, index: null };
+
+  it.each(["changed bound", "unreadable mint record"])(
+    "withholds the market on %s",
+    async (reason) => {
+      const changed = reason === "changed bound";
+      const registration = changed
+        ? { ...row, numeric: { ...row.numeric, lower: row.numeric.lower + 1 } }
+        : row;
+      vi.stubGlobal("fetch", async () => Response.json(registration));
+      try {
+        const view = renderHook(() =>
+          useNumericMarket(conditionId, changed ? mintUrl : "https://other.example"),
+        );
+        await act(flushMicrotasks);
+        expect(view.result.current.failed).toBe(true);
+        expect(view.result.current.market).toBeFalsy();
+        expect(view.result.current.preview).toBeNull();
+        expect(signalrMock.connection.invoke).not.toHaveBeenCalled();
+        view.unmount();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("clears a failed join on a late valid message", async () => {
+    vi.stubGlobal("fetch", async () => Response.json(row));
+    signalrMock.connection.invoke.mockRejectedValueOnce(new Error("disconnected"));
+    try {
+      const view = renderHook(() => useNumericMarket(conditionId, mintUrl));
+      await act(flushMicrotasks);
+      expect(view.result.current.failed).toBe(true);
+      const changed = signalrMock.registeredHandlers.get("NumericMarketStatusChanged")!;
+      act(() => changed({ conditionId, numericStatus: {} }));
+      expect(view.result.current.failed).toBe(true);
+      act(() => changed({ conditionId, numericStatus }));
+      expect(view.result.current.live?.numericStatus).toEqual(numericStatus);
+      expect(view.result.current.failed).toBe(false);
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("asks the hub again when no price arrives, with one membership", async () => {
+    vi.stubGlobal("fetch", async () => Response.json(row));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const view = renderHook(() => useNumericMarket(conditionId, mintUrl));
+      await act(flushMicrotasks);
+      const join = ["JoinNumericMarket", conditionId];
+      const invoked = () => signalrMock.connection.invoke.mock.calls;
+      expect(invoked()).toEqual([join]);
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(view.result.current.live?.tick).toBeNull();
+      expect(invoked()).toEqual([join, join]);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(invoked()).toEqual([join, join, join]);
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(invoked()).toEqual([join, join, join, ["LeaveNumericMarket", conditionId]]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("joins by registration, receives the numeric result and never opens a book", async () => {
+    const fetch = vi.fn(async () => Response.json(row));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const view = renderHook(() => useNumericMarket(conditionId, mintUrl));
+      await act(flushMicrotasks);
+      expect(view.result.current.market?.type).toBe("numeric");
+      expect(view.result.current.preview).toBeTypeOf("function");
+      expect(signalrMock.connection.invoke).toHaveBeenCalledWith("JoinNumericMarket", conditionId);
+      const changed = signalrMock.registeredHandlers.get("NumericMarketStatusChanged")!;
+      act(() => changed({ conditionId, numericStatus }));
+      expect(view.result.current.live?.numericStatus).toEqual(numericStatus);
+      view.unmount();
+      expect(signalrMock.connection.invoke).toHaveBeenCalledWith("LeaveNumericMarket", conditionId);
+      await expect(fetchOrderBook(conditionId + "-HI")).rejects.toThrow();
+      fetch.mockResolvedValueOnce(Response.json({ ...row, numeric: null }));
+      expect(await fetchNumericMarket(conditionId)).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("rejoins without a handler and never requests an order book", async () => {
+    await joinNumericMarket(conditionId);
+    vi.mocked(refreshOrderBook).mockClear();
+    signalrMock.connection.reconnectedHandler?.();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(signalrMock.connection.invoke).toHaveBeenCalledTimes(2);
+    expect(refreshOrderBook).not.toHaveBeenCalled();
+    await leaveNumericMarket(conditionId);
+  });
+  it("shares numeric ownership, restores membership and refreshes the numeric snapshot", async () => {
+    await Promise.all([joinNumericMarket(conditionId), joinNumericMarket(conditionId)]);
+    await leaveNumericMarket(conditionId);
+    const refresh = vi.fn();
+    const remove = onMarketRejoined(conditionId, refresh);
+    signalrMock.connection.reconnectedHandler?.();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    remove();
+    await refreshMarketSnapshot(conditionId);
+    await leaveNumericMarket(conditionId);
+    signalrMock.connection.reconnectedHandler?.();
+    await flushTaskQueue();
+    expect(signalrMock.connection.invoke.mock.calls).toEqual([
+      ["JoinNumericMarket", conditionId],
+      ["JoinNumericMarket", conditionId],
+      ["JoinNumericMarket", conditionId],
+      ["LeaveNumericMarket", conditionId],
+    ]);
+  });
+  it("delivers valid numeric status and tick only to listeners of the condition", async () => {
+    const status = vi.fn(),
+      tick = vi.fn();
+    const stopStatus = onNumericMarketStatusChanged(conditionId, status);
+    const stopTick = onNumericMarketTick(conditionId, tick);
+    await joinNumericMarket(conditionId);
+    const changed = signalrMock.registeredHandlers.get("NumericMarketStatusChanged")!;
+    const price = signalrMock.registeredHandlers.get("NumericMarketTick")!;
+    const message = {
+      conditionId,
+      numericStatus: { end: null, resultValue: 0, currentConditionId: null, index: null },
+    };
+    const quote = {
+      conditionId,
+      readingNumber: 8990000123,
+      readingTime: 1798000024612,
+      index: 1012400,
+      hiBuy: 563000,
+      hiSell: 553000,
+      loBuy: 447000,
+      loSell: 437000,
+    };
+    changed({ ...message, conditionId: "ab".repeat(32) });
+    price({ ...quote, conditionId: "ab".repeat(32) });
+    changed({ ...message, numericStatus: {} });
+    price({ ...quote, loSell: "0" });
+    changed({ ...message, extra: true });
+    price({ ...quote, extra: true });
+    stopTick();
+    stopStatus();
+    changed(message);
+    price(quote);
+    expect(status.mock.calls).toEqual([[message]]);
+    expect(tick.mock.calls).toEqual([[quote]]);
+    await leaveNumericMarket(conditionId);
+  });
 });

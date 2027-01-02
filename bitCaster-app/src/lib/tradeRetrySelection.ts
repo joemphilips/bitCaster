@@ -27,6 +27,19 @@ export function tradeSelectionForRetry(
   );
 }
 
+/** The trade form selection that sells the token which the wallet holds as this outcome set. */
+export function tradeSelectionForHolding(
+  market: SdkMarketForTrading,
+  heldOutcomeSetId: string,
+): TradeSelection | null {
+  return (
+    selectionCandidates(market).find(
+      (selection) =>
+        resolveOutcomeSets(market, selection)?.selectedOutcomeSetId === heldOutcomeSetId,
+    ) ?? null
+  );
+}
+
 /** The trade form selection for the YES or NO button of a market card. */
 export function tradeSelectionForCard(
   market: SdkMarketForTrading,
@@ -49,8 +62,8 @@ function selectionCandidates(market: SdkMarketForTrading): TradeSelection[] {
         { side: "yes" as const, outcomeId: outcome.id },
         { side: "no" as const, outcomeId: outcome.id },
       ]);
-    // The trade form offers no FOK order for these market types.
     case "numeric":
+      return [{ side: "hi" }, { side: "lo" }];
     case "twodimensional":
       return [];
     default:

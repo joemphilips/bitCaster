@@ -19,10 +19,10 @@ export const FINAL_PROFILE_APPLICATION_ID = 0x4243444d
 // (release 10) adds the outgoing transfer state `refused` (ADR-036) and the
 // final failure answer of a wallet melt.
 // Version 21 admits rejected funding and its journaled reclaim.
-export const FINAL_PROFILE_SCHEMA_VERSION = 21
+export const FINAL_PROFILE_SCHEMA_VERSION = 22
 export const FINAL_PROFILE_SCHEMA_NAME = 'bitcaster-daemon-profile'
 export const FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST =
-  'ac1c693f1254bc4c3257aef5d118756675ad78fd364469f63a4e7112e83a1ade'
+  '34cf44572c5947ab78be060bc411c6745d1f6d184c3b14b1d383cf2d445ff82b'
 
 const artifactBytesMax = 16 * 1_024 * 1_024
 const recordBytesMax = 64 * 1_024
@@ -41,6 +41,19 @@ export function profileSchemaMarkerTableSql(schemaVersion: number): string {
   ) STRICT`
 }
 
+export const ROLL_SCHEMA = `CREATE TABLE daemon_numeric_rolls (
+    rollId TEXT PRIMARY KEY NOT NULL,
+    mint TEXT NOT NULL,
+    sourceConditionId TEXT NOT NULL,
+    side TEXT NOT NULL CHECK (side IN ('HI','LO')),
+    targetConditionId TEXT NOT NULL CHECK (targetConditionId <> sourceConditionId),
+    shares INTEGER NOT NULL CHECK (shares > 0),
+    orders TEXT NOT NULL CHECK (json_type(orders) = 'array'),
+    stopReason TEXT CHECK (stopReason IN ('done','market','price','refused','failed','too-small','interrupted','funds','score')),
+    createdAtMs INTEGER NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0)
+  ) STRICT`
+
 export const ONCHAIN_SCHEMA = [
   `CREATE TABLE daemon_onchain_mint_quotes (
     scope_id TEXT NOT NULL REFERENCES custody_scopes(scope_id),
@@ -54,6 +67,8 @@ export const ONCHAIN_SCHEMA = [
   ) STRICT`,
 ]
 
+export const ABORT_REASON_SCHEMA =
+  "ALTER TABLE custody_operations ADD COLUMN abort_reason TEXT CHECK (abort_reason IN ('partly-spent','recipient-spent','keyset-changed'))"
 export const MELT_SCHEMA = [
   'ALTER TABLE custody_operations ADD COLUMN melt_pending_seen INTEGER NOT NULL DEFAULT 0 CHECK (melt_pending_seen IN (0, 1))',
   'ALTER TABLE custody_operations ADD COLUMN melt_outpoint TEXT',
@@ -69,6 +84,7 @@ export const MELT_FAILURE_ANSWER_SCHEMA = [
 
 export const FINAL_PROFILE_SCHEMA_SQL = [
   ...ONCHAIN_SCHEMA,
+  ROLL_SCHEMA,
   ...NATIVE_BOOKMARK_SCHEMA_SQL,
   ...NATIVE_ORACLE_SCHEMA_SQL,
   profileSchemaMarkerTableSql(FINAL_PROFILE_SCHEMA_VERSION),
@@ -826,6 +842,7 @@ export const FINAL_PROFILE_SCHEMA_SQL = [
   ) STRICT`,
   ...MELT_SCHEMA,
   ...MELT_FAILURE_ANSWER_SCHEMA,
+  ABORT_REASON_SCHEMA,
   `CREATE TABLE custody_operation_inputs (
     scope_id TEXT NOT NULL,
     operation_id TEXT NOT NULL,

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { PLChartData, PLTimeSelector } from "@/types/portfolio";
 import { InlineAmount } from "@/components/shared/InlineAmount";
 import { useTranslation } from "react-i18next";
@@ -19,6 +20,8 @@ interface PLChartProps {
   totalValueLoading?: boolean;
   /** The selected range's history is loading. */
   loading?: boolean;
+  /** The actions on the balance. They show between the value and its chart. */
+  actions?: ReactNode;
   onTimeRangeChange?: (range: PLTimeSelector) => void;
 }
 
@@ -29,6 +32,7 @@ export function PLChart({
   totalValueKnown,
   totalValueLoading,
   loading = false,
+  actions,
   onTimeRangeChange,
 }: PLChartProps) {
   const { t } = useTranslation();
@@ -92,6 +96,8 @@ export function PLChart({
           )}
         </div>
       </div>
+
+      {actions}
 
       {/* SVG Chart */}
       <div

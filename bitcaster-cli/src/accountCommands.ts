@@ -153,7 +153,7 @@ async function likedMarketMetadata(
     // Each batch fits in one catalogue page.
     for (const ids of marketCatalogueIdBatches(conditionIds)) {
       const response = await client.queryMarkets(
-        { ids, state: 'All', pageSize: ids.length },
+        { ids, numeric: 'include', state: 'All', pageSize: ids.length },
         AbortSignal.timeout(5_000),
       )
       // A catalogue entry names its market by the wire field `conditionId`.

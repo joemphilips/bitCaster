@@ -3,6 +3,7 @@ import i18n from "@/i18n";
 import { Amount, OutputData } from "@cashu/cashu-ts";
 
 const mocks = vi.hoisted(() => ({
+  reclaim: vi.fn(),
   classifyBearer: vi.fn(),
   executeOutgoing: vi.fn(),
   getBoundedCanonicalRegularProofs: vi.fn(),
@@ -24,6 +25,8 @@ vi.mock("@/lib/browserDurableOutgoingCashuTransfer", () => ({
     mocks.executeOutgoing(...args),
   readBrowserDurableOutgoingCashuTransfer: (...args: unknown[]) => mocks.readOutgoing(...args),
 }));
+
+vi.mock("@/lib/browserBearerWithdrawal", () => ({ reclaimBrowserBearerWithdrawal: mocks.reclaim }));
 
 vi.mock("@/lib/browserFundedPlan", () => ({
   classifyBrowserFundedPlan: (...args: unknown[]) => mocks.classifyFundedPlan(...args),
@@ -419,6 +422,47 @@ describe("registerConditionWithFee", () => {
     );
   });
 
+  it("keeps the refusal code and hides the mint body for reconciliation", async () => {
+    const { MintError } = await import("@/lib/markets");
+    mocks.registerCondition.mockRejectedValue(new MintError(13044, "private"));
+    mocks.classifyBearer.mockResolvedValue(transfer());
+    const input = { mintUrl: "https://mint.example.test", requiredFeeSubunits: 3, request };
+    const prepared = await prepareConditionRegistrationFee(input);
+    await expect(deliverPreparedConditionRegistrationFee(prepared, input)).rejects.toMatchObject({
+      code: 13044,
+      message: expect.not.stringContaining("private"),
+    });
+  });
+
+  it("continues a bound return and never sends the reclaimed attempt again", async () => {
+    const operationRef = await deriveConditionRegistrationFeeOperationRef(request, 3);
+    const input = {
+      mintUrl: "https://mint.example.test",
+      requiredFeeSubunits: 3,
+      request,
+      operationRef,
+    };
+    const transferId = operationRef + ":attempt-1";
+    let saved = transfer({ transferId, deliveryState: "reclaim-prepared" });
+    mocks.readOutgoing.mockImplementation(async ({ transferId }) =>
+      transferId === operationRef ? transfer({ deliveryState: "refused" }) : saved,
+    );
+    mocks.reclaim.mockImplementationOnce(async () => {
+      saved = { ...saved, deliveryState: "reclaimed" };
+      throw Error("lost answer");
+    });
+    await expect(prepareConditionRegistrationFee(input)).rejects.toThrow("lost answer");
+    const { RegistrationFeeReturned } = await import("../marketRegistrationFee");
+    await expect(prepareConditionRegistrationFee(input)).rejects.toBeInstanceOf(
+      RegistrationFeeReturned,
+    );
+    expect(mocks.reclaim).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ transfer: expect.objectContaining({ transferId }) }),
+    );
+    expect(mocks.executeOutgoing).not.toHaveBeenCalled();
+    expect(mocks.registerCondition).not.toHaveBeenCalled();
+  });
+
   it("keeps the exact durable token after an unspent registration-fee failure", async () => {
     const { MintError } = await import("@/lib/markets");
     mocks.registerCondition.mockRejectedValue(new MintError(13044, "Token already spent"));
@@ -576,3 +620,6 @@ describe("registerConditionWithFee", () => {
     expect(mocks.executeOutgoing).toHaveBeenCalledOnce();
   });
 });
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

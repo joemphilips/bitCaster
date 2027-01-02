@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { awaitAbortable } from '@bitcaster-market/client-sdk/engineClient'
+import { NumericMarketWatchError } from './marketWatch.ts'
 import {
   DAEMON_WATCH_FRAME_BYTES_MAX,
   DAEMON_WATCH_MEDIA_TYPE,
+  NUMERIC_MARKET_NO_WATCH_MESSAGE,
   type DaemonWatchCommand,
   type DaemonWatchEvent,
   type DaemonWatchFrame,
@@ -62,11 +64,13 @@ export async function streamDaemonWatch(
       }
       await writeFrame(response, next.value, controller.signal)
     }
-  } catch {
+  } catch (error) {
     if (!controller.signal.aborted) {
       await writeFrame(
         response,
-        { type: 'error', code: 'watch-failed', error: 'daemon watch failed' },
+        error instanceof NumericMarketWatchError
+          ? { type: 'error', code: 'watch-numeric-market', error: NUMERIC_MARKET_NO_WATCH_MESSAGE }
+          : { type: 'error', code: 'watch-failed', error: 'daemon watch failed' },
         controller.signal,
       ).catch(() => undefined)
     }

@@ -10,6 +10,7 @@ import { bytesToHex } from '@noble/curves/utils.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { nip19 } from 'nostr-tools'
 import {
+  getEncodedToken,
   Mint,
   Wallet,
   OutputData,
@@ -46,7 +47,7 @@ const LARGE_ID = deriveKeysetId(LARGE_KEYS, { unit: 'msat', versionByte: 1 })
 const ALTERNATE_PRIVATE_KEY = Uint8Array.from([...new Uint8Array(31), 9])
 const ALTERNATE_KEYS = { '1': bytesToHex(secp256k1.getPublicKey(ALTERNATE_PRIVATE_KEY, true)) }
 const ALTERNATE_ID = deriveKeysetId(ALTERNATE_KEYS, { unit: 'msat', versionByte: 1 })
-function sign(output: OutputData, largeId = LARGE_ID) {
+function sign(output: OutputData, largeId = LARGE_ID, largeKeys = LARGE_KEYS) {
   const { id, B_, amount } = output.blindedMessage
   const signingKey =
     id === largeId ? mintDenominationPrivateKey(PRIVATE_KEY, amount.toString()) : PRIVATE_KEY
@@ -59,7 +60,7 @@ function sign(output: OutputData, largeId = LARGE_ID) {
       C_: signature.C_.toHex(true),
       dleq: { e: bytesToHex(dleq.e), s: bytesToHex(dleq.s) },
     },
-    { id, keys: id === largeId ? LARGE_KEYS : KEYS },
+    { id, keys: id === largeId ? largeKeys : KEYS },
   )
 }
 export const PROOFS = ['service-input-a', 'service-input-b'].map((secret) =>
@@ -85,7 +86,11 @@ export function assertRedacted(value: unknown) {
 }
 
 export async function serviceFixture(
-  options: { defaultWallet?: boolean; largeDenominations?: boolean; inputFeePpk?: number } = {},
+  options: {
+    defaultWallet?: boolean
+    largeDenominations?: boolean | 'numeric'
+    inputFeePpk?: number
+  } = {},
 ) {
   const inputFeePpk = options.inputFeePpk ?? 0
   if (!Number.isSafeInteger(inputFeePpk) || inputFeePpk < 0)
@@ -95,7 +100,14 @@ export async function serviceFixture(
     versionByte: 1,
     input_fee_ppk: inputFeePpk,
   })
-  const largeId = deriveKeysetId(LARGE_KEYS, {
+  const largeKeys =
+    options.largeDenominations === 'numeric'
+      ? mintDenominationKeys(
+          PRIVATE_KEY,
+          Array.from({ length: 32 }, (_, i) => String(2 ** i)),
+        )
+      : LARGE_KEYS
+  const largeId = deriveKeysetId(largeKeys, {
     unit: 'msat',
     versionByte: 1,
     input_fee_ppk: inputFeePpk,
@@ -140,6 +152,7 @@ export async function serviceFixture(
     state: CheckStateEnum.UNSPENT as CheckStateEnum,
     proofState: undefined as ((Y: string) => CheckStateEnum) | undefined,
     restore: false,
+    stale: false,
   }
   const customRequest = async <T>(args: RequestOptions): Promise<T> => {
     const endpoint = new URL(args.endpoint).pathname
@@ -174,13 +187,23 @@ export async function serviceFixture(
         keysets: [
           { id: regularId, unit: 'msat', keys: KEYS, input_fee_ppk: inputFeePpk },
           ...(options.largeDenominations
-            ? [{ id: largeId, unit: 'msat', keys: LARGE_KEYS, input_fee_ppk: inputFeePpk }]
+            ? [{ id: largeId, unit: 'msat', keys: largeKeys, input_fee_ppk: inputFeePpk }]
             : []),
           ...(control.alternateKeyset
             ? [{ id: alternateId, unit: 'msat', keys: ALTERNATE_KEYS, input_fee_ppk: inputFeePpk }]
             : []),
         ],
       } as T
+    if (endpoint === '/v1/restore') {
+      const outputs = control.stale
+        ? (args.requestBody as { outputs: unknown[] }).outputs.slice(0, 1)
+        : []
+      control.stale = false
+      return {
+        outputs,
+        signatures: outputs.map(() => ({ amount: 1, id: regularId, C_: KEYS['1'] })),
+      } as T
+    }
     if (endpoint === '/v1/checkstate') {
       proofStateRequests.push(JSON.stringify(args.requestBody))
       const { Ys } = args.requestBody as { Ys: string[] }
@@ -254,10 +277,12 @@ export async function serviceFixture(
     restoreOutputGroups: async (_mint, groups) => {
       counts.restores++
       return Object.fromEntries(
-        Object.entries(deserializeOutputGroups(groups)).map(([group, outputs]) => [
-          group,
-          control.restore ? outputs.map((output) => sign(output, largeId)) : [],
-        ]),
+        Object.entries(deserializeOutputGroups(groups))
+          .filter(([, outputs]) => !control.restore || outputs.length > 0)
+          .map(([group, outputs]) => [
+            group,
+            control.restore ? outputs.map((output) => sign(output, largeId, largeKeys)) : [],
+          ]),
       )
     },
   }
@@ -285,6 +310,7 @@ export async function serviceFixture(
           19n,
         ),
         largeId,
+        largeKeys,
       ),
     fence,
     deps,
@@ -310,4 +336,38 @@ export async function serviceFixture(
       await rm(directory, { recursive: true, force: true })
     },
   }
+}
+
+export async function assertWalletUnlocked(
+  f: Awaited<ReturnType<typeof serviceFixture>>,
+  id = 'after-end',
+) {
+  const { dispatch } = await import('../src/server.ts')
+  f.control.beforeSwap = undefined
+  f.control.proofState = undefined
+  f.control.state = CheckStateEnum.UNSPENT
+  const { createCustodyReadinessTracker } = await import('../src/startupRecovery.ts')
+  const readiness = createCustodyReadinessTracker({
+    nonRetirementPending: true,
+    retryPending: false,
+    retirementPending: false,
+  })
+  const deps = {
+    ...f.deps,
+    createEngineClient: () => ({}) as import('../src/server.ts').EngineClientLike,
+    isCustodyReady: readiness.isReady,
+    onManualCustodyRecoveryStatus: readiness.updateManualRecovery,
+  }
+  const token = getEncodedToken({ mint: MINT, unit: 'msat', proofs: [f.mintProof(1, id)] })
+  const receive = () => dispatch({ method: 'wallet.receive', params: { token } }, deps)
+  const send = () =>
+    dispatch({ method: 'wallet.send', params: { amountMsat: 1, operationId: id } }, deps)
+  for (const command of [receive, send]) {
+    const blocked = await command()
+    assert.equal(!blocked.ok && blocked.code, 'custody-recovery-pending')
+  }
+  assert.equal((await dispatch({ method: 'wallet.recover', params: {} }, deps)).ok, true)
+  assert.equal(readiness.isReady(), true)
+  assert.equal((await receive()).ok, true)
+  assert.equal((await send()).ok, true)
 }

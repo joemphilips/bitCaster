@@ -16,6 +16,7 @@ const scopes = ["11".repeat(32), "22".repeat(32)].map((walletId) =>
 );
 
 const currentTableNames = [
+  "numericRolls",
   "proofs",
   "proofOperations",
   "ctfRangePreparations",
@@ -54,7 +55,7 @@ describe("browser wallet databases", () => {
     activateBrowserWalletDatabase(scopes[1]!);
     await db.open();
 
-    expect(db.verno).toBe(25);
+    expect(db.verno).toBe(26);
     expect(db.tables.map(({ name }) => name).sort()).toEqual(currentTableNames);
     expect(db.onchainMintQuotes.schema.primKey.keyPath).toEqual(["scopeId", "quoteRecordId"]);
     // The scope rows are few. The SDK selects the rows of one mint, so no second index is stored.
@@ -185,7 +186,7 @@ describe("browser wallet databases", () => {
     const upgraded = new BitcasterDB(name);
     try {
       await upgraded.open();
-      expect(upgraded.verno).toBe(25);
+      expect(upgraded.verno).toBe(26);
       expect(upgraded.tables.map(({ name: table }) => table)).not.toEqual(
         expect.arrayContaining([expect.stringMatching(/^encryptedWalletBackup/)]),
       );
@@ -238,7 +239,7 @@ describe("browser wallet databases", () => {
     const upgraded = new BitcasterDB(name);
     try {
       await upgraded.open();
-      expect(upgraded.verno).toBe(25);
+      expect(upgraded.verno).toBe(26);
       expect(await upgraded.proofOperations.toArray()).toEqual([operation]);
       expect(await upgraded.walletCounterCursors.toArray()).toEqual([cursor]);
       expect(await upgraded.mintQuotes.toArray()).toEqual([lightningQuote]);
@@ -269,6 +270,24 @@ describe("browser wallet databases", () => {
     }
   });
 
+  it("adds an empty roll journal to version 25 without changing saved answers", async () => {
+    const name = crypto.randomUUID();
+    const legacy = new Dexie(name);
+    legacy.version(25).stores({ walletMeltFailureAnswers: "&[scopeId+operationId]" });
+    const answer = { scopeId: scopes[0]!, operationId: "old", unpaidReason: "mint-limit" };
+    await legacy.table("walletMeltFailureAnswers").add(answer);
+    legacy.close();
+    const upgraded = new BitcasterDB(name);
+    try {
+      await upgraded.open();
+      expect(upgraded.verno).toBe(26);
+      expect(await upgraded.numericRolls.toArray()).toEqual([]);
+      expect(await upgraded.walletMeltFailureAnswers.toArray()).toEqual([answer]);
+    } finally {
+      await upgraded.delete();
+    }
+  });
+
   it("adds the melt failure answer table to a version 24 database and keeps every row", async () => {
     const name = `bitcaster-wallet-v24-upgrade-${crypto.randomUUID()}`;
     const legacy = new Dexie(name);
@@ -296,7 +315,7 @@ describe("browser wallet databases", () => {
     const upgraded = new BitcasterDB(name);
     try {
       await upgraded.open();
-      expect(upgraded.verno).toBe(25);
+      expect(upgraded.verno).toBe(26);
       expect(await upgraded.custodyOperations.toArray()).toEqual([operation]);
       expect(await upgraded.walletMeltPendingSeen.toArray()).toEqual([pendingSeen]);
       // A release 9 melt has no saved answer: recovery reads it as none.

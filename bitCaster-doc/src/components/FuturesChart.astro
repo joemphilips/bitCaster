@@ -1,0 +1,363 @@
+---
+// The charts of the Futures page. Each one shows an example, not a measurement.
+// Both languages and both themes share one component.
+import RangeChart from './RangeChart.astro'
+import { exampleLine, toPercent } from './rangeChart'
+
+interface Props {
+  show: 'payout' | 'leverage' | 'early-end' | 'next-market'
+  lang?: 'en' | 'ja'
+}
+
+const { show, lang = 'en' } = Astro.props
+
+const copy = {
+  en: {
+    payout: {
+      label: 'What a Long and a Short share pay at each final value',
+      end: 'End',
+      pays: 'Pays (sats)',
+      caption:
+        'Example: 1 US dollar costs 1,050 sats at the end. A Long share pays 750 sats and a Short share 250.',
+    },
+    leverage: {
+      label: 'The ranges of a 10x, a 5x and a 1x market that start at 1,000',
+      moves: 'per 1%',
+      about: 'about ',
+      caption:
+        'Example: 1 US dollar costs 1,000 sats at the start. The line is the same in all three. The narrower the range, the more the same move changes your position.',
+    },
+    'early-end': {
+      label: 'A market ends early when the line reaches the top of its range',
+      now: 'This market',
+      next: 'Next market',
+      end: 'Early end\nLong 1,000 · Short 0',
+      caption:
+        'The index reaches the top of the range, and the market ends at once. The next one starts around the new value.',
+    },
+    'next-market': {
+      label: 'The next market opens before this one ends',
+      now: 'This market',
+      next: 'Next market',
+      both: 'Extend here',
+      opens: 'Next opens',
+      ends: 'This ends',
+      caption: 'While both markets are open, you can extend your position. The times are not to scale.',
+    },
+  },
+  ja: {
+    payout: {
+      label: '最終値ごとの、Long と Short の 1 枚あたりの払い出し',
+      end: '終了',
+      pays: '払い出し（sats）',
+      caption:
+        '例: 終了時に 1 米ドルが 1,050 sats なら、1 枚につき Long は 750 sats、Short は 250 sats です。',
+    },
+    leverage: {
+      label: '1,000 で始まる 10x、5x、1x のマーケットの範囲',
+      moves: '1% の動きで',
+      about: '約 ',
+      caption:
+        '例: 開始時に 1 米ドルが 1,000 sats の場合。線は 3 つとも同じです。範囲が狭いほど、同じ動きでもポジションの価値は大きく変わります。',
+    },
+    'early-end': {
+      label: '線が範囲の上限に達し、マーケットが早期終了する様子',
+      now: '今のマーケット',
+      next: '次のマーケット',
+      end: '早期終了\nLong 1,000 · Short 0',
+      caption:
+        '範囲の上限に達すると、マーケットはその時点で終了します。次のマーケットは、そのときの値を中心に始まります。',
+    },
+    'next-market': {
+      label: '今のマーケットが終わる前に、次のマーケットが始まる様子',
+      now: '今のマーケット',
+      next: '次のマーケット',
+      both: 'この間に継続',
+      opens: '次の開始',
+      ends: '今の終了',
+      caption:
+        '両方のマーケットが開いている間に、ポジションを継続できます。時間の長さは実際の比率と異なります。',
+    },
+  },
+}[lang]
+
+const text = copy[show]
+const payout = copy.payout
+const leverage = copy.leverage
+const earlyEnd = copy['early-end']
+const nextMarket = copy['next-market']
+
+const payoutLow = 880
+const payoutHigh = 1_120
+const pays = [
+  { value: 1_100, long: '1,000', short: '0' },
+  { value: 1_050, long: '750', short: '250', final: true },
+  { value: 1_000, long: '500', short: '500' },
+  { value: 900, long: '0', short: '1,000' },
+]
+
+const payoutLine = exampleLine(
+  [
+    [0, 1_000],
+    [25, 950],
+    [60, 1_020],
+    [100, 1_050],
+  ],
+  60,
+  5,
+)
+const earlyEndLine = exampleLine(
+  [
+    [0, 1_000],
+    [18, 960],
+    [38, 1_040],
+    [55, 1_100],
+    [75, 1_070],
+    [100, 1_130],
+  ],
+  45,
+  7,
+)
+const nextMarketLine = exampleLine(
+  [
+    [0, 1_000],
+    [20, 970],
+    [38, 1_030],
+    [66, 1_010],
+    [100, 1_070],
+  ],
+  45,
+  3,
+)
+const sameLine = exampleLine(
+  [
+    [0, 1_000],
+    [35, 960],
+    [70, 1_060],
+    [100, 1_045],
+  ],
+  70,
+  11,
+)
+const sizes = [
+  { name: '10x', low: 900, high: 1_100, moves: '10%' },
+  { name: '5x', low: 800, high: 1_200, moves: '5%' },
+  { name: '1x', low: 0, high: 2_000, moves: '1%' },
+]
+---
+
+<figure class="futures-chart not-content" aria-label={text.label}>
+  {
+    show === 'payout' && (
+      <div class="payout">
+        <RangeChart
+          low={payoutLow}
+          high={payoutHigh}
+          ticks={[1_100, 1_000, 900]}
+          ranges={[{ from: 0, to: 100, low: 900, high: 1_100 }]}
+          lines={[{ points: payoutLine }]}
+          dots={[[100, 1_050]]}
+          times={[100]}
+          labels={[{ x: 97, value: 900, text: payout.end, align: 'end', side: 'above' }]}
+        />
+        <div class="pays">
+          <p class="pays-title">{payout.pays}</p>
+          <p class="pays-head">
+            <span>Long</span>
+            <span>Short</span>
+          </p>
+          {pays.map((p) => (
+            <p
+              class:list={['pays-row', { final: p.final }]}
+              style={`top:${toPercent(p.value, payoutLow, payoutHigh)}%`}
+            >
+              <span>{p.long}</span>
+              <span>{p.short}</span>
+            </p>
+          ))}
+        </div>
+      </div>
+    )
+  }
+  {
+    show === 'leverage' && (
+      <div class="leverage">
+        {sizes.map((s) => (
+          <div>
+            <p class="name">{s.name}</p>
+            <RangeChart
+              low={-60}
+              high={2_060}
+              height="14rem"
+              ranges={[{ from: 0, to: 100, low: s.low, high: s.high }]}
+              lines={[{ points: sameLine }]}
+              labels={[
+                {
+                  x: 50,
+                  value: s.high,
+                  text: s.high.toLocaleString('en-US'),
+                  side: s.high === 2_000 ? 'below' : 'above',
+                },
+                {
+                  x: 50,
+                  value: s.low,
+                  text: s.low.toLocaleString('en-US'),
+                  side: s.low === 0 ? 'above' : 'below',
+                },
+              ]}
+            />
+            <p class="moves">
+              {leverage.moves}
+              <strong>
+                {leverage.about}
+                {s.moves}
+              </strong>
+            </p>
+          </div>
+        ))}
+      </div>
+    )
+  }
+  {
+    show === 'early-end' && (
+      <RangeChart
+        low={870}
+        high={1_240}
+        ticks={[1_210, 1_100, 990, 900]}
+        ranges={[
+          { from: 0, to: 55, low: 900, high: 1_100 },
+          { from: 55, to: 100, low: 990, high: 1_210, tone: 'next' },
+        ]}
+        lines={[{ points: earlyEndLine }]}
+        dots={[[55, 1_100]]}
+        times={[55]}
+        labels={[
+          { x: 2, value: 900, text: earlyEnd.now, align: 'start', side: 'above', tone: 'now' },
+          { x: 98, value: 990, text: earlyEnd.next, align: 'end', side: 'above', tone: 'next' },
+          { x: 53, value: 1_100, text: earlyEnd.end, align: 'end', side: 'above' },
+        ]}
+      />
+    )
+  }
+  {
+    show === 'next-market' && (
+      <RangeChart
+        low={840}
+        high={1_210}
+        ticks={[1_100, 900]}
+        ranges={[
+          { from: 0, to: 66, low: 900, high: 1_100 },
+          { from: 38, to: 100, low: 927, high: 1_133, tone: 'next' },
+        ]}
+        lines={[{ points: nextMarketLine }]}
+        times={[38, 66]}
+        labels={[
+          { x: 2, value: 900, text: nextMarket.now, align: 'start', side: 'above', tone: 'now' },
+          { x: 98, value: 927, text: nextMarket.next, align: 'end', side: 'above', tone: 'next' },
+          { x: 52, value: 1_180, text: nextMarket.both },
+          { x: 37, value: 865, text: nextMarket.opens, align: 'end' },
+          { x: 67, value: 865, text: nextMarket.ends, align: 'start' },
+        ]}
+      />
+    )
+  }
+  <figcaption>{text.caption}</figcaption>
+</figure>
+
+<style>
+  .futures-chart {
+    margin-block: 1.5rem 2rem;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  .payout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 8rem;
+    column-gap: 0.75rem;
+    padding-top: 2.5rem;
+  }
+
+  .pays {
+    position: relative;
+    font-size: var(--sl-text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pays-title,
+  .pays-head {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 100%;
+    color: var(--bc-muted);
+    font-size: var(--sl-text-xs);
+    text-align: center;
+  }
+
+  .pays-title {
+    bottom: calc(100% + 1.25rem);
+  }
+
+  .pays-head,
+  .pays-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    text-align: center;
+  }
+
+  .pays-head {
+    color: var(--sl-color-white);
+    font-weight: 600;
+  }
+
+  .pays-row {
+    position: absolute;
+    inset-inline: 0;
+    padding-block: 0.125rem;
+    color: var(--bc-muted);
+    transform: translateY(-50%);
+  }
+
+  .pays-row.final {
+    border: 1px solid var(--sl-color-accent);
+    border-radius: 0.375rem;
+    color: var(--sl-color-white);
+    font-weight: 700;
+  }
+
+  .leverage {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+    text-align: center;
+  }
+
+  .name {
+    margin-bottom: 0.25rem;
+    color: var(--sl-color-white);
+    font-weight: 700;
+  }
+
+  .moves {
+    margin-top: 0.5rem;
+    color: var(--bc-muted);
+    font-size: var(--sl-text-xs);
+    line-height: 1.5;
+  }
+
+  .moves strong {
+    display: block;
+    color: var(--sl-color-white);
+    font-size: var(--sl-text-sm);
+  }
+
+  figcaption {
+    margin-top: 0.75rem;
+    color: var(--bc-muted);
+    font-size: var(--sl-text-sm);
+    line-height: 1.6;
+    text-align: center;
+  }
+</style>

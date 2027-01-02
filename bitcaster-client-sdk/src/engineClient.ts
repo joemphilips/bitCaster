@@ -1,3 +1,16 @@
+import { EngineClientError, EngineFetchError, EngineReadHttpError } from './engineRead.ts'
+export {
+  EngineClientError,
+  EngineFetchError,
+  EngineReadHttpError,
+  retryEngineRead,
+} from './engineRead.ts'
+import {
+  decodeIndexHistory,
+  isNumericPage,
+  readNumericMarketEntry,
+  validReceiptMetadata,
+} from './numericMarket.ts'
 import {
   OrderQuoteRefreshWaitStopped,
   requireOrderRequestTimeoutMs,
@@ -66,11 +79,13 @@ import {
   canonicalizePreviewFokOrderRequest,
   decodePreviewFokOrderCapacityResponse,
   decodePreviewFokOrderResponse,
+  decodePreviewNumericOrderResponse,
   FOK_PREVIEW_RESPONSE_BYTES_MAX,
   type PreviewFokOrderCapacityRequest,
   type PreviewFokOrderCapacityResponse,
   type PreviewFokOrderRequest,
   type PreviewFokOrderResponse,
+  type PreviewNumericOrderResponse,
 } from './fokOrderPreview.ts'
 import type { NostrNoteDeletion, NostrTradeNote, TradeNotePolicyResponse } from './tradeNote.ts'
 import {
@@ -102,12 +117,20 @@ import {
 
 export type EngineFetch = typeof fetch
 
-export class EngineFetchError extends Error {}
 export type FunderSharePaymentRequest = components['schemas']['FunderSharePaymentRequest']
 export type FunderSharePaymentResponse = components['schemas']['FunderSharePaymentResponse']
 export type FunderSharePaymentResult =
   | { state: 'paid'; response: FunderSharePaymentResponse }
   | { state: 'pending' }
+
+export type NumericAllocation =
+  operations['getNumericAllocation']['responses'][200]['content']['application/json']
+type NumericReturnConflict = components['schemas']['NumericReturnConflict']
+type NumericReturnResult =
+  | { state: 'paid'; response: components['schemas']['NumericReturnReceipt'] }
+  | { state: 'pending' }
+  | { state: 'allocation'; allocation: NumericAllocation }
+  | ({ state: 'conflict' } & NumericReturnConflict)
 
 const FUNDER_SHARE_RESPONSE_BYTES_MAX = 256 * 1024
 export const SETTLEMENT_CAPABILITY_RESULT_RESPONSE_BYTES_MAX = 384 * 1_024
@@ -447,6 +470,7 @@ export type MarketTagsParams = Pick<
 >
 
 export interface QueryMarketsParams {
+  numeric?: NonNullable<operations['queryMarkets']['parameters']['query']>['numeric']
   state?: NonNullable<NonNullable<operations['queryMarkets']['parameters']['query']>['state']>
   sort?: 'Trending' | 'Popular' | 'New'
   tag?: NonNullable<NonNullable<operations['queryMarkets']['parameters']['query']>['tag']>
@@ -730,7 +754,7 @@ export class BitcasterEngineClient {
     const bodyText = JSON.stringify(request)
     // A plain comment lasts 60 seconds from signing. Reserve five seconds for delivery.
     const commentDeadlineMs = request.comment ? (request.comment.createdAt + 55) * 1_000 : undefined
-    const submit = async (signal?: AbortSignal) => {
+    const submit = async (signal?: AbortSignal, beforeSend?: () => void) => {
       const response = await this.request(
         `/api/v1/${encodePathSegment(marketId)}/orders`,
         {
@@ -743,6 +767,7 @@ export class BitcasterEngineClient {
         false,
         16 * 1024,
         commentDeadlineMs,
+        beforeSend,
       )
       return decodeSubmitOrderResponse(
         await readAllocationBoundedJsonResponse(response, SUBMIT_ORDER_RESPONSE_BYTES_MAX),
@@ -825,6 +850,21 @@ export class BitcasterEngineClient {
     request: PreviewFokOrderRequest,
     signal?: AbortSignal,
   ): Promise<PreviewFokOrderResponse> {
+    return decodePreviewFokOrderResponse(await this.readOrderPreview(request, signal), request)
+  }
+
+  /** The preview of a numeric market: the same route and request, with its own answer. */
+  async previewNumericOrder(
+    request: PreviewFokOrderRequest,
+    signal?: AbortSignal,
+  ): Promise<PreviewNumericOrderResponse> {
+    return decodePreviewNumericOrderResponse(await this.readOrderPreview(request, signal), request)
+  }
+
+  private async readOrderPreview(
+    request: PreviewFokOrderRequest,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     const bodyText = JSON.stringify(canonicalizePreviewFokOrderRequest(request))
     const response = await this.request(
       '/api/v1/orders/preview',
@@ -838,10 +878,7 @@ export class BitcasterEngineClient {
       false,
       FOK_PREVIEW_RESPONSE_BYTES_MAX,
     )
-    return decodePreviewFokOrderResponse(
-      await readAllocationBoundedJsonResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX),
-      request,
-    )
+    return readAllocationBoundedJsonResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX)
   }
 
   async previewFokOrderCapacity(
@@ -865,6 +902,18 @@ export class BitcasterEngineClient {
     return decodeEngineResponse(response, FOK_PREVIEW_RESPONSE_BYTES_MAX, (body) =>
       decodePreviewFokOrderCapacityResponse(body, canonicalRequest),
     )
+  }
+
+  async getNumericOrderReceipt(marketId: string, orderId: string, signal?: AbortSignal) {
+    const receipt = await this.getOptional<components['schemas']['NumericOrderReceipt']>(
+      `/api/v1/${encodePathSegment(marketId)}/orders/${encodePathSegment(orderId)}/numeric-receipt`,
+      signal,
+    )
+    if (receipt !== null && (receipt.marketId !== marketId || receipt.orderId !== orderId))
+      throw new EngineResponseInvalidError('wrong receipt identity')
+    if (receipt && !validReceiptMetadata(receipt))
+      throw new EngineResponseInvalidError('invalid receipt metadata')
+    return receipt
   }
 
   async getOrderStatus(
@@ -992,7 +1041,16 @@ export class BitcasterEngineClient {
     const response = await this.request(`/api/v1/markets/query${buildMarketsQueryString(params)}`, {
       signal,
     })
-    return (await response.json()) as QueryMarketsResponse
+    const page = (await response.json()) as QueryMarketsResponse
+    page.markets = page.markets.filter(
+      (row) =>
+        !row ||
+        typeof row !== 'object' ||
+        ((!('numeric' in row) || row.numeric == null) &&
+          (!('numericStatus' in row) || row.numericStatus == null)) ||
+        readNumericMarketEntry(row) !== null,
+    )
+    return page
   }
 
   async getCreatorMarkets(
@@ -1000,6 +1058,18 @@ export class BitcasterEngineClient {
   ): Promise<components['schemas']['CreatorMarketsResponse']> {
     const response = await this.request(`/api/v1/creators/${encodePathSegment(pubkey)}/markets`)
     return (await response.json()) as components['schemas']['CreatorMarketsResponse']
+  }
+
+  async getMarketIndexHistory(
+    conditionId: string,
+    timeframe: PriceHistoryTimeframe = '7d',
+    signal?: AbortSignal,
+  ) {
+    const response = await this.request(
+      `/api/v1/markets/${encodePathSegment(conditionId)}/index-history?${new URLSearchParams({ timeframe })}`,
+      { signal },
+    )
+    return decodeIndexHistory(await response.json(), conditionId)
   }
 
   async getMarketPriceHistory(
@@ -1238,7 +1308,9 @@ export class BitcasterEngineClient {
 
   /** The notices of the last 30 days for the current bookmarks, follows and settings, newest first. */
   async getAccountNotices(signal?: AbortSignal): Promise<AccountNotice[]> {
-    return decodeAccountNotices(await this.accountRead('/api/v1/account/notices', signal))
+    return decodeAccountNotices(
+      await this.accountRead('/api/v1/account/notices?numeric=include', signal),
+    )
   }
 
   /** Public. Null when the server has no VAPID key and sends no push. */
@@ -1377,6 +1449,7 @@ export class BitcasterEngineClient {
     const response = await this.queryMarkets(
       {
         ids: [conditionId],
+        numeric: 'include',
         state: 'All',
         pageSize: 1,
       },
@@ -1465,6 +1538,70 @@ export class BitcasterEngineClient {
     }
   }
 
+  async getNumericAllocation(
+    conditionId: string,
+    signal = AbortSignal.timeout(8000),
+  ): Promise<NumericAllocation | null> {
+    requireSha256(conditionId, 'condition')
+    const path = `/api/v1/markets/${conditionId}/allocation`
+    const limit = FUNDER_SHARE_RESPONSE_BYTES_MAX
+    const response = await this.request(path, { signal, redirect: 'error' }, undefined, true, limit)
+    if (response.status === 404) return null
+    if (response.status !== 200) throw new Error('Unexpected allocation status')
+    return readAllocation(await readAllocationBoundedJsonResponse(response, limit), conditionId)
+  }
+
+  async returnNumericAllocation(
+    conditionId: string,
+    request: components['schemas']['NumericReturnRequest'],
+    signal = AbortSignal.timeout(90_000),
+  ): Promise<NumericReturnResult> {
+    requireSha256(conditionId, 'condition')
+    exactEngineRecord(request, ['page', 'outputs'])
+    const { page, outputs } = request
+    if (!isNumericPage(page)) throw new Error('Invalid page')
+    if (!Array.isArray(outputs) || outputs.length) checkFunderShareOutputs(outputs, false)
+    const body = JSON.stringify(request)
+    let response: Response
+    try {
+      const path = `/api/v1/markets/${conditionId}/allocation/return`
+      const headers = { 'content-type': 'application/json' }
+      const init: RequestInit = { method: 'POST', headers, body, signal, redirect: 'error' }
+      response = await this.request(path, init, body, false, FUNDER_SHARE_RESPONSE_BYTES_MAX)
+    } catch (error) {
+      if (!(error instanceof EngineClientError && error.status === 409)) throw error
+      const { code, allocation }: NumericReturnConflict = JSON.parse(error.detail)
+      if (code === 'allocation-wrong-page') {
+        const current = readAllocation(allocation, conditionId)
+        if (current.state === 'returning' || current.state === 'returned')
+          return { state: 'conflict', code, allocation: current }
+      } else if (
+        allocation == null &&
+        (code === 'allocation-none' ||
+          code === 'allocation-not-final' ||
+          (outputs.length && code === 'allocation-new-outputs-required'))
+      )
+        return { state: 'conflict', code }
+      throw new Error('Invalid allocation conflict')
+    }
+    const text =
+      response.body === null
+        ? ''
+        : await readAllocationBoundedTextResponse(response, FUNDER_SHARE_RESPONSE_BYTES_MAX)
+    if (response.status === 202 && outputs.length && !text) return { state: 'pending' }
+    const value = JSON.parse(text)
+    if (response.status === 200 && value?.outputs !== undefined) {
+      assertFunderSharePayment(value, conditionId, page)
+      return { state: 'paid', response: value as components['schemas']['NumericReturnReceipt'] }
+    }
+    const allocation = readAllocation(value, conditionId)
+    const receiving: components['schemas']['NumericAllocationReceiving']['state'] = 'receiving'
+    const late = page === 1 && allocation.state === receiving
+    if (!outputs.length && (response.status === 200 || (response.status === 202 && late)))
+      return { state: 'allocation', allocation }
+    throw new Error('Unexpected return status')
+  }
+
   async requestFunderSharePayment(
     conditionId: string,
     request: FunderSharePaymentRequest,
@@ -1497,10 +1634,16 @@ export class BitcasterEngineClient {
     conditionId: string,
     signal?: AbortSignal,
   ): Promise<components['schemas']['MarketRegistrationResponse'] | null> {
-    return this.getOptional(
+    const response = await this.request(
       `/api/v1/markets/${encodePathSegment(conditionId)}/registration`,
-      signal,
+      { signal },
+      undefined,
+      true,
     )
+    if (response.status === 404) return null
+    const registration = await response.json()
+    if (registration === null) throw new EngineResponseInvalidError('missing registration')
+    return registration
   }
 
   async getConditionAttestation(
@@ -1552,11 +1695,22 @@ export class BitcasterEngineClient {
     allowNotFound = false,
     errorResponseBytesMax?: number,
     sendBeforeMs?: number,
+    beforeSend?: () => void,
   ): Promise<Response> {
     init.signal?.throwIfAborted()
     const url = `${this.baseUrl}${path}`
-    const headers = await this.authorizedHeaders(url, init, bodyText)
+    // A signer that never answers must not hold a request that its caller ended.
+    const headers = await this.authorizedHeaders(
+      url,
+      init,
+      bodyText,
+      init.signal ?? undefined,
+    ).catch((error: unknown) => {
+      init.signal?.throwIfAborted()
+      throw error
+    })
     init.signal?.throwIfAborted()
+    beforeSend?.()
     // Signing can finish after the deadline, before the timeout callback runs.
     if (sendBeforeMs !== undefined && Date.now() >= sendBeforeMs)
       throw new Error('Order request timed out')
@@ -1674,7 +1828,13 @@ export class BitcasterEngineClient {
           redirect: 'error',
           signal: lifetime.signal,
         })
-      } catch {
+      } catch (error) {
+        if (
+          (init.method ?? 'GET') === 'GET' &&
+          !init.signal?.aborted &&
+          (error instanceof EngineFetchError || error instanceof TypeError)
+        )
+          throw new EngineFetchError('durable recipient delivery request failed')
         throw new Error('durable recipient delivery request failed')
       }
       if (lifetime.signal.aborted) {
@@ -2403,14 +2563,58 @@ function decodeConditionAttestationEvent(
   }
 }
 
+function readAllocation(value: unknown, conditionId: string): NumericAllocation {
+  const fields = ['conditionId', 'state']
+  if (!value || typeof value !== 'object') throw new Error('Invalid allocation')
+  const a = value as Record<string, unknown>
+  if (a.conditionId !== conditionId) throw new Error('Wrong allocation condition')
+  if (a.state !== 'none') {
+    fields.push('paidMsat')
+    requirePositiveSafeInteger(a.paidMsat, 'payment')
+    switch (a.state) {
+      case 'receiving':
+      case 'live':
+      case 'closing':
+        break
+      case 'returning':
+        fields.push('page', 'amountMsat')
+        if (!isNumericPage(a.page)) throw new Error('Invalid page')
+        requireNonnegativeSafeInteger(a.amountMsat, 'return')
+        if (a.amountMsat && a.amountMsat < 1000) throw new Error('Invalid page amount')
+        break
+      case 'returned':
+        fields.push('creditedMsat', 'returnedMsat', 'keptMsat', 'completedAt')
+        requirePositiveSafeInteger(a.creditedMsat, 'credit')
+        requireNonnegativeSafeInteger(a.returnedMsat, 'returned')
+        requireNonnegativeSafeInteger(a.keptMsat, 'kept')
+        requireIsoEngineTime(a.completedAt, 'completion')
+        if (
+          a.creditedMsat > a.paidMsat ||
+          new Date(a.completedAt.slice(0, 19) + 'Z').toISOString().slice(0, 19) !==
+            a.completedAt.slice(0, 19) ||
+          !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(a.completedAt)
+        )
+          throw new Error('Invalid statement')
+        break
+      default:
+        throw new Error('Invalid allocation state')
+    }
+  }
+  return exactEngineRecord(a, fields) as NumericAllocation
+}
+
 export function assertFunderSharePayment(
   value: unknown,
   conditionId: string,
+  page?: number,
 ): asserts value is FunderSharePaymentResponse {
-  const paid = exactEngineRecord(value, ['conditionId', 'amountMsat', 'outputs'])
+  const fields = ['conditionId', 'amountMsat', 'outputs']
+  if (page !== undefined) fields.push('page')
+  const paid = exactEngineRecord(value, fields)
   requirePositiveSafeInteger(paid.amountMsat, 'payment amount')
   if (
     paid.conditionId !== conditionId ||
+    (page !== undefined && (paid.page !== page || Number(paid.amountMsat) < 1000)) ||
     paid.amountMsat !== checkFunderShareOutputs(paid.outputs, true)
   )
     throw new Error('Invalid funder share payment')
@@ -2685,6 +2889,7 @@ export async function listMyOrders(
 export function buildMarketsQueryString(params: QueryMarketsParams): string {
   const query = new URLSearchParams()
   if (params.state) query.set('state', params.state)
+  if (params.numeric !== undefined) query.set('numeric', params.numeric)
   if (params.sort) query.set('sort', params.sort)
   for (const tag of params.tag ?? []) query.append('tag', tag)
   const creatorPubkey = params.creatorPubkey ?? params.creator
@@ -2717,40 +2922,6 @@ async function decodeEngineResponse<T>(
   }
 }
 
-export class EngineClientError extends Error {
-  public readonly status: number
-  public readonly detail: string
-  public readonly code?: string
-  public readonly problemDetail?: string
-  public readonly retryAfterSeconds?: number
-
-  constructor(
-    status: number,
-    detail: string,
-    code?: string,
-    problemDetail?: string,
-    retryAfterSeconds?: number,
-  ) {
-    super(formatEngineClientError(status, detail, code, problemDetail))
-    this.name = 'EngineClientError'
-    this.status = status
-    this.detail = detail
-    this.code = code
-    this.problemDetail = problemDetail
-    this.retryAfterSeconds = retryAfterSeconds
-  }
-}
-
-export class EngineReadHttpError extends EngineClientError {
-  override name = 'EngineReadHttpError'
-
-  static withoutDetail(status: number, message: string): EngineReadHttpError {
-    const error = new EngineReadHttpError(status, '')
-    error.message = message
-    return error
-  }
-}
-
 function engineHttpErrorClass(init: RequestInit): typeof EngineClientError {
   return (init.method ?? 'GET') === 'GET' ? EngineReadHttpError : EngineClientError
 }
@@ -2760,7 +2931,7 @@ function engineHttpErrorClass(init: RequestInit): typeof EngineClientError {
  * amendment of 2026-11-13, decision 6). `rejected` is a documented refusal that
  * committed nothing: the journal records `order-request-rejected`. Every other
  * failure is `uncertain`: the record stays `order-requested`, and recovery only
- * reads the order. The resend loop consumes the two refusals that permit the
+ * reads the order. The resend loop consumes the refusals that permit the
  * in-flow resend; alone they are uncertain here. When the loop stops (budget,
  * expiry or a user cancel), the stop is a refusal only if every attempt got
  * one of those refusals; a stop that interrupts an attempt stays uncertain.
@@ -2775,14 +2946,27 @@ export type OrderSubmissionFailure =
 // `order-capability-route-mismatch` and 409 `order-capability-not-current`.
 // The client cannot tell such an answer from a refusal, so those four stay
 // uncertain: recovery reads the order instead of reporting that no order exists.
+//
+// A numeric market refuses an order before it stores an acceptance:
+// 403 `numeric-market-ended` and 409 `numeric-near-bound`,
+// `numeric-position-limit` and `numeric-order-too-small`. Such a refusal ends
+// this request only. The engine could still accept the same bytes later, so
+// `rejected` means that the wallet sends them no more. The loop sends one
+// attempt at a time, and an attempt without an answer is `uncertain`, so no
+// request is open after a refusal. The funds stay locked until the expiry of
+// the authorization, and the refund then reads the proof states at the mint
+// before it spends.
 const REJECTED_ORDER_SUBMISSION_CODES: Readonly<Record<number, readonly string[]>> = {
-  403: [],
+  403: ['numeric-market-ended'],
   404: ['order-market-not-found', 'settlement-capability-not-found'],
   409: [
     'order-processing-conflict',
     'order-market-closed',
     'settlement-capability-conflict',
     'settlement-capability-market-unavailable',
+    'numeric-near-bound',
+    'numeric-position-limit',
+    'numeric-order-too-small',
   ],
 }
 
@@ -2817,17 +3001,24 @@ export function classifyOrderSubmissionFailure(error: unknown): OrderSubmissionF
 }
 
 /**
- * In the active submit flow, these two refusals commit nothing and permit an
+ * In the active submit flow, these refusals commit nothing and permit an
  * exact resend of the identical bytes (ADR-037 amendment of 2026-11-13). The
- * loop of orderQuoteRefreshRetry bounds the resend.
+ * loop of orderQuoteRefreshRetry bounds the resend. A numeric market adds 503
+ * `order-price-unavailable` and 409 `numeric-flow-limit`. Each code counts
+ * only with its own status.
  */
 export function isOrderAdmissionResendableError(error: unknown): boolean {
-  return (
-    isQuotesRefreshingProblem(error) ||
-    (error instanceof EngineClientError &&
-      error.status === 409 &&
-      error.code === 'order-book-conflict')
-  )
+  if (isQuotesRefreshingProblem(error)) return true
+  if (!(error instanceof EngineClientError)) return false
+  switch (error.code) {
+    case 'order-book-conflict':
+    case 'numeric-flow-limit':
+      return error.status === 409
+    case 'order-price-unavailable':
+      return error.status === 503
+    default:
+      return false
+  }
 }
 
 function encodePathSegment(segment: string): string {
@@ -2836,23 +3027,6 @@ function encodePathSegment(segment: string): string {
 
 function marketChatPath(conditionId: string): string {
   return `/api/v1/markets/${encodePathSegment(conditionId)}/chat`
-}
-
-function formatEngineClientError(
-  status: number,
-  detail: string,
-  code?: string,
-  problemDetail?: string,
-): string {
-  if (problemDetail) {
-    return code
-      ? `Engine request failed: ${status} ${code}: ${problemDetail}`
-      : `Engine request failed: ${status} ${problemDetail}`
-  }
-  const trimmed = detail.trim()
-  return trimmed
-    ? `Engine request failed: ${status} ${trimmed}`
-    : `Engine request failed: ${status}`
 }
 
 function parseEngineProblem(text: string): EngineProblem | null {

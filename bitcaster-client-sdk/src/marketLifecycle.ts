@@ -28,7 +28,7 @@ export interface CreateMarketRequest {
   outcomes: CreateMarketOutcome[]
   /**
    * Use `yesno` or `categorical`. The `numeric` wire value is retained for
-   * compatibility, but numeric market creation and trading are unavailable.
+   * compatibility. Only the operator creates numeric markets.
    */
   outcomeType?: 'yesno' | 'categorical' | 'numeric'
   baseAsset: MarketBaseAsset
@@ -95,6 +95,7 @@ export interface MarketThumbnailBytes {
 export class CreateMarketError extends Error {
   readonly status: number | null
   readonly mayHaveCommitted: boolean
+  readonly code?: string
   /** The reason in the engine's answer. NULL without a readable answer. */
   readonly detail: string | null
 
@@ -103,12 +104,14 @@ export class CreateMarketError extends Error {
     status: number | null,
     mayHaveCommitted: boolean,
     detail: string | null = null,
+    code?: string,
   ) {
     super(message)
     this.name = 'CreateMarketError'
     this.status = status
     this.mayHaveCommitted = mayHaveCommitted
     this.detail = detail
+    this.code = code
   }
 }
 
@@ -165,18 +168,14 @@ export async function createPreparedMarketViaEngine(
     throw new CreateMarketError(`[Matching Engine] Failed to create market: ${detail}`, null, true)
   }
   if (!response.ok) {
-    let detail: string
-    try {
-      detail = await readErrorDetail(response)
-    } catch {
-      detail = response.statusText || `HTTP ${response.status}`
-    }
+    const { detail, code } = await readErrorDetail(response)
     const mayHaveCommitted = response.status === 409 || response.status >= 500
     throw new CreateMarketError(
       `[Matching Engine] Failed to create market: ${detail}`,
       response.status,
       mayHaveCommitted,
       detail,
+      code,
     )
   }
   try {
@@ -388,17 +387,20 @@ async function sha256Hex(data: BufferSource): Promise<string> {
   return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-async function readErrorDetail(response: Response): Promise<string> {
+async function readErrorDetail(response: Response) {
+  let code: string | undefined
   let detail = `HTTP ${response.status}`
   try {
     const body = await response.json()
+    const value = body?.code ?? body?.Code
+    if (typeof value === 'string') code = value
     const candidate = readProblemDetail(body)
     detail =
       typeof candidate === 'string' ? candidate.slice(0, 500) : String(candidate).slice(0, 500)
   } catch {
     detail = response.statusText || detail
   }
-  return detail
+  return { detail, code }
 }
 
 function readProblemDetail(body: unknown): unknown {

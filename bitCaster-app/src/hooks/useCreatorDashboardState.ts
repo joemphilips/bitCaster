@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchCreatorMarkets, type CreatorMarketEntry } from "@/lib/markets";
 import { loadMarketCatalogue } from "@/lib/marketCatalogueBatches";
-import { marketResolutionState } from "@/lib/marketResolution";
+import { isMarketClosed, marketResolutionState } from "@/lib/marketResolution";
 import {
   normalizeMarketBaseAsset,
   normalizeMarketDivisibility,
@@ -37,17 +37,6 @@ interface UseCreatorDashboardStateResult {
 /** Engine creator facts, with the verified outcome that the catalogue reports for a closed market. */
 type CreatorMarketSnapshotEntry = CreatorMarketEntry & { finalOutcome?: string | null };
 
-function isEngineClosed(state: CreatorMarketEntry["state"]): boolean {
-  switch (state) {
-    case "open":
-      return false;
-    case "closed":
-      return true;
-    default:
-      return assertNever(state);
-  }
-}
-
 function toCreatedMarketStatus(
   market: CreatorMarketSnapshotEntry | null | undefined,
 ): CreatedMarketStatus {
@@ -74,7 +63,7 @@ async function withVerifiedOutcomes(
   signal: AbortSignal,
 ): Promise<CreatorMarketSnapshotEntry[]> {
   const closedIds = markets
-    .filter((market) => isEngineClosed(market.state))
+    .filter((market) => isMarketClosed(market.state))
     .map((market) => market.conditionId);
   if (closedIds.length === 0) return markets;
   const catalogue = await loadMarketCatalogue(closedIds, { signal });
@@ -141,7 +130,7 @@ function mergeEngineSnapshot(
 ) {
   const previousClosed = new Map(
     previous
-      .filter((market) => isEngineClosed(market.state))
+      .filter((market) => isMarketClosed(market.state))
       .map((market) => [market.conditionId, market]),
   );
   const currentConditionIds: string[] = [];
@@ -149,7 +138,7 @@ function mergeEngineSnapshot(
     const closed = previousClosed.get(market.conditionId);
     previousClosed.delete(market.conditionId);
     // A delayed open snapshot cannot reopen a confirmed closure.
-    if (closed && !isEngineClosed(market.state)) return closed;
+    if (closed && !isMarketClosed(market.state)) return closed;
     currentConditionIds.push(market.conditionId);
     // A missing outcome in this response must not erase a previously known outcome.
     if (closed?.finalOutcome && !market.finalOutcome)
@@ -222,7 +211,7 @@ export function useCreatorDashboardState(): UseCreatorDashboardStateResult {
           isLoading: false,
           error: null,
         }));
-        if (!response.markets.some((market) => isEngineClosed(market.state))) return;
+        if (!response.markets.some((market) => isMarketClosed(market.state))) return;
         // Bound the whole enrichment, not each batch. A slow request cannot
         // keep fetching after navigation, identity change, refresh, or timeout.
         enrichmentTimeout = setTimeout(() => enrichmentController.abort(), 10_000);

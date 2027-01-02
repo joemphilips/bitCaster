@@ -95,16 +95,27 @@ test('recovers regular keysets and each catalogue market with a probe signature'
     const signed = new Set([
       OutputData.createSingleDeterministicData(0, SEED, 3, KEYSETS[1]!.id).blindedMessage.B_,
     ])
-    const mint = fakeMint(signed)
+    const mint = fakeMint(signed, [
+      keyset(KEYSETS[0]!.id, HELD, 'HI'),
+      keyset(KEYSETS[1]!.id, HELD, 'LO'),
+      ...KEYSETS.slice(2),
+    ])
     const recoverCalls: OfflineDaemonSeedRecoveryInput[] = []
     const engineRequests: { url: string; headers: unknown }[] = []
     const fetchImpl = (async (url: URL | string, init?: RequestInit) => {
       engineRequests.push({ url: String(url), headers: init?.headers })
+      const query = new URL(String(url)).searchParams
+      if (!query.has('cursor'))
+        return Response.json({
+          markets: [{ conditionId: UNTOUCHED, outcomes: ['YES', 'NO'] }],
+          nextCursor: 'more',
+        })
       return new Response(
         JSON.stringify({
           markets: [
-            { conditionId: HELD, outcomes: ['YES', 'NO'] },
-            { conditionId: UNTOUCHED, outcomes: ['YES', 'NO'] },
+            ...(query.get('numeric') === 'include'
+              ? [{ conditionId: HELD, outcomes: ['HI', 'LO'] }]
+              : []),
             { conditionId: FOREIGN, outcomes: ['YES', 'NO'] },
           ],
           nextCursor: null,
@@ -145,6 +156,10 @@ test('recovers regular keysets and each catalogue market with a probe signature'
           scanPolicy: { version: 1, scope: 'condition', conditionId: HELD, gapLimit: 300 },
         },
       ],
+    )
+    assert.deepEqual(
+      engineRequests.map(({ url }) => new URL(url).searchParams.get('numeric')),
+      ['include', 'include'],
     )
     assert.equal(result.catalogueSource, 'engine')
     assert.equal(result.marketsChecked, 3)

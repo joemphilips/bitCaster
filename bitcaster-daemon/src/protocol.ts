@@ -4,6 +4,7 @@ import type {
   AssetMonitoringAssetsQuery,
   AssetMonitoringPortfolioQuery,
   MarketCreationInput,
+  NumericMarketCreationInput,
   OracleNostrEvent,
   QueryMarketsParams as EngineQueryMarketsParams,
 } from '@bitcaster-market/client-sdk'
@@ -133,7 +134,7 @@ export type DaemonWatchFrame<T = unknown> =
   | { type: 'complete' }
   | {
       type: 'error'
-      code: 'watch-unavailable' | 'watch-failed'
+      code: 'watch-unavailable' | 'watch-failed' | 'watch-numeric-market'
       error: string
     }
 
@@ -202,6 +203,8 @@ export function decodeDaemonWatchFrame(value: unknown): DaemonWatchFrame {
           return { type: 'error', code: frame.code, error: 'daemon watch is unavailable' }
         case 'watch-failed':
           return { type: 'error', code: frame.code, error: 'daemon watch failed' }
+        case 'watch-numeric-market':
+          return { type: 'error', code: frame.code, error: NUMERIC_MARKET_NO_WATCH_MESSAGE }
       }
       break
     case 'event':
@@ -230,6 +233,13 @@ export type DaemonCommand =
   | { method: 'health'; params?: undefined }
   | { method: 'daemon.status'; params?: undefined }
   | { method: 'market.create'; params: MarketCreateParams }
+  | {
+      method: 'market.create-numeric'
+      params: NumericMarketCreationInput & {
+        step: 'mint' | 'engine'
+        maxWalletDebitMsat: number
+      }
+    }
   | { method: 'market.create-native'; params: MarketCreateNativeParams }
   | { method: 'market.creation-resume'; params: MarketCreationResumeParams }
   | { method: 'market.creation-status'; params: { creationId: string } }
@@ -260,6 +270,8 @@ export type DaemonCommand =
   | { method: 'market.resolution-status'; params: { conditionId: string } }
   | { method: 'markets.query'; params: QueryMarketsParams }
   | { method: 'markets.show'; params: { conditionId: string } }
+  | { method: 'numeric.market'; params: { conditionId: string } }
+  | { method: 'numeric.collect'; params: { conditionId: string; page: number } }
   | { method: 'funder-shares.list'; params?: undefined }
   | { method: 'funder-shares.cash-out'; params: { conditionId: string } }
   | { method: 'market.funding.quote'; params: { conditionId: string; requestedAmountMsat: number } }
@@ -321,6 +333,8 @@ export type DaemonCommand =
   | { method: 'wallet.activity-sync'; params?: WalletActivitySyncParams }
   | { method: 'wallet.recover'; params?: undefined }
   | { method: 'wallet.backup.status'; params?: undefined }
+  | { method: 'order.roll'; params: { marketId: string; shares?: number; confirm?: unknown } }
+  | { method: 'order.rolls'; params?: undefined }
   | { method: 'order.submit'; params: SubmitOrderParams }
   | { method: 'order.fee-preview'; params: OrderDraftParams }
   | { method: 'order.status'; params: { marketId: string; orderId: string } }
@@ -389,6 +403,8 @@ export interface WalletClaimPositionResult extends WalletClaimPositionParams {
     payoutAmountSubunits: number
     oracleEvidence?: import('@bitcaster-market/client-sdk/conditionOracleEvidence').ConditionOracleEvidenceSummary
   }>
+  /** The amount of the pages that pay nothing after the input fee. Their proofs stay. */
+  retainedAmountSubunits?: number
 }
 
 export interface ProtectedOrderConsentRequest {
@@ -406,6 +422,7 @@ export interface ProtectedOrderConsentRequest {
 }
 
 export interface OrderFeeConsent {
+  purchaseScore?: number
   request: ProtectedOrderConsentRequest
   feeFacts: CtfRangeOrderFeeFacts
 }
@@ -422,6 +439,7 @@ export interface SubmitOrderParams extends OrderDraftParams {
 }
 
 export interface QueryMarketsParams {
+  numeric?: EngineQueryMarketsParams['numeric']
   state?: EngineQueryMarketsParams['state']
   sort?: EngineQueryMarketsParams['sort']
   tag?: EngineQueryMarketsParams['tag']
@@ -606,6 +624,14 @@ export const ORDER_SUBMISSION_UNCERTAIN_CODE = 'order-submission-unconfirmed'
 export const ORDER_PREPARATION_UNCERTAIN_MESSAGE =
   'Order preparation did not finish; no order was sent. Recovery returns the reserved funds'
 export const ORDER_PREPARATION_UNCERTAIN_CODE = 'order-preparation-incomplete'
+/** The answer of `order.book`. The CLI gives the same answer when it reads the engine. */
+export const numericMarketNoBook = () => ({
+  ok: false as const,
+  code: 'numeric-market-no-book',
+  error: 'A numeric market has no order book. Use `order preview` to see its price.',
+})
+export const NUMERIC_MARKET_NO_WATCH_MESSAGE =
+  'A numeric market has no market watch. Use `order preview` to see its price.'
 
 /** Mutating submission stream. Never reconnect or replay this RPC automatically. */
 export const DAEMON_ORDER_SUBMISSION_MEDIA_TYPE =

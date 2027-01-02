@@ -164,7 +164,7 @@ it.each([
   const card = screen
     .getByRole("tab", { name: i18n.t("portfolio.activity") })
     .element()
-    .closest(".rounded-xl")!;
+    .closest('[data-testid="portfolio-tabs"]')!;
   await capture("row", card);
   await button.click();
   const celebration = screen.getByTestId("claim-celebration");

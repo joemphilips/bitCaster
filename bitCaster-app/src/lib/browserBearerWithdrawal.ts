@@ -231,6 +231,7 @@ export async function classifyBrowserBearerWithdrawal(input: {
  */
 export async function reclaimBrowserBearerWithdrawal(input: {
   readonly transfer: DurableOutgoingCashuTransfer;
+  readonly wholeToken?: boolean;
   readonly approve?: (quote: ReturnType<typeof reclaimPresentation>) => boolean;
 }): Promise<DurableOutgoingCashuTransfer> {
   if (input.transfer.unit !== "msat") {
@@ -253,6 +254,7 @@ export async function reclaimBrowserBearerWithdrawal(input: {
       states,
       context,
     });
+  if (input.wholeToken && classification.kind !== "unspent") return classified;
   if (classified.deliveryState === "bearer-spent") return classified;
   if (
     classified.deliveryState !== "delivery-pending" &&

@@ -15,6 +15,7 @@ import { DaemonDurableWalletReceiveCoordinator } from '../src/durableWalletRecei
 import { reserveDaemonKeysetCounter } from '../src/state.ts'
 import { withDaemonStateSqliteTransaction } from '../src/stateSqlite.ts'
 import {
+  assertWalletUnlocked,
   serviceFixture,
   PROOFS,
   MINT,
@@ -568,23 +569,9 @@ for (const other of [CheckStateEnum.SPENT, CheckStateEnum.UNSPENT, CheckStateEnu
     assert.equal(f.restores(), 1)
     f.control.beforeSwap = undefined
     f.control.proofState = undefined
-    for (const id of ['direct', 'restart']) {
-      if (id === 'restart') assert.equal((await f.recover()).pendingCount, 0)
-      const next = getEncodedToken({ mint: MINT, unit: 'msat', proofs: [f.mintProof(1, id)] })
-      assert.equal(
-        (await dispatch({ method: 'wallet.receive', params: { token: next } }, f.deps)).ok,
-        true,
-      )
-      assert.equal(
-        (
-          await dispatch(
-            { method: 'wallet.send', params: { amountMsat: 1, operationId: id } },
-            f.deps,
-          )
-        ).ok,
-        true,
-      )
-    }
+    await assertWalletUnlocked(f, 'direct')
+    assert.equal((await f.recover()).pendingCount, 0)
+    await assertWalletUnlocked(f, 'restart')
   })
 
 for (const other of [CheckStateEnum.SPENT, CheckStateEnum.UNSPENT])
@@ -664,20 +651,32 @@ for (const mode of ['execute', 'recover'])
     assert.equal(f.counts.restores, 1)
   })
 
+async function spentAfterCheck(other = CheckStateEnum.SPENT) {
+  const f = await spentFixture(other)
+  f.control.proofState = undefined
+  f.control.beforeSwap = async () => {
+    f.control.proofState = partlySpentStates(other)
+    throw new MintOperationError(11001, 'mint refused the swap')
+  }
+  return f
+}
+
 test('spent payment request releases custody without crediting the receipt', async (t) => {
-  const f = await spentFixture()
+  const f = await spentAfterCheck()
   t.after(f.close)
   const ops = f.createOps()
   const request = { requestId: 'request' }
   await ops.create({ ...request, nprofile: f.nprofile })
-  await assert.rejects(ops.receive(message()), /receive failed/)
+  assert.equal((await ops.receive(message()))?.state, 'failed')
   const status = await f.createOps().recover(request)
   const recovery = await f.recover()
-  assert.notEqual(status.state, 'credited')
+  assert.deepEqual(status, { state: 'failed', requestId: 'request', error: spentMessage })
+  assert.equal(await ops.hasUncreditedRequests(), false)
   assert.equal((await rows(f.directory)).receipts, 1)
   assert.equal(f.restores(), 1)
   assert.equal(recovery.pendingCount, 0)
   assert.deepEqual(await receiveState(f.directory), aborted)
+  await assertWalletUnlocked(f)
 })
 
 for (const other of [CheckStateEnum.SPENT, CheckStateEnum.PENDING])
@@ -804,3 +803,74 @@ for (const other of [CheckStateEnum.UNSPENT, CheckStateEnum.PENDING])
     assert.equal(await f.targetCount(), 2)
     assert.equal(f.counts.swaps, 1)
   })
+
+const changedKeys =
+  'The mint refused the token, so nothing was received. Keep the token and try once more.'
+for (const code of [12001, 12002])
+  test('unspent keyset refusal ' + code, async (t) => {
+    const f = await spentFixture()
+    t.after(f.close)
+    f.control.proofState = undefined
+    f.control.beforeSwap = async () => {
+      throw new MintOperationError(code, 'inactive')
+    }
+    const token = getEncodedToken({ mint: MINT, unit: 'msat', proofs: PROOFS })
+    if (code === 12001) {
+      await assert.rejects(dispatch({ method: 'wallet.receive', params: { token } }, f.deps), {
+        name: 'StaleKeysetError',
+      })
+      assert.deepEqual(await receiveState(f.directory), pending)
+      assert.equal((await f.recover()).pendingCount, 1)
+      assert.equal(f.restores(), 0)
+      return
+    }
+    assert.deepEqual(await dispatch({ method: 'wallet.receive', params: { token } }, f.deps), {
+      ok: false,
+      error: changedKeys,
+      mintError: { code, detail: 'inactive' },
+    })
+    assert.deepEqual(await receiveState(f.directory), aborted)
+    assert.equal(f.restores(), 1)
+    assert.equal((await f.recover()).pendingCount, 0)
+    await assertWalletUnlocked(f)
+  })
+for (const phase of ['before-commit', 'after-commit'] as const)
+  for (const reason of ['partial', 'keys'])
+    test('failed receipt ' + reason + ' crash ' + phase, async (t) => {
+      const f = await spentAfterCheck(CheckStateEnum.UNSPENT)
+      t.after(f.close)
+      if (reason === 'keys') {
+        f.control.proofState = undefined
+        f.control.beforeSwap = async () => {
+          throw new MintOperationError(12002, 'inactive')
+        }
+      }
+      await f.ops.create({ requestId: 'request', nprofile: f.nprofile })
+      let commits = 0
+      f.deps.injectCustodyFault = (observed) => {
+        if (phase === observed && ++commits === 2) throw Error('crash')
+      }
+      await assert.rejects(f.createOps().receive(message()), /receive failed/)
+      delete f.deps.injectCustodyFault
+      assert.deepEqual(
+        await receiveState(f.directory),
+        phase === 'before-commit' ? pending : aborted,
+      )
+      assert.equal((await f.recover()).pendingCount, 0)
+      const restarted = f.createOps()
+      const status = await restarted.recover({ requestId: 'request' })
+      assert.deepEqual(status, {
+        state: 'failed',
+        requestId: 'request',
+        error: reason === 'keys' ? changedKeys : partlySpentMessage,
+      })
+      assert.deepEqual(await restarted.receive(message(true)), status)
+      assert.equal(await restarted.hasUncreditedRequests(), false)
+      const other = JSON.stringify({
+        ...JSON.parse(message()),
+        proofs: [f.mintProof(1, 'different')],
+      })
+      await assert.rejects(restarted.receive(other), /receive failed/)
+      assert.equal((await rows(f.directory)).receipts, 1)
+      await assertWalletUnlocked(f)
+    })

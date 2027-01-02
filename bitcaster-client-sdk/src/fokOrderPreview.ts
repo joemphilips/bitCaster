@@ -1,4 +1,5 @@
 import type { components } from './generated/api.ts'
+import { NUMERIC_MARKET_DIVISIBILITY } from './marketUnits.ts'
 
 export type PreviewFokOrderRequest = components['schemas']['PreviewFokOrderRequest']
 export type PreviewFokOrderResponse = components['schemas']['PreviewFokOrderResponse']
@@ -7,6 +8,10 @@ export type PreviewFokOrderCapacityRequest = components['schemas']['PreviewFokOr
 export type PreviewFokOrderCapacityResponse =
   components['schemas']['PreviewFokOrderCapacityResponse']
 export type FokCapacityPreviewStatus = components['schemas']['FokCapacityPreviewStatus']
+export type PreviewNumericOrderResponse = components['schemas']['PreviewNumericOrderResponse']
+export type NumericOrderPreviewRefusal = NonNullable<
+  PreviewNumericOrderResponse['numeric']['refusal']
+>
 
 export const FOK_PREVIEW_RESPONSE_BYTES_MAX = 16 * 1_024
 
@@ -237,26 +242,169 @@ export function decodePreviewFokOrderResponse(
   }
 }
 
-function exactPreviewRecord(value: unknown): Record<string, unknown> {
+/** The `reason` that goes with each refusal of a numeric preview. */
+const NUMERIC_PREVIEW_REFUSAL_REASONS: Readonly<
+  Record<NumericOrderPreviewRefusal, FokPreviewReason>
+> = {
+  'numeric-position-limit': 'insufficient_liquidity',
+  'numeric-flow-limit': 'insufficient_liquidity',
+  'numeric-near-bound': 'market_unavailable',
+  'numeric-market-ended': 'market_unavailable',
+  'order-price-unavailable': 'temporarily_unavailable',
+}
+
+/**
+ * Read the preview answer of a numeric market. It has the object `numeric`,
+ * which the answer of each other market does not have, so each of the two
+ * readers refuses the answer of the other one.
+ *
+ * An answer has a refusal, or it has one price for each share. With a price,
+ * the payment is the number of shares times the price, and the largest size
+ * is not below the requested size.
+ */
+export function decodePreviewNumericOrderResponse(
+  value: unknown,
+  request: PreviewFokOrderRequest,
+): PreviewNumericOrderResponse {
+  const record = exactPreviewRecord(value, NUMERIC_PREVIEW_FIELDS)
+  const numeric = exactPreviewRecord(record.numeric, NUMERIC_PREVIEW_FACT_FIELDS)
+  validateRequest(request, NUMERIC_MARKET_DIVISIBILITY)
+  if (
+    request.tokenSide !== 'Outcome' ||
+    request.faceAmountSubunits % NUMERIC_MARKET_DIVISIBILITY !== 0
+  ) {
+    throw new Error('numeric preview request is invalid')
+  }
+  if (
+    record.priceDenominator !== NUMERIC_MARKET_DIVISIBILITY ||
+    record.currentLatestTradePrice !== null ||
+    record.subsidyMayHelp !== false
+  ) {
+    throw new Error('numeric preview market facts are invalid')
+  }
+  const previewRevision = nullableBoundedString(record.previewRevision, 'preview revision')
+  const price = nullablePrice(record.worstPrice, 'preview worst price')
+  const quotePaymentSubunits = nullableMonetary(
+    record.quotePaymentSubunits,
+    'preview quote payment',
+  )
+  if (record.averagePrice !== price || record.projectedFinalPrice !== price) {
+    throw new Error('numeric preview prices differ')
+  }
+  const readingNumber = nullableSafeCount(numeric.readingNumber, 'numeric preview reading number')
+  const readingTime = nullableSafeCount(numeric.readingTime, 'numeric preview reading time')
+  const readingIndex = nullableSafeCount(numeric.readingIndex, 'numeric preview index')
+  const parameterRevision = nullableSafeCount(numeric.parameterRevision, 'numeric preview revision')
+  const carryRatePpm = numeric.carryRatePpm
+  if (
+    [readingTime, readingIndex, parameterRevision, carryRatePpm].some(
+      (value) => (value === null) !== (readingNumber === null),
+    ) ||
+    readingIndex === 0 ||
+    (parameterRevision !== null &&
+      (parameterRevision === 0 || parameterRevision > 2_147_483_647)) ||
+    (carryRatePpm !== null &&
+      (typeof carryRatePpm !== 'number' ||
+        !Number.isInteger(carryRatePpm) ||
+        Math.abs(carryRatePpm) > 200_000))
+  ) {
+    throw new Error('numeric preview reading is invalid')
+  }
+  const maxFaceAmountSubunits = nullableMonetary(
+    numeric.maxFaceAmountSubunits,
+    'numeric preview maximum face amount',
+  )
+  if (maxFaceAmountSubunits !== null && maxFaceAmountSubunits % NUMERIC_MARKET_DIVISIBILITY !== 0) {
+    throw new Error('numeric preview maximum face amount is not a whole-share multiple')
+  }
+  const refusal = numeric.refusal
+  if (refusal !== null && !isNumericPreviewRefusal(refusal)) {
+    throw new Error('numeric preview refusal is invalid')
+  }
+  let fullFillAvailable = false
+  let reason: FokPreviewReason
+  if (refusal === null) {
+    if (
+      price === null ||
+      quotePaymentSubunits !== (request.faceAmountSubunits / NUMERIC_MARKET_DIVISIBILITY) * price ||
+      readingNumber === null ||
+      maxFaceAmountSubunits === null ||
+      maxFaceAmountSubunits < request.faceAmountSubunits
+    ) {
+      throw new Error('numeric preview price facts are inconsistent')
+    }
+    fullFillAvailable = request.side === 'Buy' ? price <= request.price : price >= request.price
+    reason = fullFillAvailable ? 'fillable' : 'price_limit'
+  } else {
+    if (price !== null || quotePaymentSubunits !== null) {
+      throw new Error('refused numeric preview has a price')
+    }
+    reason = NUMERIC_PREVIEW_REFUSAL_REASONS[refusal]
+  }
+  if (record.fullFillAvailable !== fullFillAvailable || record.reason !== reason) {
+    throw new Error('numeric preview result does not match its facts')
+  }
+  return {
+    fullFillAvailable,
+    reason,
+    previewRevision,
+    quotePaymentSubunits,
+    averagePrice: price,
+    worstPrice: price,
+    currentLatestTradePrice: null,
+    projectedFinalPrice: price,
+    priceDenominator: NUMERIC_MARKET_DIVISIBILITY,
+    subsidyMayHelp: false,
+    numeric: {
+      readingNumber,
+      readingTime,
+      readingIndex,
+      carryRatePpm,
+      parameterRevision,
+      maxFaceAmountSubunits,
+      refusal,
+    },
+  }
+}
+
+function isNumericPreviewRefusal(value: unknown): value is NumericOrderPreviewRefusal {
+  return typeof value === 'string' && Object.hasOwn(NUMERIC_PREVIEW_REFUSAL_REASONS, value)
+}
+
+const PREVIEW_FIELDS = [
+  'fullFillAvailable',
+  'reason',
+  'previewRevision',
+  'quotePaymentSubunits',
+  'averagePrice',
+  'worstPrice',
+  'currentLatestTradePrice',
+  'projectedFinalPrice',
+  'priceDenominator',
+  'subsidyMayHelp',
+] as const
+const NUMERIC_PREVIEW_FIELDS = [...PREVIEW_FIELDS, 'numeric'] as const
+const NUMERIC_PREVIEW_FACT_FIELDS = [
+  'readingNumber',
+  'readingTime',
+  'readingIndex',
+  'carryRatePpm',
+  'parameterRevision',
+  'maxFaceAmountSubunits',
+  'refusal',
+] as const
+
+function exactPreviewRecord(
+  value: unknown,
+  required: readonly string[] = PREVIEW_FIELDS,
+): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('preview response object is invalid')
   }
   const record = value as Record<string, unknown>
-  const required = [
-    'fullFillAvailable',
-    'reason',
-    'previewRevision',
-    'quotePaymentSubunits',
-    'averagePrice',
-    'worstPrice',
-    'currentLatestTradePrice',
-    'projectedFinalPrice',
-    'priceDenominator',
-    'subsidyMayHelp',
-  ] as const
   if (
     required.some((key) => !Object.hasOwn(record, key)) ||
-    Object.keys(record).some((key) => !required.includes(key as (typeof required)[number]))
+    Object.keys(record).some((key) => !required.includes(key))
   ) {
     throw new Error('preview response fields are invalid')
   }
@@ -455,6 +603,14 @@ function nullableMonetary(value: unknown, name: string): number | null {
     value < 0 ||
     value > 100_000_000_000_000
   ) {
+    throw new Error(`${name} is invalid`)
+  }
+  return value
+}
+
+function nullableSafeCount(value: unknown, name: string): number | null {
+  if (value === null) return null
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw new Error(`${name} is invalid`)
   }
   return value

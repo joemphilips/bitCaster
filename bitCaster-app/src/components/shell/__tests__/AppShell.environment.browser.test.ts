@@ -6,7 +6,7 @@ import "@/index.css";
 import i18n from "@/i18n";
 import { AppShell } from "../AppShell";
 
-// Exercise the actual shell and menus. Notifications own unrelated external I/O.
+// Exercise the actual shell and its menu. Notifications own unrelated external I/O.
 vi.mock("../NotificationBell", () => ({ NotificationBell: () => null }));
 
 let root: Root | undefined;
@@ -39,7 +39,10 @@ afterEach(async () => {
 
 for (const layout of ["desktop", "mobile"] as const) {
   for (const environment of ["mainnet", "testnet", "absent"] as const) {
-    it(`${layout} shows the correct brand and ${environment} environment menu`, async () => {
+    // A phone has no menu. Its environment link is a row of the settings list.
+    it(`${layout} shows the correct brand${
+      layout === "desktop" ? ` and ${environment} environment menu` : ` (${environment})`
+    }`, async () => {
       await page.viewport(layout === "desktop" ? 1280 : 390, 900);
       await i18n.changeLanguage("en");
       document.documentElement.classList.remove("dark");
@@ -70,8 +73,9 @@ for (const layout of ["desktop", "mobile"] as const) {
       await document.fonts.ready;
       await frame();
       if (layout === "mobile") {
+        // Markets, search, create and My page. The bell is not part of this fixture.
         const icons = [...host.querySelectorAll("nav button > svg")].filter(visible);
-        expect(icons.length).toBeGreaterThan(2);
+        expect(icons).toHaveLength(4);
         expect(new Set(icons.map((icon) => icon.getBoundingClientRect().top)).size).toBe(1);
       }
       const headers = [...host.querySelectorAll("header")];
@@ -94,12 +98,14 @@ for (const layout of ["desktop", "mobile"] as const) {
       if (captureDirectory)
         await page.screenshot({ path: `${captureDirectory}/${environment}-${layout}-header.png` });
 
-      await page
-        .getByRole("button", {
-          name: layout === "desktop" ? /^Alice/ : "User",
-          exact: layout === "mobile",
-        })
-        .click();
+      if (layout === "mobile") {
+        // The avatar opens My page. No menu opens, so no link of the menu shows.
+        await page.getByRole("button", { name: "My page", exact: true }).last().click();
+        expect(onNavigate).toHaveBeenCalledExactlyOnceWith("/portfolio");
+        expect([...host.querySelectorAll("a")].filter(visible)).toHaveLength(0);
+        return;
+      }
+      await page.getByRole("button", { name: /^Alice/ }).click();
       await expect
         .poll(() =>
           [...host!.querySelectorAll("button")].some(

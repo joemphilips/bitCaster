@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTradeTicket } from "@/lib/tradeTicket";
-import { computeLimitOrderPreview, displaySharesToFaceSubunits } from "@/lib/tradeCostPreview";
+import { displaySharesToFaceSubunits } from "@/lib/tradeCostPreview";
 import type { MarketDetail } from "@/types/market-detail";
 
 const market: MarketDetail = {
@@ -275,20 +275,8 @@ describe("buildTradeTicket", () => {
       orderBook: market.orderBook,
     });
 
-    const preview = computeLimitOrderPreview({
-      displayShares,
-      limitPrice: 400,
-      feePercent: 2,
-      mintInputFeePpk: 0,
-      baseAsset: "sat",
-      divisibility: 1_000,
-    });
-
-    expect(ticket.request.amountSubunits).toBe(faceAmountMsat);
-    // The cost preview is strictly smaller here (price 400 < 1000) and is the
-    // thing we must NOT put on the wire.
-    expect(preview.totalCost).not.toBe(ticket.request.amountSubunits);
-    expect(preview.amount).toBe(displayShares);
+    expect(ticket.request.amountSubunits).toBe(10_000);
+    expect(ticket.request.price).toBe(400);
     // amountSubunits stays a multiple of the market divisibility.
     expect(ticket.request.amountSubunits % 1_000).toBe(0);
   });

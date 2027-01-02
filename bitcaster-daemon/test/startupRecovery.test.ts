@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   createCustodyReadinessTracker,
   createNonRetirementCustodyRecoveryLoop,
+  nonRetirementRecoveryStatus,
   outgoingCashuRecoveryStatus,
 } from '../src/startupRecovery.ts'
 
@@ -19,6 +20,33 @@ test('non-retirement recovery remains idle when no work is pending', () => {
   loop.accept({ pending: false })
 
   assert.deepEqual(timers, [])
+})
+
+test('a pending receive is retried and every other pending work stops the funds', () => {
+  const none = { recovered: [], pending: [], pendingCount: 0, hasMore: false }
+  const one = { ...none, pending: [{ operationId: 'one', error: 'pending' }] }
+  const idle = { blockingPending: false, retryPending: false }
+  const clean = {
+    wallet: none,
+    receives: none,
+    imports: none,
+    positionClaims: none,
+    others: [idle, undefined],
+  }
+  const status = (change: Partial<typeof clean>) =>
+    nonRetirementRecoveryStatus({ ...clean, ...change })
+  assert.deepEqual(status({}), idle)
+  for (const receives of [one, { ...none, pendingCount: 1 }, { ...none, hasMore: true }]) {
+    assert.deepEqual(status({ receives }), { blockingPending: false, retryPending: true })
+    assert.deepEqual(status({ imports: receives }), { blockingPending: true, retryPending: true })
+  }
+  for (const part of ['wallet', 'positionClaims'])
+    assert.deepEqual(status({ [part]: one }), { blockingPending: true, retryPending: true })
+  for (const other of [
+    { blockingPending: true, retryPending: false },
+    { blockingPending: false, retryPending: true },
+  ])
+    assert.deepEqual(status({ others: [idle, undefined, other] }), other)
 })
 
 test('ordinary bearer pagination retries without blocking custody readiness', () => {

@@ -5,6 +5,7 @@ import type { FunderShare, Position, RefusedFunding } from "@/types/portfolio";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
 import { useNotificationsStore } from "@/stores/notifications";
+import { useTradeRetryRequest } from "@/stores/tradeRetryRequest";
 
 // --- mocks -----------------------------------------------------------------
 
@@ -31,6 +32,7 @@ const cashuMocks = vi.hoisted(() => {
     recordCashOut: vi.fn(),
     cashOutFunderShare: vi.fn(),
     takeBackFunding: vi.fn(),
+    navigate: vi.fn(),
     walletState,
     walletListeners,
   };
@@ -51,14 +53,16 @@ vi.mock("react-router", () => {
   const location = { key: "default", pathname: "/portfolio", search: "" };
   const searchParams = new URLSearchParams();
   return {
-    useNavigate: () => vi.fn(),
+    useNavigate: () => cashuMocks.navigate,
     useLocation: () => location,
     useSearchParams: () => [searchParams],
   };
 });
 
 vi.mock("@/components/deposit-withdraw/DepositWithdrawOverlay", () => ({
-  DepositWithdrawOverlay: () => null,
+  DepositWithdrawOverlay: ({ mode }: { mode: string }) => (
+    <div data-testid="payment-overlay">{mode}</div>
+  ),
 }));
 
 vi.mock("@/stores/settings", () => {
@@ -77,7 +81,8 @@ vi.mock("@/stores/activity-log", () => ({
 }));
 
 vi.mock("@/stores/wallet", () => ({
-  useWalletStore: {
+  useBalance: () => 0,
+  useWalletStore: Object.assign((select: (s: object) => unknown) => select({}), {
     getState: () => cashuMocks.walletState,
     subscribe: (
       listener: (current: { mnemonic: string }, previous: { mnemonic: string }) => void,
@@ -85,9 +90,13 @@ vi.mock("@/stores/wallet", () => ({
       cashuMocks.walletListeners.add(listener);
       return () => cashuMocks.walletListeners.delete(listener);
     },
-  },
+  }),
 }));
 
+vi.mock("@/lib/browserNumericRoll", () => ({
+  readBrowserRolls: async () => [],
+  subscribeBrowserRolls: () => () => {},
+}));
 vi.mock("@/lib/browserWalletProfile", () => {
   // The wallet recovery status reads the activation. No profile is active here.
   const noActivation = Object.freeze({ scopeId: null, epoch: 0 });
@@ -105,13 +114,13 @@ vi.mock("@/lib/browserWalletProfile", () => {
 
 // usePortfolioState is heavy (Dexie live queries + fetch); supply fixed state.
 let mockPositions: Position[] = [];
+let mockPositionsTab: "active" | "closed" = "closed";
 const setPositionsTab = vi.fn();
 vi.mock("../usePortfolioState", () => ({
   usePortfolioState: () => ({
     walletState: "ready",
     baseCurrency: "BTC",
     selectedTimeRange: "ALL",
-    profile: { userId: "", displayName: "Anon", avatarUrl: null, registeredDate: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats: {
       positionsValueMsat: 0,
@@ -124,7 +133,7 @@ vi.mock("../usePortfolioState", () => ({
     holdings: { funds: { kind: "unhydrated" }, positions: { kind: "unhydrated" } },
     activity: [],
     createdMarkets: [],
-    positionsTab: "closed" as const,
+    positionsTab: mockPositionsTab,
     setSelectedTimeRange: vi.fn(),
     setPositionsTab,
     saveProfile: vi.fn(),
@@ -226,6 +235,7 @@ describe("PortfolioPage position action dialogs", () => {
     removeProofs.mockReset();
     removeProofs.mockResolvedValue(undefined);
     mockPositions = [closedPosition({})];
+    mockPositionsTab = "closed";
   });
 
   it.each(["claim", "remove"] as const)(
@@ -851,6 +861,25 @@ describe("PortfolioPage position action dialogs", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it.each(["Deposit", "Withdraw"])(
+    "closes an open %s view on a wallet change, also when the wallet changes back",
+    async (action) => {
+      const view = render(<PortfolioPage />);
+      await userEvent.click(screen.getByRole("button", { name: action }));
+      expect(screen.getByTestId("payment-overlay")).toHaveTextContent(action.toLowerCase());
+
+      // Both changes arrive before the next render, as from another tab.
+      act(() => {
+        cashuMocks.walletState.mnemonic = "other fake wallet seed";
+        cashuMocks.walletState.mnemonic = "fresh fake wallet seed";
+      });
+      view.rerender(<PortfolioPage />);
+
+      // A withdrawal view can hold a token of the former wallet.
+      expect(screen.queryByTestId("payment-overlay")).not.toBeInTheDocument();
+    },
+  );
+
   it.each(["claim", "remove"] as const)(
     "keeps the durable %s recovery status after the message is dismissed and rerendered",
     async (operation) => {
@@ -1028,6 +1057,27 @@ describe("PortfolioPage position action dialogs", () => {
         expect(amount!.parentElement).toHaveTextContent(/1\.2 sats are back in your balance\.$/);
       } else expect(amount).not.toBeInTheDocument();
     });
+  });
+
+  it("opens the market with the sale of the position for its Sell, and the market only for the row", async () => {
+    mockPositions = [closedPosition({ status: "active", isLoser: false, valueKnown: false })];
+    mockPositionsTab = "active";
+    cashuMocks.navigate.mockClear();
+    render(<PortfolioPage />);
+    await userEvent.click(screen.getByText("Lost market"));
+    expect(cashuMocks.navigate.mock.calls).toEqual([["/markets/cond1"]]);
+    expect(useTradeRetryRequest.getState().request).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Sell Lost market" }));
+    expect(cashuMocks.navigate.mock.calls).toEqual([["/markets/cond1"], ["/markets/cond1"]]);
+    // The page of the market finds the form selection that sells this token.
+    expect(useTradeRetryRequest.getState().request).toEqual({
+      conditionId: "cond1",
+      heldOutcomeSetId: "A|B",
+      side: "Sell",
+      amountSubunits: 0,
+    });
+    useTradeRetryRequest.setState({ request: null });
   });
 
   it.each(["winner", "pending"] as const)("never offers Remove for a %s position", (kind) => {

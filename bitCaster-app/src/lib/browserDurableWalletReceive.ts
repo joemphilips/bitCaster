@@ -1,3 +1,5 @@
+import { planCounters } from "./browserSeedCounterGuard";
+import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import { requireValidCashuProofs } from "@bitcaster/client-sdk";
 import Dexie from "dexie";
@@ -38,16 +40,14 @@ import {
   type DurableCustodyProofOperationInput,
 } from "@bitcaster/client-sdk/durableCustodyProofOperation";
 import { locateSeedDerivedProofLineage } from "@bitcaster/client-sdk/durableSeedDerivedProofLineage";
-import {
-  createSpeculativeCounterTranscript,
-  type SpeculativeCounterTranscript,
-} from "@bitcaster/client-sdk/speculativeCounterTranscript";
+import { type SpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   assertCanonicalNut02V2KeysetId,
   reserveAndConstructDurableSeedDerivedOutputs,
 } from "@bitcaster/client-sdk/durableSeedDerivedOutputs";
 import { createUncachedWalletForSeedUnit } from "../stores/wallet";
 import {
+  isReceiveAbort,
   requireDurableWalletOperationFromCustody,
   runDurableWalletReceiveOperation,
   serializeDurableWalletProof,
@@ -206,6 +206,7 @@ interface BrowserReceiveRuntime {
   readonly wallet: BrowserDurableWalletReceiveWallet;
   readonly context: BrowserDurableWalletReceiveContext;
   readonly adapter: BrowserDurableCustodyAdapter;
+  readonly isImport: boolean;
   readonly completeOutgoingTransfer?: (proofs: readonly Proof[]) => BrowserOutgoingCashuTransferRow;
 }
 
@@ -222,7 +223,7 @@ export async function receiveBrowserDurableWalletToken(
   const adapter = new BrowserDurableCustodyAdapter(context.database ?? db);
   const now = context.now ?? Date.now;
   const randomId = context.randomId ?? (() => crypto.randomUUID());
-  return withWalletProfileLock(
+  const attempt = withWalletProfileLock(
     scope.scopeId,
     async () => {
       const owner = await claimOwner(adapter, scope, now, randomId);
@@ -289,12 +290,16 @@ export async function receiveBrowserDurableWalletToken(
           wallet,
           context,
           adapter,
+          isImport:
+            !input.abortOutgoingTransfer &&
+            !input.completeOutgoingTransfer &&
+            !input.outgoingTransferOnPrepare,
           completeOutgoingTransfer: input.completeOutgoingTransfer,
         });
         context.requireCapturedProfile();
-        if (result.state === "recipient-spent") {
-          if (input.abortOutgoingTransfer === undefined) {
-            throw new Error("wallet receive inputs were spent elsewhere");
+        if (isReceiveAbort(result)) {
+          if (result.state !== "recipient-spent" || input.abortOutgoingTransfer === undefined) {
+            throw result.cause ?? new Error("wallet receive inputs were spent elsewhere");
           }
           await input.abortOutgoingTransfer({
             custodyOperationId: binding.record.operation.operationId,
@@ -308,6 +313,7 @@ export async function receiveBrowserDurableWalletToken(
     },
     context.lockManager,
   );
+  return wakeOnUnfinished(scope.scopeId, attempt);
 }
 
 /** Prepare one exact deterministic receive plan. The caller must persist it before mint I/O. */
@@ -357,9 +363,7 @@ async function prepareBrowserReceiveDraft(
       return true;
     },
   });
-  const transcript = createSpeculativeCounterTranscript([
-    await counterStore.readSnapshotInContext(counterContext, selected.id),
-  ]);
+  const transcript = await planCounters(input.context.seed, counterStore, counterContext, selected);
   const draftWallet = await createUncachedWalletForSeedUnit({
     mintUrl: input.mintUrl,
     unit: "msat",
@@ -527,9 +531,7 @@ async function prepareBrowserConditionalWalletReceiveOperation(
       return true;
     },
   });
-  const transcript = createSpeculativeCounterTranscript([
-    await counterStore.readSnapshotInContext(counterContext, keyset.id),
-  ]);
+  const transcript = await planCounters(input.context.seed, counterStore, counterContext, keyset);
   const reserved = await reserveAndConstructDurableSeedDerivedOutputs({
     seed: input.context.seed,
     counterSource: transcript.counterSource,
@@ -814,6 +816,8 @@ async function recoverReceiveRecord(
 ): Promise<StoredProof[] | null> {
   const snapshot = await adapter.readOperationSnapshot(scope, record.operation.operationId);
   if (snapshot === null) throw new Error("browser wallet receive operation is missing");
+  // Another tab can finish the selected receipt before we acquire the profile lock.
+  if (snapshot.record.operation.state === "aborted") return [];
   const operation = receiveOperationFromSnapshot(snapshot.record, snapshot.artifacts);
   requireProductMsatUnit(operation.unit);
   const wallet = await input.walletForMint(operation.mintUrl, operation.unit as "sat" | "msat");
@@ -823,6 +827,7 @@ async function recoverReceiveRecord(
     owner,
     custodyOperationId: record.operation.operationId,
     wallet,
+    isImport: true,
     context: input.context,
     adapter,
   });
@@ -1156,13 +1161,42 @@ async function runReceive(
   operationId: string,
   runtime: BrowserReceiveRuntime,
 ) {
-  return runDurableWalletReceiveOperation({
+  const result = await runDurableWalletReceiveOperation({
     mode,
+    // For imports, use the SDK policy that waits on SPENT + PENDING. Its "receive"
+    // policy would end that swap. Outgoing transfers handle settlement separately.
+    settle: runtime.isImport ? "reclaim" : undefined,
     operationId,
     wallet: runtime.wallet,
     store: receiveOperationStore(runtime),
     restoreExactOutputs: (restore) => restoreExactReceiveOutputs(runtime.wallet, restore),
   });
+  // A keyset refusal leaves unspent inputs that may only be available in this receipt.
+  if (runtime.isImport && (result.state === "recipient-spent" || result.state === "partly-spent")) {
+    const { adapter, scope, custodyOperationId, context } = runtime;
+    context.requireCapturedProfile();
+    const record = await adapter.readOperation(scope, custodyOperationId);
+    context.requireCapturedProfile();
+    if (
+      record === null ||
+      record.operation.retainedOperationKey !== operationId ||
+      record.operation.result.state !== "none"
+    ) {
+      throw new Error("browser wallet receive abort authority conflicts");
+    }
+    if (record.operation.state === "aborted") return result;
+    const authorization = ownerAt(runtime.owner, (context.now ?? Date.now)());
+    const expectedRevision = record.revision;
+    await adapter.transact(selection(scope, authorization, record), (transaction) => {
+      context.requireCapturedProfile();
+      transaction.transitionOperation({
+        operationId: custodyOperationId,
+        expectedRevision,
+        transition: { kind: "abort", authorization, expectedRevision },
+      });
+    });
+  }
+  return result;
 }
 
 function receiveOperationStore(runtime: BrowserReceiveRuntime) {
@@ -1190,6 +1224,9 @@ async function loadReceiveOperation(runtime: BrowserReceiveRuntime, requestedOpe
   );
   if (operation.operationId !== requestedOperationId) {
     throw new Error("browser wallet receive operation identity is foreign");
+  }
+  if (snapshot.record.operation.state === "aborted") {
+    throw new Error("browser wallet receive operation was aborted");
   }
   if (snapshot.record.operation.result.state === "none") {
     return { operation, state: "prepared" as const, result: null };

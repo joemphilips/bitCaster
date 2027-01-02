@@ -46,6 +46,8 @@ import {
   requireSameOperationAuthority,
 } from './ctfProofOperationAuthority.ts'
 import { isCanonicalNut02V2KeysetId } from './durableSeedDerivedPolicy.ts'
+import type { SeedCounterRestoreClient } from './seedCounterGapScan.ts'
+import { ctfNumericPayout, type CtfNumericResult } from './ctfNumericPayout.ts'
 import { classifyExactInputStates } from './exactInputStates.ts'
 import {
   reserveAndConstructDurableSeedDerivedOutputs,
@@ -159,6 +161,7 @@ export interface RedeemWallet {
     getKeySets(): Promise<{ keysets: MintKeyset[] }>
     getKeys(keysetId?: string): Promise<{ keysets: MintKeys[] }>
     getCtfCondition?: Mint['getCtfCondition']
+    restore?: SeedCounterRestoreClient['restore']
   }
   redeemOutcomeProofs(options: { inputs: Proof[]; outputs: OutputDataLike[] }): Promise<Proof[]>
   checkProofsStates?(proofs: Array<Pick<Proof, 'id' | 'secret'>>): Promise<ProofState[]>
@@ -187,6 +190,8 @@ export interface PrepareDurableCtfRedeemInput {
   readonly oracleWitness: string
   readonly oracleResolutionContext?: ConditionOracleResolutionContext
   readonly oracleInputKeysets?: readonly DurableCustodyMintKeysetAuthority[]
+  /** The verified result of a numeric condition. Then the mint pays the ratio of the side. */
+  readonly numericResult?: CtfNumericResult
   readonly seed: Uint8Array
   readonly counterSource: CounterSource
 }
@@ -237,12 +242,17 @@ export async function prepareDurableCtfRedeemOperation(
   const inputFeeSubunits = computeInputFeeSubunitsForProofs(inputs, {
     [input.inputKeyset.id]: outcomeInputFeePpk,
   })
-  const netOutputSubunits = grossInputSubunits - inputFeeSubunits
   if (!Number.isSafeInteger(grossInputSubunits) || grossInputSubunits <= 0) {
     throw new Error('CTF redeem input total is invalid')
   }
+  const payoutSubunits = redeemPayoutSubunits(
+    input.outcomeCollection,
+    grossInputSubunits,
+    input.numericResult,
+  )
+  const netOutputSubunits = payoutSubunits - inputFeeSubunits
   if (netOutputSubunits <= 0) {
-    throw new UneconomicCtfRedeemError(grossInputSubunits, inputFeeSubunits)
+    throw new UneconomicCtfRedeemError(grossInputSubunits, inputFeeSubunits, payoutSubunits)
   }
   const amounts = splitAmount(BigInt(netOutputSubunits), { ...input.regularKeyset.keys }).map(
     amountToNumber,
@@ -284,6 +294,7 @@ export async function prepareDurableCtfRedeemOperation(
         ...(input.oracleInputKeysets === undefined
           ? {}
           : { oracleInputKeysets: input.oracleInputKeysets }),
+        ...(input.numericResult === undefined ? {} : { numericResult: input.numericResult }),
         seedOutputPlan: planned.plan,
       },
     },
@@ -388,7 +399,7 @@ function requirePreparedDurableCtfRedeemInputs(
   }
   const gross = sumProofs(inputs)
   const fee = computeInputFeeSubunitsForProofs(inputs, { [metadata.outcomeKeysetId]: feePpk })
-  const net = gross - fee
+  const net = redeemPayoutSubunits(metadata.outcomeCollection, gross, metadata.numericResult) - fee
   const outputAmount = operation.outputs.regular?.reduce(
     (sum, output) => sum + amountToNumber(output.blindedMessage.amount),
     0,
@@ -502,6 +513,8 @@ interface RedeemOutcomeLegWithOperationParams {
   oracleWitness: string
   oracleResolutionContext?: ConditionOracleResolutionContext
   oracleInputKeysets?: readonly DurableCustodyMintKeysetAuthority[]
+  /** The verified result of a numeric condition. `outcomeSetId` is then the side. */
+  numericResult?: CtfNumericResult
   proofs: Proof[]
   outcomeKeyset?: CtfRedeemInputKeysetAuthority
   regularKeyset?: MintKeys
@@ -510,17 +523,42 @@ interface RedeemOutcomeLegWithOperationParams {
   onLosingLeg?: (inputs: Proof[]) => Promise<void>
 }
 
+/**
+ * The mint cannot redeem this request: its payout is not larger than its input
+ * fee. Nothing is saved, and the proofs stay with their owner.
+ */
 export class UneconomicCtfRedeemError extends Error {
   readonly code = 'CTF_REDEEM_UNECONOMIC' as const
   readonly grossInputSubunits: number
   readonly inputFeeSubunits: number
+  /** The payout before the input fee. For a numeric side it can be below the inputs. */
+  readonly payoutSubunits: number
 
-  constructor(grossInputSubunits: number, inputFeeSubunits: number) {
-    super('CTF redeem input fee consumes the selected proof page')
+  constructor(
+    grossInputSubunits: number,
+    inputFeeSubunits: number,
+    payoutSubunits = grossInputSubunits,
+  ) {
+    super(
+      payoutSubunits === grossInputSubunits
+        ? 'CTF redeem input fee consumes the selected proof page'
+        : 'CTF redeem payout of the selected proof page is not larger than its input fee',
+    )
     this.name = 'UneconomicCtfRedeemError'
     this.grossInputSubunits = grossInputSubunits
     this.inputFeeSubunits = inputFeeSubunits
+    this.payoutSubunits = payoutSubunits
   }
+}
+
+/**
+ * The payout of a redeem request before the input fee. Without a numeric
+ * result the mint pays the inputs in full or refuses them (13015). A record
+ * of release 10 has no numeric result.
+ */
+function redeemPayoutSubunits(side: unknown, gross: number, numericResult: unknown): number {
+  if (numericResult === undefined) return gross
+  return Number(ctfNumericPayout(side as string, BigInt(gross), numericResult as CtfNumericResult))
 }
 
 export type RestoreOutputGroups = (
@@ -569,6 +607,7 @@ async function resumeExistingCtfRedeem(
     grossInputSubunits,
     inputs,
     oracleWitness: params.oracleWitness,
+    numericResult: params.numericResult,
   })
   return resumeCtfRedeem({
     mintUrl: params.mintUrl,
@@ -603,9 +642,14 @@ async function prepareAndExecuteCtfRedeem(
   const inputFeeSubunits = computeInputFeeSubunitsForProofs(inputs, {
     [outcomeKeyset.id]: outcomeInputFeePpk,
   })
-  const netOutputSubunits = grossInputSubunits - inputFeeSubunits
+  const payoutSubunits = redeemPayoutSubunits(
+    params.outcomeSetId,
+    grossInputSubunits,
+    params.numericResult,
+  )
+  const netOutputSubunits = payoutSubunits - inputFeeSubunits
   if (netOutputSubunits <= 0) {
-    throw new UneconomicCtfRedeemError(grossInputSubunits, inputFeeSubunits)
+    throw new UneconomicCtfRedeemError(grossInputSubunits, inputFeeSubunits, payoutSubunits)
   }
   const outputData =
     params.deterministicPreparation === undefined
@@ -647,6 +691,7 @@ async function prepareAndExecuteCtfRedeem(
       ...(params.oracleInputKeysets === undefined
         ? {}
         : { oracleInputKeysets: params.oracleInputKeysets }),
+      ...(params.numericResult === undefined ? {} : { numericResult: params.numericResult }),
     },
   })
 
@@ -777,6 +822,7 @@ function requireMatchingCtfRedeemOperation(
     grossInputSubunits: number
     inputs: Proof[]
     oracleWitness: string
+    numericResult?: CtfNumericResult
   },
 ): string {
   if (entry.kind !== 'ctf-redeem') {
@@ -819,7 +865,12 @@ function requireMatchingCtfRedeemOperation(
   ) {
     throw new Error(`proof operation ${entry.operationId} has invalid persisted CTF redeem fee`)
   }
-  if (storedNet !== storedGross - storedFee) {
+  const storedPayout = redeemPayoutSubunits(
+    metadata.outcomeSetId,
+    storedGross,
+    metadata.numericResult,
+  )
+  if (storedNet !== storedPayout - storedFee) {
     throw new Error(
       `proof operation ${entry.operationId} has invalid persisted CTF redeem net output`,
     )
@@ -839,6 +890,7 @@ function requireMatchingCtfRedeemOperation(
     netOutputSubunits: storedNet,
     outcomeInputFeePpk: storedFeePpk,
     oracleWitness: storedOracleWitness,
+    numericResult: metadata.numericResult ?? null,
     inputs: canonicalRedeemInputAuthority(entry.inputs),
   }
   const requestAuthority = {
@@ -856,6 +908,7 @@ function requireMatchingCtfRedeemOperation(
     netOutputSubunits: storedNet,
     outcomeInputFeePpk: request.outcomeInputFeePpk ?? storedFeePpk,
     oracleWitness: request.oracleWitness,
+    numericResult: request.numericResult ?? null,
     inputs: canonicalRedeemInputAuthority(request.inputs),
   }
   requireSameOperationAuthority(storedAuthority, requestAuthority, entry.operationId)

@@ -6,8 +6,7 @@ import * as limitsApi from '@bitcaster-market/client-sdk/mintPaymentLimits'
 import * as quotes from '@bitcaster-market/client-sdk/durableOnchainMintQuote'
 import { parseOnchainWithdrawalDestination } from '@bitcaster-market/client-sdk/onchainWithdrawalInput'
 import { NUT20_QUOTE_KEY_COUNTER_MAX } from '@bitcaster-market/client-sdk'
-import * as counters from '@bitcaster-market/client-sdk/seedCounterGapScan'
-import { advanceDaemonKeysetCounterFromDatabase, readExactBoundCounter } from './state.ts'
+import type { SeedCounterRestoreClient } from '@bitcaster-market/client-sdk/seedCounterGapScan'
 import {
   confirmedRestore,
   restoreSignedOnchainMintOutputs,
@@ -83,6 +82,7 @@ export function createNativeLightningOps(input: {
   readonly now?: () => number
 }): NativeLightningOps {
   const coordinatorOptions: NativeBolt11MintQuoteCoordinatorOptions = {
+    seed: Buffer.from(input.walletSeedHex, 'hex'),
     directory: input.directory,
     getFence: input.getCustodyFence,
     walletFor: async (mintUrl, unit, counterSource) =>
@@ -328,45 +328,20 @@ function onchainDeposits(
       throw new NativeMintPaymentAmountError('deposit', null, rejection, false, 'onchain')
     }
     if (deposit) requireMintOutputKeyset(w.getKeyset())
-    async function scan(id: string, planned?: counters.PlannedSeedOutput[]) {
-      const binding = { normalizedMint: mintUrl, unit: 'msat' } as const
-      const mint: counters.SeedCounterRestoreClient = {
-        restore: (payload) => confirmedRestore(w.mint, payload),
-      }
-      const unavailable = (): never => {
-        throw new OnchainDepositError(
-          'Output restore failed. Retry recovery when the mint is available.',
-        )
-      }
-      let last: number | null
-      if (planned) {
-        const signed = await counters.findSignedSeedOutputs(mint, planned).catch(unavailable)
-        if (!signed.length) return false
-        last = Math.max(...signed.map((output) => output.counter))
-      } else {
-        const startCounter = await read((db) => readExactBoundCounter(db, scope, id, binding))
-        last = await counters
-          .findLastSignedSeedCounter({ mint, seed, keysetId: id, startCounter })
-          .catch(unavailable)
-        if (last === null) return false
-        if (
-          last - startCounter + counters.SEED_COUNTER_GAP_LIMIT >=
-          counters.SEED_COUNTER_SCAN_COUNTERS_MAX
-        )
-          throw new OnchainDepositError('Run recover-seed before recovering this deposit.')
-      }
-      const next = counters.nextSeedCounterAfterLastSigned(last)
-      await write((db) =>
-        advanceDaemonKeysetCounterFromDatabase(db, scope, id, next, now(), binding),
-      )
-      return true
+    const mint: SeedCounterRestoreClient = {
+      restore: (payload) =>
+        confirmedRestore(w.mint, payload).catch(() => {
+          throw new OnchainDepositError(
+            'Output restore failed. Retry recovery when the mint is available.',
+          )
+        }),
     }
     const port: chain.OnchainDepositContext = {
       seed,
       store: {
         ...store,
         prepareMintOperation: (part) =>
-          custody.prepareOnchain(part, scan, (db, q) => update(db, q, part.quote.revision)),
+          custody.prepareOnchain(part, mint, (db, q) => update(db, q, part.quote.revision)),
       },
       restoreExactOutputs: (args) => restoreSignedOnchainMintOutputs(w, args),
       wallet: {

@@ -1,10 +1,9 @@
+import { planCounters } from "./browserSeedCounterGuard";
+import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import { selectMeltInputs } from "@bitcaster/client-sdk/walletProofSelection";
 import Dexie from "dexie";
-import {
-  createSpeculativeCounterTranscript,
-  type SpeculativeCounterTranscript,
-} from "@bitcaster/client-sdk/speculativeCounterTranscript";
+import { type SpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   BrowserWalletCounterDexieStore,
   BrowserWalletCounterSnapshotConflictError,
@@ -72,7 +71,7 @@ import { assertNewWalletOperationFits } from "@bitcaster/client-sdk/walletOperat
 import { localizedWalletOperationRefusal } from "./walletOperationRefusal";
 import { recordLightningWithdrawalActivity } from "./withdrawalActivity";
 import type { ActivityDisplayItem, ActivityStatus } from "@/types/portfolio";
-import { WalletUserError } from "./walletOperationError";
+import { WalletInputFeeChangedError, WalletUserError } from "./walletOperationError";
 import { db, type BitcasterDB, type StoredProof } from "../stores/proof-db";
 
 const SCOPE_LEASE_MS = 10 * 60 * 1_000;
@@ -320,9 +319,10 @@ async function runBrowserMelt(
   };
   const scope = browserWalletScope(input.context.seed);
   const adapter = new BrowserDurableCustodyAdapter(input.context.database ?? db);
-  return withMeltOwner(input.context, scope, adapter, (owner, now) =>
+  const attempt = withMeltOwner(input.context, scope, adapter, (owner, now) =>
     runMeltWithOwner(input, scope, adapter, owner, now),
   );
+  return wakeOnUnfinished(scope.scopeId, attempt, (result) => result.state === "pending");
 }
 
 /** Run `action` as the custody owner of the scope, inside the wallet profile lock. */
@@ -625,13 +625,9 @@ async function runMeltWithOwner(
       },
     });
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      const context = { mintUrl: input.mintUrl, unit: "msat" };
       const transcript = hasChange
-        ? createSpeculativeCounterTranscript([
-            await counters.readSnapshotInContext(
-              { mintUrl: input.mintUrl, unit: "msat" },
-              pinned.id,
-            ),
-          ])
+        ? await planCounters(input.context.seed, counters, context, pinned)
         : null;
       const wallet =
         transcript === null
@@ -919,7 +915,16 @@ async function runMeltProtocolWithSnapshot(
     transport: {
       completeMelt: async (preview, options) => {
         await requireOwnedOperation();
-        const response = await input.input.wallet.completeMelt(preview, undefined, options);
+        const { wallet } = input.input;
+        const response = await wallet.completeMelt(preview, undefined, options).catch((error) => {
+          void adapter.checkFreeProofsAfterMintRefusal(
+            scope.scopeId,
+            operation.mintUrl,
+            error,
+            (proofs) => wallet.checkProofsStates(proofs),
+          );
+          throw error;
+        });
         input.input.context.requireCapturedProfile();
         return response;
       },
@@ -1110,7 +1115,7 @@ function selectMeltProofs(input: BrowserMeltRunInput, proofs: Proof[]): Proof[] 
   const selection = selectMeltInputs(input.wallet, proofs, quote.amount, feeReserve);
   if (!selection) throw new WalletUserError("wallet.withdrawalBalanceInsufficient");
   if (selection.inputFeeMsat > (input.shownInputFeeMsat ?? 0)) {
-    throw new WalletUserError("trade.feeConsentRequired");
+    throw new WalletInputFeeChangedError(selection.inputFeeMsat);
   }
   const { selected } = selection;
   const overage = selected.reduce(

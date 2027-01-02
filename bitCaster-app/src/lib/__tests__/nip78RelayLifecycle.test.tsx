@@ -1,21 +1,27 @@
 import { installCreatorDocumentLocks, seedCreatorMarkets } from "@/test/creatorDocumentLocks";
+import {
+  creatorMarketFixture,
+  creatorOracleMetadata,
+  fixtureOraclePrivateKey as privateKey,
+} from "@/test/creatorOracleFixture";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import NDK, { NDKEvent } from "@nostr-dev-kit/ndk";
+import NDK, { NDKEvent, type NDKRelay } from "@nostr-dev-kit/ndk";
 import { nip19 } from "nostr-tools";
-import { finalizeEvent, getPublicKey } from "nostr-tools/pure";
+import { finalizeEvent, getPublicKey, verifyEvent } from "nostr-tools/pure";
 import { FakeRelayWebSocket as Socket } from "@/test/fakeRelayWebSocket";
 import { useSettingsStore } from "@/stores/settings";
 import { useActivityLogStore } from "@/stores/activity-log";
 import { useCreatorMarketsStore, type StoredCreatorMarket } from "@/stores/creatorMarkets";
 import { useCreatorSync } from "@/stores/useCreatorSync";
 import { useActivityLogSync } from "@/stores/useActivityLogSync";
-import { fetchNip78CreatorMarkets, publishNip78CreatorMarkets } from "../nip78CreatorMarkets";
+import * as creatorMirror from "../nip78CreatorMarkets";
+import * as oracleAttestation from "../oracleAttestation";
 import { fetchNip78ActivityLog, publishNip78ActivityLog } from "../nip78ActivityLog";
 import { RELAY_SYNC_READ_TIMEOUT_MS } from "../nostr";
 import { RELAY_SYNC_RETRY_DELAYS_MS } from "../relaySyncRetry";
 
-const privateKey = new Uint8Array(32).fill(17);
+const { creatorMarketsOf, fetchNip78CreatorMarkets, publishNip78CreatorMarkets } = creatorMirror;
 const privateKeyHex = "11".repeat(32);
 const publicKey = getPublicKey(privateKey);
 const custom = "wss://custom.example/Path?B=2&A=Case";
@@ -33,15 +39,26 @@ const adapters = [
     hook: useActivityLogSync,
   },
 ];
-const creatorFixture: StoredCreatorMarket = {
-  conditionId: "condition",
-  title: "fixture",
-  thumbnailUrl: null,
-  createdAt: "2026-10-02T00:00:00Z",
-  baseAsset: "sat",
-  divisibility: 1000,
-  creatorFeePercent: 0,
-};
+const { binding, announcementHex } = creatorOracleMetadata;
+function signedMarket(conditionId: string, announcementEventJson: string): StoredCreatorMarket {
+  return {
+    ...creatorMarketFixture(conditionId),
+    oracle: {
+      type: "self",
+      eventId: binding.oracleEventId,
+      outcomes: [...binding.outcomes],
+      announcementHex,
+      announcementEventId: JSON.parse(announcementEventJson).id,
+      announcementEventJson,
+    },
+  };
+}
+const creatorFixture = signedMarket(binding.conditionId, binding.announcementEventJson);
+const otherKey = new Uint8Array(32).fill(34);
+const otherMarket = signedMarket(
+  "a".repeat(64),
+  JSON.stringify(finalizeEvent(JSON.parse(binding.announcementEventJson), otherKey)),
+);
 // Local state that a sync would seed. The activity log seeds even an empty list.
 const partialReadAdapters = [
   {
@@ -79,12 +96,20 @@ async function flush() {
 }
 beforeEach(async () => {
   installCreatorDocumentLocks();
+  // Check Nostr signatures here. DLC verification has its own tests.
+  vi.spyOn(oracleAttestation, "retainedOracleAuthority").mockResolvedValue({
+    announcementEventId: creatorFixture.oracle!.announcementEventId!,
+    outcomes: [...binding.outcomes],
+    threshold: 1,
+    oracles: [],
+  });
   vi.useFakeTimers();
   vi.stubGlobal("WebSocket", Socket);
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Network I/O is not permitted")));
   Socket.instances.length = 0;
   useSettingsStore.setState({
     nostrSignerMode: "nsec",
+    signerSource: "user-nsec",
     nsecSecret: nip19.nsecEncode(privateKey),
     relays: [{ url: custom, connectionStatus: "disconnected" }],
   });
@@ -98,6 +123,130 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("creator market ownership", () => {
+  it("keeps only verified announcements signed by the requested ID", () => {
+    const invalid = (announcementEventJson: string) => ({
+      ...creatorFixture,
+      oracle: { ...creatorFixture.oracle!, announcementEventJson },
+    });
+    const tampered = JSON.stringify({ ...JSON.parse(binding.announcementEventJson), content: "" });
+    const other = { ...otherMarket, oracle: { ...otherMarket.oracle!, oraclePubkey: publicKey } };
+    const rows = [other, creatorMarketFixture(), invalid("{"), invalid(tampered), creatorFixture];
+    expect(creatorMarketsOf(rows, publicKey)).toEqual([creatorFixture]);
+    expect(creatorMarketsOf(rows, getPublicKey(otherKey))).toEqual([other]);
+  });
+
+  it("signs only the private key owner's markets even with a mixed input", async () => {
+    const published: NDKEvent[] = [];
+    vi.spyOn(NDKEvent.prototype, "publishReplaceable").mockImplementation(async function (
+      this: NDKEvent,
+    ) {
+      await this.sign();
+      published.push(this);
+      return new Set<NDKRelay>();
+    });
+    const pending = publishNip78CreatorMarkets(privateKeyHex, [otherMarket, creatorFixture]);
+    await flush();
+    Socket.instances[0]!.open();
+    await pending;
+    expect(published).toHaveLength(1);
+    const event = published[0]!;
+    expect(verifyEvent(event.rawEvent())).toBe(true);
+    expect(event.pubkey).toBe(publicKey);
+    expect(JSON.parse(event.content)).toEqual({ markets: [creatorFixture] });
+  });
+
+  async function sync(local: StoredCreatorMarket[], remote: StoredCreatorMarket[] | null) {
+    await seedCreatorMarkets({ markets: local });
+    const fetch = vi.spyOn(creatorMirror, "fetchNip78CreatorMarkets").mockResolvedValue(remote);
+    const publish = vi
+      .spyOn(creatorMirror, "publishNip78CreatorMarkets")
+      .mockResolvedValue(undefined);
+    renderHook(useCreatorSync);
+    await act(flush);
+    await act(async () => vi.advanceTimersByTimeAsync(800));
+    expect(fetch).toHaveBeenCalledWith(publicKey, expect.anything());
+    return publish;
+  }
+
+  it("does not seed an empty relay with another ID's local market", async () => {
+    const publish = await sync([otherMarket], null);
+    expect(publish).not.toHaveBeenCalled();
+    expect(useCreatorMarketsStore.getState().markets).toEqual([otherMarket]);
+  });
+
+  it("seeds only the current ID's market from a mixed local list", async () => {
+    const publish = await sync([otherMarket, creatorFixture], null);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      privateKeyHex,
+      [creatorFixture],
+      expect.anything(),
+    );
+    expect(useCreatorMarketsStore.getState().markets).toContainEqual(otherMarket);
+  });
+
+  it("merges only the current ID's market and replaces a mixed relay event once", async () => {
+    const publish = await sync([], [otherMarket, creatorFixture]);
+    expect(useCreatorMarketsStore.getState().markets).toEqual([creatorFixture]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      privateKeyHex,
+      [creatorFixture],
+      expect.anything(),
+    );
+  });
+
+  it("leaves a matching relay list alone despite another ID's local row", async () => {
+    const publish = await sync([otherMarket], [creatorFixture]);
+    expect(publish).not.toHaveBeenCalled();
+    expect(useCreatorMarketsStore.getState().markets).toContainEqual(otherMarket);
+  });
+
+  it("keeps the first ID's market out of the list of an ID that logs in later in this browser", async () => {
+    const publish = await sync([creatorFixture], [creatorFixture]);
+    expect(publish).not.toHaveBeenCalled();
+
+    // The other ID has no list on the relays yet.
+    vi.mocked(creatorMirror.fetchNip78CreatorMarkets).mockResolvedValue(null);
+    await act(async () => useSettingsStore.setState({ nsecSecret: nip19.nsecEncode(otherKey) }));
+    await act(flush);
+    await act(async () => vi.advanceTimersByTimeAsync(800));
+    expect(creatorMirror.fetchNip78CreatorMarkets).toHaveBeenLastCalledWith(
+      getPublicKey(otherKey),
+      expect.anything(),
+    );
+    expect(publish).not.toHaveBeenCalled();
+
+    await act(() => useCreatorMarketsStore.getState().addCreatedMarket(otherMarket));
+    await act(async () => vi.advanceTimersByTimeAsync(800));
+
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      "22".repeat(32),
+      [otherMarket],
+      expect.anything(),
+    );
+    expect(useCreatorMarketsStore.getState().markets).toContainEqual(creatorFixture);
+  });
+
+  it("debounces new markets of the current ID and ignores additions by another ID", async () => {
+    const publish = await sync([], [creatorFixture]);
+    expect(publish).not.toHaveBeenCalled();
+    const { addCreatedMarket } = useCreatorMarketsStore.getState();
+    await act(() => addCreatedMarket(otherMarket));
+    await act(async () => vi.advanceTimersByTimeAsync(800));
+    expect(publish).not.toHaveBeenCalled();
+    const next = { ...creatorFixture, conditionId: "b".repeat(64) };
+    await act(() => addCreatedMarket(next));
+    await act(async () => vi.advanceTimersByTimeAsync(799));
+    expect(publish).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      privateKeyHex,
+      [next, creatorFixture],
+      expect.anything(),
+    );
+  });
 });
 
 describe.each(adapters)("actual $name relay owner", ({ fetch, publish, hook }) => {
@@ -216,19 +365,7 @@ describe.each(adapters)("actual $name relay owner", ({ fetch, publish, hook }) =
   });
 
   it("cancels live pending publication when current settings become empty", async () => {
-    await seedCreatorMarkets({
-      markets: [
-        {
-          conditionId: "condition",
-          title: "fixture",
-          thumbnailUrl: null,
-          createdAt: "2026-10-02T00:00:00Z",
-          baseAsset: "sat",
-          divisibility: 1000,
-          creatorFeePercent: 0,
-        },
-      ],
-    });
+    await seedCreatorMarkets({ markets: [creatorFixture] });
     vi.spyOn(NDK.prototype, "fetchEvent").mockResolvedValue(null);
     const publishEvent = vi
       .spyOn(NDKEvent.prototype, "publishReplaceable")

@@ -21,8 +21,12 @@ import {
   type TokenImportKeysetLookup,
   type TokenImportKeysetRequest,
 } from '@bitcaster-market/client-sdk/tokenImportValidation'
-import { DurableWalletProofImportCoordinator } from './durableWalletProofImportCoordinator.ts'
 import {
+  checkImportProofs,
+  DurableWalletProofImportCoordinator,
+} from './durableWalletProofImportCoordinator.ts'
+import {
+  SpentTokenError,
   DaemonDurableWalletReceiveCoordinator,
   type PreparedDaemonWalletReceive,
 } from './durableWalletReceiveCoordinator.ts'
@@ -71,6 +75,12 @@ export interface NativePaymentRequestReceiptDependencies {
 }
 
 export type NativePaymentRequestReceiptStatus =
+  | {
+      readonly state: 'failed'
+      readonly requestId: string
+      readonly error: string
+      readonly amountMsat?: number
+    }
   | { readonly state: 'awaiting' | 'pending'; readonly requestId: string }
   | {
       readonly state: 'credited'
@@ -84,6 +94,7 @@ const receiptQueues = new Map<string, Promise<unknown>>()
 
 /** Persisted request and receipt authority. This class has no relay or signer I/O. */
 export class NativePaymentRequestReceiptCoordinator {
+  readonly #seed: Uint8Array
   readonly #storage
   readonly #getFence: () => CustodyScopeFence
   readonly #now: () => number
@@ -103,6 +114,7 @@ export class NativePaymentRequestReceiptCoordinator {
     if (!/^[0-9a-f]{128}$/.test(input.walletSeedHex))
       throw new Error('payment request wallet seed is invalid')
     const seed = Buffer.from(input.walletSeedHex, 'hex')
+    this.#seed = seed
     this.#scopeId = deriveDurableCustodyScopeId({
       scopeKind: 'wallet',
       walletId: deriveDurableCustodyWalletId(seed),
@@ -205,13 +217,22 @@ export class NativePaymentRequestReceiptCoordinator {
       })
       switch (validated.context) {
         case 'ctf-collateral-msat': {
+          await checkImportProofs(
+            proofs,
+            (inputs) => this.#dependencies.checkProofsStates(this.#mintUrl, inputs),
+            'receipt',
+          )
           const prepared = await this.#dependencies.prepareRegular({
             requestId: candidate.requestId,
             encodedToken,
             proofs,
             mintUrl: this.#mintUrl,
           })
-          await this.#dependencies.receive.execute({ ...prepared, receipt: candidate })
+          await this.#dependencies.receive
+            .execute({ ...prepared, receipt: candidate })
+            .catch((error) => {
+              if (!(error instanceof SpentTokenError)) throw error
+            })
           break
         }
         case 'ctf-position-msat': {
@@ -286,7 +307,11 @@ export class NativePaymentRequestReceiptCoordinator {
                 ),
               })),
           )
-          await this.#dependencies.conditional.receivePaymentRequest({
+          await this.#dependencies.conditional.receiveOutcomes({
+            receive: this.#dependencies.receive,
+            seed: this.#seed,
+            wallet: await this.#dependencies.walletFor(this.#mintUrl),
+            inactive: validated.hasInactiveProofs,
             receipt: candidate,
             mintUrl: this.#mintUrl,
             groups: sources,
@@ -330,6 +355,7 @@ export class NativePaymentRequestReceiptCoordinator {
     if (receipt.kind === 'regular') {
       const proofs = await this.#dependencies.receive.paymentRequestResult(requestId)
       if (proofs === null) return { state: 'pending', requestId }
+      if (!Array.isArray(proofs)) return { state: 'failed', requestId, ...proofs }
       return {
         state: 'credited',
         requestId,
@@ -337,7 +363,9 @@ export class NativePaymentRequestReceiptCoordinator {
         proofCount: proofs.length,
       }
     }
-    return (await this.#dependencies.conditional.paymentRequestApplied(requestId))
+    const result = await this.#dependencies.conditional.paymentRequestApplied(requestId)
+    if (typeof result === 'object') return { state: 'failed', requestId, ...result }
+    return result
       ? {
           state: 'credited',
           requestId,

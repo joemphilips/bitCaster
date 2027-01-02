@@ -17,7 +17,7 @@ import { mkdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { release5aProfileSchemaSql } from '../src/profileSchemaUpgrade.ts'
+import { predecessorProfile } from './support/predecessorProfile.ts'
 import { after, mock, test, type TestContext } from 'node:test'
 import {
   deriveDurableCustodyOperationId,
@@ -292,6 +292,38 @@ test('fresh bootstrap atomically creates the exact frozen owner-only profile', a
   } finally {
     database.close()
   }
+})
+
+test('a state connection waits for an independent exclusive lock when it opens', async () => {
+  const directory = await freshProfileDirectory('state-open-lock')
+  await bootstrap(directory)
+  const writer = spawn(
+    process.execPath,
+    [
+      '--max-old-space-size=1536',
+      join(import.meta.dirname, 'fixtures', 'profileWalWriter.mjs'),
+      join(directory, DAEMON_PROFILE_DATABASE),
+      'schema-lock',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  )
+  const exited = new Promise<number | null>((resolve, reject) => {
+    writer.once('error', reject)
+    writer.once('exit', resolve)
+  })
+  await new Promise<void>((resolve, reject) => {
+    writer.stdout.once('data', () => resolve())
+    writer.once('error', reject)
+    writer.once('exit', () => reject(new Error('schema lock writer exited before readiness')))
+  })
+  const database = new DatabaseSync(join(directory, DAEMON_PROFILE_DATABASE))
+  try {
+    configureDaemonStateSqlite(database)
+    database.exec('BEGIN IMMEDIATE; COMMIT')
+  } finally {
+    database.close()
+  }
+  assert.equal(await exited, 0, 'schema lock writer failed')
 })
 
 test('RPC token snapshot waits for an independent exclusive schema lock to roll back', async () => {
@@ -837,7 +869,7 @@ test('a missing Activity display table is refused without schema repair', async 
 test('production schema manifest is pinned and excludes source-only recovery authority', () => {
   assert.equal(finalProfileSchemaManifestDigest(), FINAL_PROFILE_SCHEMA_MANIFEST_DIGEST)
   const manifest = getFinalProfileSchemaManifest()
-  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 21)
+  assert.equal(FINAL_PROFILE_SCHEMA_VERSION, 22)
   assert.equal(Object.isFrozen(manifest), true)
   assert.equal(Object.isFrozen(manifest.objects), true)
   const names = new Set(manifest.objects.map((object) => object.name))
@@ -1843,35 +1875,18 @@ function installUnixRpcMock(t: TestContext, firstErrorCode?: string, childExitCo
 test('exact v15 recovery jobs remain byte-identical and cannot enter the current writer', async () => {
   const directory = await freshProfileDirectory('retained-v15-recovery')
   await bootstrap(directory)
+  predecessorProfile(directory, 16)
   const path = join(directory, DAEMON_PROFILE_DATABASE)
   const database = new DatabaseSync(path)
   try {
     database.exec(`PRAGMA foreign_keys=OFF;
       DROP TRIGGER profile_schema_marker_no_update;
       DROP TRIGGER profile_schema_marker_no_delete;
-      ALTER TABLE custody_operations DROP COLUMN melt_failure_answer;
-      ALTER TABLE custody_operations DROP COLUMN melt_outpoint;
-      ALTER TABLE custody_operations DROP COLUMN melt_pending_seen;
-      DROP TABLE daemon_onchain_mint_quotes;
-      DROP TABLE daemon_nut20_counters;
       DROP TRIGGER seed_recovery_jobs_no_rebind;
       DROP TRIGGER seed_recovery_keysets_no_rekey;
       DROP TABLE seed_recovery_keysets;
       DROP TABLE seed_recovery_jobs;
-      DROP TABLE profile_schema_marker;
-      DROP TABLE daemon_ctf_range_preparations;
-      DROP TABLE daemon_outgoing_cashu_transfers;`)
-    // Version 15 had the version 16 order journal and outgoing transfers; no upgrade starts from it.
-    for (const statement of release5aProfileSchemaSql()) {
-      if (
-        statement.startsWith('CREATE TABLE daemon_outgoing_cashu_transfers (') ||
-        / ON daemon_outgoing_cashu_transfers /.test(statement) ||
-        statement.startsWith('CREATE TABLE daemon_ctf_range_preparations (') ||
-        statement.startsWith('CREATE INDEX daemon_ctf_range_active_recovery_idx') ||
-        statement.startsWith('CREATE UNIQUE INDEX daemon_ctf_range_active_client_order_idx')
-      )
-        database.exec(statement)
-    }
+      DROP TABLE profile_schema_marker;`)
     database.exec(
       await readFile(new URL('./fixtures/seed-recovery-v15.sql', import.meta.url), 'utf8'),
     )

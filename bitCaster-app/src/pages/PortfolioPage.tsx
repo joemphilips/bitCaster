@@ -3,14 +3,21 @@ import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Portfolio } from "@/components/portfolio";
 import { DepositWithdrawOverlay } from "@/components/deposit-withdraw/DepositWithdrawOverlay";
+import { RollDialog } from "@/components/portfolio/RollDialog";
+import { UnfinishedRolls } from "@/components/portfolio/UnfinishedRolls";
 import { NativeDialog } from "@/components/shared/NativeDialog";
 import { usePortfolioState } from "./usePortfolioState";
 import { useFunderShares } from "@/hooks/useFunderShares";
 import { useRefusedFundings } from "@/hooks/useRefusedFundings";
 import { useSettingsStore } from "@/stores/settings";
 import { useLoginDialogStore } from "@/stores/loginDialog";
+import { useRollsStore } from "@/stores/rolls";
+import { requestTradeRetry } from "@/stores/tradeRetryRequest";
+import { subscribeBrowserRolls } from "@/lib/browserNumericRoll";
 import { useActivityLogStore } from "@/stores/activity-log";
-import { useWalletStore } from "@/stores/wallet";
+import { useBalance, useWalletStore } from "@/stores/wallet";
+import { useWalletHeaderBalance } from "@/hooks/useWalletHeaderBalance";
+import { DEFAULT_MARKET_BASE_ASSET } from "@bitcaster/client-sdk/marketUnits";
 import { assertNever } from "@/lib/enumDiscipline";
 import { claimPortfolioPosition } from "@/lib/browserPortfolioClaim";
 import { clearWonNotice } from "@/lib/heldPositionCloseNotifications";
@@ -111,6 +118,13 @@ export function PortfolioPage() {
   const [removalConfirmation, setRemovalConfirmation] = useState<RemovalConfirmation | null>(null);
   const [actionDialog, setActionDialog] = useState<PositionActionDialog | null>(null);
   const activeScopeId = activeBrowserWalletScopeId();
+  const [move, setMove] = useState<{ scopeId: string | null; marketId: string } | null>(null);
+  const activeMint = useWalletStore((s) => s.activeMintUrl);
+  useEffect(() => {
+    const load = () => void useRollsStore.getState().load();
+    load();
+    return subscribeBrowserRolls(load);
+  }, [activeScopeId, activeMint]);
   const visibleDialog =
     actionDialog?.scopeId === activeScopeId && actionDialog.epoch === epoch.current
       ? actionDialog
@@ -135,6 +149,8 @@ export function PortfolioPage() {
       setRemovalConfirmation(null);
       setActionDialog(null);
       setClaimCelebrations([]);
+      // A withdrawal view can hold a token of the former wallet.
+      setOverlayMode(null);
     };
     // A store subscription sees each transition, including batched A → B → A.
     const unsubscribe = useWalletStore.subscribe((current, previous) => {
@@ -272,9 +288,18 @@ export function PortfolioPage() {
   const handleSellPosition = useCallback(
     (positionId: string) => {
       const position = state.positions.find((p) => p.id === positionId);
-      if (position) {
-        navigate(`/markets/${toPortfolioMarketDetailId(position.marketId, position.outcomeId)}`);
-      }
+      if (!position) return;
+      const conditionId = toPortfolioMarketDetailId(position.marketId, position.outcomeId);
+      // The page of the market opens its Sell form with this token. The request
+      // waits in memory, so it also reaches the page of a Futures market.
+      if (position.outcomeId)
+        requestTradeRetry({
+          conditionId,
+          heldOutcomeSetId: position.outcomeId,
+          side: "Sell",
+          amountSubunits: 0,
+        });
+      navigate(`/markets/${conditionId}`);
     },
     [navigate, state.positions],
   );
@@ -582,22 +607,29 @@ export function PortfolioPage() {
   const handleConnectNostr = useLoginDialogStore((s) => s.openLogin);
 
   const nostrConnectionStatus = useSettingsStore((s) => s.signerConnectionStatus);
-  const nostrProfileFetchStatus = useSettingsStore((s) => s.nostrProfileFetchStatus);
   const showConnectNostrCta = nostrConnectionStatus === "disconnected";
+
+  // The same number as in the header of a desktop. A phone has no header balance.
+  const spendableMsat = useWalletHeaderBalance(
+    useBalance(undefined, { baseAsset: DEFAULT_MARKET_BASE_ASSET }),
+  );
+
+  const openMove = (marketId: string) => setMove({ scopeId: activeScopeId, marketId });
 
   return (
     <>
+      <UnfinishedRolls onContinue={openMove} />
+      {move && move.scopeId === activeScopeId && (
+        <RollDialog key={move.marketId} marketId={move.marketId} onClose={() => setMove(null)} />
+      )}
       <Portfolio
         walletState={state.walletState}
         baseCurrency={state.baseCurrency}
         selectedTimeRange={state.selectedTimeRange}
-        profile={state.profile}
-        profileFetchStatus={
-          nostrConnectionStatus === "connected" ? nostrProfileFetchStatus : undefined
-        }
         plChartData={state.plChartData}
         plChartLoading={state.plChartLoading}
         stats={state.stats}
+        spendableMsat={spendableMsat}
         positions={state.positions}
         funderShares={funderShares}
         refusedFundings={refusedFundings}
@@ -614,6 +646,10 @@ export function PortfolioPage() {
         onWithdraw={handleWithdraw}
         onSellPosition={handleSellPosition}
         onViewPosition={handleViewPosition}
+        onMovePosition={(id) => {
+          const position = state.positions.find((p) => p.id === id);
+          if (position) openMove(position.marketId);
+        }}
         onViewMarket={handleViewMarket}
         onClaimPayout={handleClaimPayout}
         onCashOutFunderShare={handleCashOutFunderShare}

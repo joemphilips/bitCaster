@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Loader2, Pin, Send } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -49,6 +58,7 @@ import {
   toMarketComment,
 } from "./SuperChat";
 import { TopUpOverlay } from "./TopUpOverlay";
+import { ChatShown } from "./chatShown";
 
 const EMPTY_ROOM: MarketChatRoomView = {
   messages: [],
@@ -298,6 +308,8 @@ export function MarketChatPanel({
   );
 
   const { purchase, overlay } = useChatScorePurchase();
+  // A shortfall of a hidden chat waits. Its dialog opens when the chat shows again.
+  const shown = useContext(ChatShown);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   // State renders too late to stop a second submit in the same tick.
@@ -442,10 +454,10 @@ export function MarketChatPanel({
             placeholder={t("chat.placeholder")}
             aria-invalid={textError ? "true" : "false"}
             aria-describedby={textError ? errorId : undefined}
-            // Focus scrolls the input, not the form, into view. The margin keeps
-            // it above the phone's fixed navigation, which is 4rem tall, with a
-            // small gap.
-            className={`min-w-0 flex-1 scroll-mb-[calc(5rem+env(safe-area-inset-bottom))] rounded-lg border md:scroll-mb-0 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
+            // Focus scrolls the input, not the form, into view. The margin keeps the
+            // focused input above the market actions. Without that bar it keeps the room
+            // of the phone's floating navigation.
+            className={`min-w-0 flex-1 scroll-mb-[calc(var(--page-actions-space,var(--shell-nav-space))+0.5rem)] rounded-lg border lg:scroll-mb-0 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 ${
               textError ? "border-red-400" : "border-slate-200 dark:border-slate-700"
             }`}
           />
@@ -482,7 +494,7 @@ export function MarketChatPanel({
           )
         )}
       </form>
-      {overlay}
+      {shown && overlay}
     </section>
   );
 }

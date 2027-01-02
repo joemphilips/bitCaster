@@ -284,11 +284,12 @@ test('recovery skips valid mint work and advances the shared active-work cursor'
   try {
     let quoteIndex = 0
     const minter = new NativeBolt11MintQuoteCoordinator({
+      seed: Buffer.from(WALLET_SEED_HEX, 'hex'),
       directory: fixture.directory,
       getFence: () => fixture.fence,
       now: fixture.nextTime,
       walletFor: async (_mintUrl, _unit, source) => ({
-        mint: { mintUrl: MINT_URL },
+        mint: { mintUrl: MINT_URL, restore: async () => ({ outputs: [] }) },
         loadMint: async () => undefined,
         createMintQuoteBolt11: async (amountMsat) => {
           const quote = `non-melt-${++quoteIndex}`
@@ -754,6 +755,7 @@ async function createFixture(
   legacySelection = false,
   mintLimits: FixtureMintLimits = {},
   inputOutsideCustody = false,
+  stale = false,
 ) {
   const keysetId = noChange
     ? deriveKeysetId(KEYS, { unit: 'msat', versionByte: 1, input_fee_ppk: 0 })
@@ -957,6 +959,7 @@ async function createFixture(
         if (!realWallet)
           return {
             ...wallet,
+            mint: { restore: async () => ({ outputs: [] }) },
             prepareMelt: async (method, quote, proofs, config) => {
               const preview = await wallet.prepareMelt(method, quote, proofs, config)
               assert.ok(source)
@@ -979,6 +982,14 @@ async function createFixture(
             },
           }
         const mint = new CashuMint(MINT_URL)
+        mint.restore = async ({ outputs }) => {
+          if (!stale) return { outputs: [], signatures: [] }
+          stale = false
+          return {
+            outputs: outputs.slice(0, 1),
+            signatures: [signatureForOutput({ blindedMessage: outputs[0]! }, 1)],
+          }
+        }
         mint.getInfo = async () => ({
           nuts: { '5': { methods: [{ method: 'bolt11', unit: 'msat' }], disabled: false } },
         })
@@ -1314,4 +1325,13 @@ test('unaffordable fee index keeps the cheaper option available', async (t) => {
   )
   await assert.rejects(f.ops.quoteOnchain({ ...withdrawal, feeIndex: 0 }), { feeOptions })
   assert.equal(await f.operationCount(), 0)
+})
+
+test('a withdrawal skips signed change before the first melt', async (t) => {
+  const f = await createFixture(true, false, false, {}, false, true)
+  t.after(f.close)
+  const quote = await f.ops.quote({ invoice: INVOICE })
+  assert.equal((await f.ops.pay({ ...quote, approvedMaxDebitMsat: 1200 })).state, 'paid')
+  assert.equal(f.calls.complete, 1)
+  assert.equal(Number((await f.counterRows())[0]!.next_counter), 162)
 })

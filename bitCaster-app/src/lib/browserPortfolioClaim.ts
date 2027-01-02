@@ -87,7 +87,7 @@ export async function claimPortfolioPosition(input: {
             prepareNewLegAuthority: async () => {
               requireProfile();
               // The mint redeems only by its record. Without it, save no operation.
-              let resolution: ConditionClaimResult;
+              let resolution: Awaited<ReturnType<typeof readBrowserConditionClaimResult>>;
               try {
                 resolution = await readBrowserConditionClaimResult({
                   binding: {
@@ -105,7 +105,8 @@ export async function claimPortfolioPosition(input: {
                 throw new BrowserCtfClaimBoundaryError("result-unavailable");
               }
               requireProfile();
-              const evidence = recordedClaimEvidence(resolution);
+              const evidence =
+                "numericResult" in resolution ? null : recordedClaimEvidence(resolution);
               const regularKeyset = await getActiveRegularKeyset(wallet, "msat").catch(() => {
                 throw new BrowserCtfClaimBoundaryError("keyset-authority");
               });
@@ -138,8 +139,11 @@ export async function claimPortfolioPosition(input: {
                 regularKeyset,
                 // A new request sends no witness. The verified context proves a losing leg.
                 oracleWitness: "",
-                oracleEvidence: summarizeConditionOracleEvidence(evidence),
-                ...(evidence.status === "verified"
+                oracleEvidence: evidence
+                  ? summarizeConditionOracleEvidence(evidence)
+                  : { status: "verified" as const },
+                ...("numericResult" in resolution ? resolution : {}),
+                ...(evidence?.status === "verified"
                   ? { oracleResolutionContext: evidence.context }
                   : {}),
               };

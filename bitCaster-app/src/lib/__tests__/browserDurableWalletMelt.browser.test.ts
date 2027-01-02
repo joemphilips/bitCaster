@@ -183,3 +183,4 @@ it("atomically aborts, commits/reopens and rejects separate-connection melt CAS 
     await database.delete();
   }
 });
+vi.spyOn(Mint.prototype, "restore").mockResolvedValue({ outputs: [], signatures: [] });

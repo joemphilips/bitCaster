@@ -91,6 +91,8 @@ export function ChatLog<T>({ entries, entryKey, renderEntry, empty, label }: Cha
   const anchor = useRef<{ key: string; delta: number } | null>(null);
   // The scroll position at the last scroll event or position change of the list.
   const observedTop = useRef(0);
+  // True while the list is not in the page: a phone hides the chat under another tab.
+  const hidden = useRef(false);
 
   const keys = entries.map(entryKey);
   const newestKey = keys.at(-1) ?? null;
@@ -142,6 +144,15 @@ export function ChatLog<T>({ entries, entryKey, renderEntry, empty, label }: Cha
     typeof ResizeObserver === "undefined"
       ? null
       : new ResizeObserver((records) => {
+          const list = scroller.current;
+          // A hidden list has no sizes. It keeps its measures, and it takes its place
+          // again when it shows.
+          if (list && list.getClientRects().length === 0) {
+            hidden.current = true;
+            return;
+          }
+          const shownAgain = hidden.current;
+          hidden.current = false;
           let changed = false;
           for (const record of records) {
             const target = record.target as HTMLElement;
@@ -156,10 +167,12 @@ export function ChatLog<T>({ entries, entryKey, renderEntry, empty, label }: Cha
               changed = true;
             }
           }
-          if (!changed) return;
+          // A browser can show the list at its start again. That is no scroll of the reader.
+          if (shownAgain && list) observedTop.current = list.scrollTop;
+          if (!changed && !shownAgain) return;
           // Correct the position before the browser paints the new row heights.
           keepPosition();
-          setMeasured((count) => count + 1);
+          if (changed) setMeasured((count) => count + 1);
         }),
   );
   useEffect(() => () => observer?.disconnect(), [observer]);

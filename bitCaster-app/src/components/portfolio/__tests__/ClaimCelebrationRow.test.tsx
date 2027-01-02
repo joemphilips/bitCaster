@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nextProvider } from "react-i18next";
 import i18n from "@/i18n";
-import type { ClaimCelebration } from "@/types/portfolio";
+import type { ClaimCelebration, Position } from "@/types/portfolio";
 import { ClaimCelebrationRow } from "../ClaimCelebrationRow";
 
 const celebration: ClaimCelebration = {
@@ -23,6 +23,22 @@ afterEach(async () => {
 });
 
 describe("ClaimCelebrationRow", () => {
+  it.each([
+    ["en", "You received "],
+    ["ja", "を受け取りました。"],
+  ])("only names the amount for a price market in %s", async (locale, text) => {
+    await i18n.changeLanguage(locale);
+    const position = { ...celebration.position, futures: {} as Position["futures"] };
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ClaimCelebrationRow celebration={{ ...celebration, position }} />
+      </I18nextProvider>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(text);
+    expect(screen.getByRole("status")).not.toHaveTextContent(/Congratulations|おめでとう/);
+    expect(screen.queryByTestId("claim-confetti")).not.toBeInTheDocument();
+  });
+
   it.each(["en", "ja"])(
     "keeps exact payout and a non-actionable countdown in %s",
     async (locale) => {

@@ -1,6 +1,8 @@
+import { signedFirst } from "./interruptedRecovery";
 // @vitest-environment node
 import { selectWalletProofs } from "@bitcaster/client-sdk/walletProofSelection";
 import "fake-indexeddb/auto";
+import { interruptedRecovery } from "./interruptedRecovery";
 import { NEW_WALLET_OPERATION_INPUT_LIMIT } from "@bitcaster/client-sdk/walletOperationSize";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -108,6 +110,40 @@ afterEach(async () => {
 });
 
 describe("browser durable wallet melt", () => {
+  it("continues an interrupted withdrawal after an empty pass", async () => {
+    const database = createDatabase();
+    const context = meltContext(database);
+    const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "input", 7n));
+    const change = proofForOutput(OutputData.createSingleData(1, KEYSET_ID, "change", 11n));
+    await seedInput(database, input);
+    const quote = meltQuote("quote-wake");
+    await new BrowserDurableCustodyAdapter(database).ensureScope(browserWalletScope(SEED), 1);
+    const wallet = meltWallet(meltPreview(quote, input, change), {
+      state: "PAID",
+      change: [change],
+    });
+    const walletForMint = vi.fn(async () => wallet);
+    await interruptedRecovery(
+      browserWalletScope(SEED).scopeId,
+      async () =>
+        (await recoverBrowserDurableWalletMeltsInPass({ walletForMint, context })).pending,
+      async () => {
+        expect(walletForMint).not.toHaveBeenCalled();
+        vi.mocked(wallet.completeMelt).mockRejectedValueOnce(new Error("lost reply"));
+        const pending = { quote: quote.quote, state: "PENDING" as const, change: [] };
+        vi.mocked(wallet.checkMeltQuote)
+          .mockResolvedValueOnce(pending)
+          .mockResolvedValueOnce(pending);
+        await expect(
+          meltBrowserDurableWallet({ quote, mintUrl: MINT, proofs: [input], wallet, context }),
+        ).rejects.toThrow("lost reply");
+      },
+    );
+    expect(wallet.completeMelt).toHaveBeenCalledOnce();
+    expect(wallet.createMeltChangeProofs).toHaveBeenCalledOnce();
+    expect((await database.proofs.toArray()).map((p) => Number(p.amount))).toEqual([1]);
+  });
+
   it("selects a canonical successor when a retired predecessor remains in the legacy cache", async () => {
     const database = createDatabase();
     const predecessor = proofForOutput(
@@ -655,6 +691,170 @@ describe("browser durable wallet melt", () => {
     expect((await database.custodyOperations.toArray())[0]?.record.operation.state).toBe("aborted");
   });
 
+  it("checks free proofs after 11001 without delaying refusal and pays the next withdrawal", async () => {
+    const database = createDatabase();
+    const context = meltContext(database);
+    const scopeId = browserWalletScope(SEED).scopeId;
+    const [first, stale, good] = ["first", "stale", "good"].map((name) =>
+      proofForOutput(OutputData.createSingleData(2, KEYSET_ID, name, 7n)),
+    ) as [Proof, Proof, Proof];
+    for (const proof of [first, stale, good]) await seedInput(database, proof);
+    const quote = meltQuote("refusal");
+    const wallet = meltWallet(meltPreview(quote, first), { state: "UNPAID", change: [] });
+    vi.mocked(wallet.completeMelt).mockRejectedValue(new MintOperationError(11001, "spent"));
+    const gate = openableBarrier();
+    vi.mocked(wallet.checkProofsStates).mockImplementation(async (proofs) => {
+      if (proofs.some(({ secret }) => secret === stale.secret)) await gate.wait();
+      return proofStates(proofs, (secret) =>
+        secret === good.secret ? "UNSPENT" : "SPENT",
+      ).reverse();
+    });
+    await expect(
+      meltBrowserDurableWallet({ quote, mintUrl: MINT, proofs: [first], wallet, context }),
+    ).resolves.toEqual({ paid: false, unpaidReason: "mint-refused", change: [] });
+    gate.open();
+    const balance = () => getCanonicalSelectableProofs(scopeId, database);
+    await vi.waitFor(async () => expect(await balance()).toHaveLength(1));
+    expect(await database.proofs.get(stale.secret)).toBeUndefined();
+    const proofs = await getBoundedCanonicalRegularProofs(
+      MINT,
+      { scopeId, unit: "msat" },
+      database,
+    );
+    expect(proofs.map((p) => p.secret)).toEqual([good.secret]);
+    const next = meltQuote("retry");
+    const paying = meltWallet(meltPreview(next, good), { state: "PAID", change: [] });
+    await expect(
+      meltBrowserDurableWallet({ quote: next, mintUrl: MINT, proofs, wallet: paying, context }),
+    ).resolves.toMatchObject({ paid: true });
+  });
+
+  it("checks free proofs only at this mint and scope in wallet-sized batches", async () => {
+    const database = createDatabase();
+    const scopeId = browserWalletScope(SEED).scopeId;
+    const proofs = ["a", "b", "c"].map((name) =>
+      proofForOutput(OutputData.createSingleData(2, KEYSET_ID, name, 7n)),
+    );
+    for (const proof of proofs) await seedInput(database, proof);
+    for (const [scope, mint] of [
+      [browserWalletScope(new Uint8Array(64).fill(2)).scopeId, MINT],
+      [scopeId, "https://elsewhere.example"],
+    ] as const) {
+      await database.custodyProofs.put(
+        createBrowserCustodyProofRow({
+          scopeId: scope,
+          normalizedMint: mint,
+          unit: "msat",
+          asset: { kind: "regular" },
+          proof: proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "elsewhere", 7n)),
+          receivedAtMs: 1,
+        }),
+      );
+    }
+    const wallet = await loadTestMintWallet({ maxArrayLength: 2 });
+    const expected = proofStates(proofs, (secret) => (secret === "a" ? "SPENT" : "PENDING"));
+    const batches: string[][] = [];
+    vi.spyOn(wallet.mint, "check").mockImplementation(async ({ Ys }) => {
+      batches.push(Ys);
+      return { states: expected.filter(({ Y }) => Ys.includes(Y)) };
+    });
+    await new BrowserDurableCustodyAdapter(database).checkFreeProofsAfterMintRefusal(
+      scopeId,
+      MINT,
+      new MintOperationError(11001, "spent"),
+      (inputs) => wallet.checkProofsStates(inputs),
+    );
+    expect(batches.map((batch) => batch.length)).toEqual([2, 1]);
+    expect(batches.flat().sort()).toEqual(expected.map(({ Y }) => Y).sort());
+    expect(await database.proofs.get("a")).toBeUndefined();
+    expect(await database.proofs.count()).toBe(2);
+  });
+
+  it("coalesces checks and skips a proof reserved during the reading", async () => {
+    const database = createDatabase();
+    const scopeId = browserWalletScope(SEED).scopeId;
+    const reserved = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "reserved", 7n));
+    const stale = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "stale", 8n));
+    const locked = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "locked", 9n));
+    const lockedId = await seedInput(database, locked);
+    const id = await seedInput(database, reserved);
+    await seedInput(database, stale);
+    const check = vi.fn(async (proofs: Pick<Proof, "secret">[]) => {
+      await database.custodyProofs.update([scopeId, lockedId], {
+        selectability: "locked",
+        reservationOperationId: "other",
+        revision: 1,
+      });
+      // Also guard a separate reservation even if its proof row still reads selectable.
+      await database.custodyReservations.put({
+        scopeId,
+        proofId: id,
+        operationId: "other",
+        reservationId: "lock",
+        inputPosition: 0,
+      });
+      return proofStates(proofs, () => "SPENT");
+    });
+    const run = () =>
+      new BrowserDurableCustodyAdapter(database).checkFreeProofsAfterMintRefusal(
+        scopeId,
+        MINT,
+        new MintOperationError(11001, "spent"),
+        check,
+      );
+    await Promise.all([run(), run()]);
+    expect(check).toHaveBeenCalledOnce();
+    expect(await database.custodyProofs.get([scopeId, lockedId])).toMatchObject({
+      selectability: "locked",
+      reservationOperationId: "other",
+    });
+    expect(await database.custodyReservations.get([scopeId, id])).toBeDefined();
+    expect((await database.custodyProofs.get([scopeId, id]))?.selectability).toBe("selectable");
+    expect(await database.proofs.get(reserved.secret)).toBeDefined();
+    expect(await database.proofs.get(stale.secret)).toBeUndefined();
+  });
+
+  it.each(["pending", "missing", "foreign", "extra", "unknown", "offline", "other refusal"])(
+    "leaves free proofs unchanged for %s",
+    async (scenario) => {
+      const database = createDatabase();
+      const scopeId = browserWalletScope(SEED).scopeId;
+      const proof = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "free", 7n));
+      await seedInput(database, proof);
+      const before = await database.custodyProofs.toArray();
+      const check = vi.fn(async () => {
+        const spent = proofStates([proof], () => "SPENT");
+        const foreign = proofStates([{ secret: "other" }], () => "SPENT");
+        switch (scenario) {
+          case "pending":
+            return proofStates([proof], () => "PENDING");
+          case "missing":
+            return [];
+          case "foreign":
+            return foreign;
+          case "extra":
+            return [...spent, ...foreign];
+          case "unknown":
+            return proofStates([proof], () => "spent" as ProofState["state"]);
+          case "offline":
+            throw new Error("offline");
+          default:
+            return spent;
+        }
+      });
+      const other = scenario === "other refusal";
+      await new BrowserDurableCustodyAdapter(database).checkFreeProofsAfterMintRefusal(
+        scopeId,
+        MINT,
+        new MintOperationError(other ? 11003 : 11001, "refused"),
+        check,
+      );
+      expect(check).toHaveBeenCalledTimes(other ? 0 : 1);
+      expect(await database.custodyProofs.toArray()).toEqual(before);
+      expect(await database.proofs.get(proof.secret)).toBeDefined();
+    },
+  );
+
   it("commits paid melts with no change without admitting a fabricated proof", async () => {
     const database = createDatabase();
     const input = proofForOutput(OutputData.createSingleData(2, KEYSET_ID, "zero-input", 7n));
@@ -1068,6 +1268,7 @@ describe("browser melt real private counter preparation", () => {
       const payment = { mintUrl: MINT, quote, proofs: [input], wallet, context };
       await expect(meltBrowserDurableWallet(payment)).rejects.toMatchObject({
         messageKey: "trade.feeConsentRequired",
+        inputFeeMsat: 1,
       });
       expect(complete).not.toHaveBeenCalled();
       await expect(
@@ -1096,6 +1297,12 @@ describe("browser melt real private counter preparation", () => {
     },
   );
 
+  it("skips signed withdrawal change", async () => {
+    const f = await realMeltFixture({ inputAmount: 4 });
+    await signedFirst(f.database);
+    expect((await f.run()).paid).toBe(true);
+    expect(f.ranges).toEqual([{ keysetId: KEYSET_ID, start: 151, count: 2, next: 153 }]);
+  });
   it("lets actual Cashu reserve exactly two blanks for overage3", async () => {
     const f = await realMeltFixture({ inputAmount: 4 });
     const result = await f.run();
@@ -1788,6 +1995,7 @@ async function loadTestMintWallet(options: {
   fee?: number;
   source?: CounterSource;
   request?: RequestFn;
+  maxArrayLength?: number;
   noChange?: boolean;
   legacy?: boolean;
 }): Promise<Wallet> {
@@ -1796,6 +2004,7 @@ async function loadTestMintWallet(options: {
   const selectedId = options.legacy ? deriveKeysetId(KEYS, { unit: "msat", versionByte: 0 }) : id;
   const mint = new Mint(MINT, options.request ? { customRequest: options.request } : undefined);
   mint.getInfo = async () => ({
+    max_array_length: options.maxArrayLength,
     name: "test",
     pubkey: KEYS["1"],
     version: "test",
@@ -2182,3 +2391,6 @@ function proofForOutput(output: OutputData): Proof {
     { id: KEYSET_ID, keys: KEYS },
   );
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

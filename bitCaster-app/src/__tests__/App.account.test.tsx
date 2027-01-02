@@ -47,14 +47,21 @@ vi.mock("@/components/shell/NotificationBell", () => ({ NotificationBell: () => 
 vi.mock("@/components/shell/SettlementProgress", () => ({ SettlementProgress: () => null }));
 vi.mock("@/pages/MarketsPage", () => ({ MarketsPage: () => <div>Markets page</div> }));
 vi.mock("@/pages/MarketDetailPage", () => ({ MarketDetailPage: () => null }));
-vi.mock("@/pages/PortfolioPage", () => ({ PortfolioPage: () => null }));
+vi.mock("@/pages/MyPage", () => ({
+  MyPage: () => null,
+  UserRoute: () => <div>{useLocation().pathname}</div>,
+}));
 vi.mock("@/pages/CreatorPage", () => ({ CreatorPage: () => null }));
 vi.mock("@/pages/MintDetailPage", () => ({ MintDetailPage: () => null }));
-vi.mock("@/pages/UserPage", () => ({ UserPage: () => <div>{useLocation().pathname}</div> }));
 vi.mock("@/pages/SettingsPage", () => ({
   SettingsPage: () => {
     const location = useLocation();
-    return <div data-testid="settings-route">{location.pathname + location.search}</div>;
+    return (
+      <>
+        <div data-testid="settings-route">{location.pathname + location.search}</div>
+        <output data-testid="settings-request">{JSON.stringify(location.state)}</output>
+      </>
+    );
   },
 }));
 // Mock only relay and extension I/O. The identity operations stay real.
@@ -96,8 +103,6 @@ const LOGGED_OUT: NostrIdentityState = {
 
 const DIALOG = "Log out";
 const UNBACKED_KEY_TEXT = "This deletes the local Nostr key.";
-
-type Layout = "desktop" | "mobile";
 
 async function setAccount(identity: NostrIdentityState) {
   await setDevice({ nsec: identity.nsecSecret, mode: identity.nostrSignerMode });
@@ -160,22 +165,26 @@ async function registerIndex(wait?: () => Promise<void>) {
   } as never);
 }
 
+function Place() {
+  const location = useLocation();
+  return <output data-testid="place">{location.pathname + location.search}</output>;
+}
+
 function renderShell(initialEntry = "/markets") {
   return render(shell(true, initialEntry));
 }
 
-function menuControl(layout: Layout): HTMLElement {
-  return layout === "desktop"
-    ? screen.getByTestId("user-menu-name").closest("button")!
-    : screen.getByRole("button", { name: /User$/ });
+// The menu is the desktop one. A phone has no menu: its account actions are in the settings list.
+function menuControl(): HTMLElement {
+  return screen.getByTestId("user-menu-name").closest("button")!;
 }
 
-function openMenu(layout: Layout) {
-  fireEvent.click(menuControl(layout));
+function openMenu() {
+  fireEvent.click(menuControl());
 }
 
-function clickAccountItem(layout: Layout, name: "Log in" | "Reconnect" | "Log out") {
-  openMenu(layout);
+function clickAccountItem(name: "Log in" | "Reconnect" | "Log out") {
+  openMenu();
   fireEvent.click(screen.getByRole("button", { name }));
 }
 
@@ -262,17 +271,16 @@ afterEach(() => {
       walletBackupState: "none",
     });
     usePendingTradesStore.setState({ byOrderId: {} });
-    useSettingsStore.setState({ activeCategory: "general" });
     useLoginDialogStore.setState({ isOpen: false });
   });
   window.localStorage.clear();
 });
 
-describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (layout) => {
+describe("ShellRoutes account item", () => {
   it.each(incompleteAccounts)("opens %s from the header", async (label, device) => {
     await setDevice(device);
     renderShell();
-    clickAccountItem(layout, label === "Reconnect" ? label : "Log in");
+    clickAccountItem(label === "Reconnect" ? label : "Log in");
     expect(within(screen.getByRole("dialog")).getByText(label)).toBeVisible();
   });
 
@@ -293,7 +301,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     });
     renderShell();
 
-    clickAccountItem(layout, "Log in");
+    clickAccountItem("Log in");
 
     fireEvent.click(screen.getByText("Continue with Nostr"));
     expect(screen.getByText("Markets page")).toBeInTheDocument();
@@ -313,27 +321,22 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
       signerBackupState: "confirmed",
       nsecSecret: nsec,
     });
-    if (layout === "desktop") {
-      expect(screen.getByTestId("user-menu-name")).toHaveTextContent("Alice");
-    }
-    openMenu(layout);
-    if (layout === "mobile") {
-      expect(screen.getByTestId("mobile-user-menu-name")).toHaveTextContent("Alice");
-    }
-    const url = `/user/${nip19.npubEncode(publicKeyOf(NSEC))}`;
-    expect(screen.getByRole("link", { name: /My page/ })).toHaveAttribute("href", url);
+    expect(screen.getByTestId("user-menu-name")).toHaveTextContent("Alice");
+    openMenu();
     expect(screen.queryByText("No wallet yet")).toBeNull();
-    expect(screen.getAllByText("Manage markets")).toHaveLength(2);
-    expect(screen.getAllByRole("img", { name: "Alice" })[0]?.closest("a")).toHaveAttribute(
-      "href",
-      url,
-    );
+    expect(screen.getAllByText("Manage markets")).toHaveLength(1);
+    // The header picture, the menu and the phone bar each open My page. No item is named Portfolio.
+    expect(screen.getAllByRole("button", { name: "My page" })).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: "Portfolio" })).toBeNull();
+    expect(
+      screen.getAllByRole("img", { name: "Alice" })[0]?.closest("button"),
+    ).toHaveAccessibleName("My page");
     fireEvent.click(screen.getByRole("button", { name: "Log out" }));
 
     await loggedOut();
     expectIdentity(LOGGED_OUT);
     expect(screen.getByTestId("user-menu-name")).toHaveTextContent("Anon");
-    openMenu(layout);
+    openMenu();
     expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
   });
 
@@ -343,7 +346,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
       setLegacySignerOnly(make());
       renderShell();
 
-      clickAccountItem(layout, "Log out");
+      clickAccountItem("Log out");
 
       const dialog = await screen.findByRole("dialog", { name: "Log out" });
       if (useSettingsStore.getState().nostrSignerMode === "nip07")
@@ -353,7 +356,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
       expectIdentity(LOGGED_OUT);
       expect(useWalletStore.getState().mnemonic).toBe("");
       // The menu now offers log in.
-      openMenu(layout);
+      openMenu();
       expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
     },
@@ -364,7 +367,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     await setAccount(identity);
     renderShell();
 
-    clickAccountItem(layout, "Log out");
+    clickAccountItem("Log out");
     const dialog = await screen.findByRole("dialog", { name: DIALOG });
     expect(dialog).toHaveTextContent(i18n.t("auth.removeBoth"));
     expect(dialog).toHaveTextContent(i18n.t("auth.noBackupRisk"));
@@ -375,18 +378,23 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expectIdentity(identity);
 
-    // Back up opens the Nostr settings section and keeps the key.
-    clickAccountItem(layout, "Log out");
+    // Back up opens the security page, which has the written backup, and keeps the key.
+    clickAccountItem("Log out");
     fireEvent.click(
       within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
         name: "Back up key",
       }),
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByTestId("settings-route")).toHaveTextContent(/^\/settings\?category=nostr$/);
+    expect(screen.getByTestId("settings-route")).toHaveTextContent(
+      /^\/settings\?category=security$/,
+    );
+    expect(screen.getByTestId("settings-request")).toHaveTextContent(
+      '{"openKeyBackup":true,"openSeedBackup":false}',
+    );
     expectIdentity(identity);
 
-    clickAccountItem(layout, "Log out");
+    clickAccountItem("Log out");
     const blocked = await screen.findByRole("dialog", { name: DIALOG });
     expect(within(blocked).queryByRole("button", { name: "Log out" })).toBeNull();
     expectIdentity(identity);
@@ -404,7 +412,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
       addPendingOrder();
       renderShell();
 
-      clickAccountItem(layout, "Log out");
+      clickAccountItem("Log out");
 
       expect(screen.getByText("Checking logout…")).toHaveAttribute("role", "status");
       expect(screen.getByText("Checking logout…").parentElement).toHaveClass("dark:bg-slate-800");
@@ -423,7 +431,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
     await setAccount(identity);
     addPendingOrder();
     renderShell();
-    clickAccountItem(layout, "Log out");
+    clickAccountItem("Log out");
     const dialog = await screen.findByRole("dialog", { name: DIALOG });
     expect(dialog).toHaveTextContent(i18n.t("auth.pendingWork"));
     expect(
@@ -433,7 +441,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account item", (la
   });
 });
 
-describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (layout) => {
+describe("ShellRoutes account state", () => {
   const extensionSigner: NostrIdentityState = {
     nostrSignerMode: "nip07",
     signerSource: "nip07",
@@ -450,7 +458,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
     useSettingsStore.setState({ signerConnectionStatus: status });
     renderShell();
 
-    openMenu(layout);
+    openMenu();
 
     expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
     expect(screen.queryAllByRole("button", { name: "Reconnect" })).toHaveLength(reconnect ? 1 : 0);
@@ -463,34 +471,49 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
     useSettingsStore.setState({ signerConnectionStatus: "disconnected" });
     renderShell();
 
-    clickAccountItem(layout, "Reconnect");
+    clickAccountItem("Reconnect");
 
     expect(screen.getByRole("dialog", { name: "Reconnect" })).toBeInTheDocument();
     expectIdentity(extensionSigner);
   });
 
-  it("opens the Nostr card when the URL already names it", async () => {
-    await setAccount(unbackedLocalKey());
-    useSettingsStore.setState({ activeCategory: null });
-    renderShell("/settings?category=nostr");
+  it.each([
+    ["Back up key", "confirmed", '{"openKeyBackup":true,"openSeedBackup":false}'],
+    ["Back up key and seed phrase", "needs_backup", '{"openKeyBackup":true,"openSeedBackup":true}'],
+  ] as const)(
+    "asks the security page for the written backups of %s, also from another settings page",
+    async (action, walletBackupState, request) => {
+      await setAccount(unbackedLocalKey());
+      useWalletStore.setState({ walletBackupState });
+      const stop = await registerIndex();
+      try {
+        renderShell("/settings?category=nostr");
 
-    clickAccountItem(layout, "Log out");
-    fireEvent.click(
-      within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
-        name: "Back up key",
-      }),
-    );
-    expect(useSettingsStore.getState().activeCategory).toBe("nostr");
-  });
+        clickAccountItem("Log out");
+        fireEvent.click(
+          within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
+            name: action,
+          }),
+        );
+
+        expect(screen.getByTestId("settings-route")).toHaveTextContent(
+          /^\/settings\?category=security$/,
+        );
+        expect(screen.getByTestId("settings-request")).toHaveTextContent(request);
+      } finally {
+        stop();
+      }
+    },
+  );
 
   it("returns focus to the menu control after the dialog closes", async () => {
     await setAccount(unbackedLocalKey());
     renderShell();
-    const control = menuControl(layout);
+    const control = menuControl();
 
     for (const action of ["Close", "Back up key"] as const) {
       control.blur();
-      clickAccountItem(layout, "Log out");
+      clickAccountItem("Log out");
       fireEvent.click(
         within(await screen.findByRole("dialog", { name: DIALOG })).getByRole("button", {
           name: action,
@@ -505,7 +528,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
     setLegacySignerOnly(unbackedLocalKey());
     renderShell();
 
-    clickAccountItem(layout, "Log out");
+    clickAccountItem("Log out");
     const dialog = await screen.findByRole("dialog", {
       name: DIALOG,
       description: UNBACKED_KEY_TEXT,
@@ -514,7 +537,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s account state", (l
   });
 });
 
-describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", (layout) => {
+describe("ShellRoutes startup restore", () => {
   const storedKey: NostrIdentityState = {
     nostrSignerMode: "nsec",
     signerSource: "user-nsec",
@@ -523,15 +546,14 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
   };
 
   function expectAccountItem(name: "Reconnect" | "Log out") {
-    openMenu(layout);
+    openMenu();
     // The account stays in this browser, so log out always shows.
     expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
     expect(screen.queryAllByRole("button", { name: "Reconnect" })).toHaveLength(
       name === "Reconnect" ? 1 : 0,
     );
     // Close the menu again without an account action.
-    if (layout === "desktop") fireEvent.click(menuControl(layout));
-    else fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(menuControl());
   }
 
   function setStatus(status: "disconnected" | "connecting" | "connected") {
@@ -548,7 +570,7 @@ describe.each(["desktop", "mobile"] as const)("ShellRoutes %s startup restore", 
   it("shows log in during the restore when no identity is stored", () => {
     startRestore(LOGGED_OUT);
 
-    openMenu(layout);
+    openMenu();
     expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Log out|Reconnect/ })).toBeNull();
   });
@@ -602,7 +624,7 @@ describe.each([
   ],
 ])("unfinished setup at logout in %s", (language, logout, title, save, cancel, wallet, backup) => {
   function requestLogout() {
-    openMenu("desktop");
+    openMenu();
     fireEvent.click(screen.getByRole("button", { name: logout }));
   }
 
@@ -677,7 +699,7 @@ describe("ShellRoutes logout persistence", () => {
   it("refuses consent for a different account", async () => {
     await setAccount(unbackedLocalKey());
     renderShell();
-    clickAccountItem("desktop", "Log out");
+    clickAccountItem("Log out");
     const dialog = await screen.findByRole("dialog", { name: DIALOG });
     const replacement = unbackedLocalKey();
     await act(() => setAccount(replacement));
@@ -702,7 +724,7 @@ describe("ShellRoutes logout persistence", () => {
       }),
     );
     renderShell();
-    clickAccountItem("desktop", "Log out");
+    clickAccountItem("Log out");
     await checking;
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -722,7 +744,7 @@ describe("ShellRoutes logout persistence", () => {
     const stop = await registerIndex();
     try {
       renderShell();
-      clickAccountItem("desktop", "Log out");
+      clickAccountItem("Log out");
       const dialog = await screen.findByRole("dialog", { name: "Log out" });
       expect(within(dialog).getByRole("button", { name: "Back up seed phrase" })).toBeVisible();
       expect(dialog).toHaveTextContent(i18n.t("auth.noBackupRisk"));
@@ -751,7 +773,7 @@ describe("ShellRoutes logout persistence", () => {
     });
     renderShell();
 
-    clickAccountItem("desktop", "Log out");
+    clickAccountItem("Log out");
     await loggedOut();
     const persisted = window.localStorage.getItem("bitcaster-settings");
     expect(persisted).not.toBeNull();
@@ -768,27 +790,29 @@ describe("ShellRoutes logout persistence", () => {
     });
 
     expectIdentity(LOGGED_OUT);
-    openMenu("desktop");
+    openMenu();
     expect(screen.getByRole("button", { name: "Log in" })).toBeInTheDocument();
   });
 });
 
 describe("ShellRoutes account item in Japanese", () => {
-  it.each(["desktop", "mobile"] as const)("links the %s menu to the own page", async (layout) => {
+  it("opens My page from the menu", async () => {
     await i18n.changeLanguage("ja");
     setLegacySignerOnly(unbackedLocalKey());
-    const pubkey = useSettingsStore.getState().signerPublicKey!;
-    renderShell();
-    fireEvent.click(layout === "desktop" ? menuControl(layout) : screen.getByText("ユーザー"));
-    expect(screen.getByRole("link", { name: /マイページ/ })).toHaveAttribute(
-      "href",
-      `/user/${nip19.npubEncode(pubkey)}`,
+    render(
+      <MemoryRouter initialEntries={["/markets"]}>
+        <ShellRoutes canReadOrderStatus={false} nostrIdentityRestored />
+        <Place />
+      </MemoryRouter>,
     );
-    expect(screen.getAllByText("マーケット管理")).toHaveLength(2);
-    expect(screen.getAllByText("ウォレット未作成")).toHaveLength(layout === "mobile" ? 2 : 1);
-    fireEvent.click(screen.getByRole("link", { name: "マイページ" }));
-    expect(await screen.findByText(`/user/${nip19.npubEncode(pubkey)}`)).toBeVisible();
-    expect(screen.queryByText("マイページ")).toBeNull();
+    openMenu();
+    expect(screen.getAllByText("マーケット管理")).toHaveLength(1);
+    expect(screen.getAllByText("ウォレット未作成")).toHaveLength(1);
+    // The first is the header picture, the second the menu item.
+    fireEvent.click(screen.getAllByRole("button", { name: "マイページ" })[1]!);
+    expect(screen.getByTestId("place")).toHaveTextContent("/portfolio");
+    // The menu closed.
+    expect(screen.queryByText("マーケット管理")).toBeNull();
   });
 
   it("names the confirmation and its actions in Japanese", async () => {
@@ -796,7 +820,7 @@ describe("ShellRoutes account item in Japanese", () => {
     setLegacySignerOnly(unbackedLocalKey());
     renderShell();
 
-    fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
+    openMenu();
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
     const dialog = await screen.findByRole("dialog", { name: "ログアウト" });
@@ -811,11 +835,63 @@ describe("ShellRoutes account item in Japanese", () => {
     addPendingOrder();
     renderShell();
 
-    fireEvent.click(screen.getByRole("button", { name: /ユーザー$/ }));
+    openMenu();
     fireEvent.click(screen.getByRole("button", { name: "ログアウト" }));
 
     expect(
       await screen.findByText("処理中の注文や入出金の資金を失うおそれがあります。"),
     ).toBeVisible();
+  });
+});
+
+describe("ShellRoutes phone bar", () => {
+  function renderBar() {
+    render(
+      <MemoryRouter initialEntries={["/markets"]}>
+        <ShellRoutes canReadOrderStatus={false} nostrIdentityRestored />
+        <Place />
+      </MemoryRouter>,
+    );
+    return within(screen.getByTestId("mobile-nav"));
+  }
+
+  it("has markets, search, create, and My page, and no menu", () => {
+    const bar = renderBar();
+    expect(bar.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Markets",
+      "Search",
+      "New market",
+      "My page",
+    ]);
+    fireEvent.click(bar.getByRole("button", { name: "My page" }));
+    expect(screen.getByTestId("place")).toHaveTextContent("/portfolio");
+    // The account actions are in the settings list, behind the gear of My page.
+    expect(screen.queryByRole("button", { name: /Log in|Log out|Settings/ })).toBeNull();
+    expect(bar.getByRole("button", { name: "My page" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("opens the creation page from the plus of the bar and of the header", () => {
+    const bar = renderBar();
+    fireEvent.click(bar.getByRole("button", { name: "New market" }));
+    expect(screen.getByTestId("place")).toHaveTextContent("/creator/new");
+
+    fireEvent.click(bar.getByRole("button", { name: "Markets" }));
+    expect(screen.getByTestId("place")).toHaveTextContent("/markets");
+    // The first one is the header's.
+    fireEvent.click(screen.getAllByRole("button", { name: "New market" })[0]!);
+    expect(screen.getByTestId("place")).toHaveTextContent("/creator/new");
+  });
+
+  it("marks My page on the own profile address", async () => {
+    setLegacySignerOnly(unbackedLocalKey());
+    const npub = nip19.npubEncode(useSettingsStore.getState().signerPublicKey!);
+    render(
+      <MemoryRouter initialEntries={[`/user/${npub}`]}>
+        <ShellRoutes canReadOrderStatus={false} nostrIdentityRestored />
+      </MemoryRouter>,
+    );
+    expect(
+      within(screen.getByTestId("mobile-nav")).getByRole("button", { name: "My page" }),
+    ).toHaveAttribute("aria-current", "page");
   });
 });

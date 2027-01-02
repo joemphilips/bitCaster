@@ -350,9 +350,20 @@ test('actual create forwards only the explicit request identity, including the U
   assertPublic(result.stdout)
 })
 
-for (const state of ['awaiting', 'pending', 'credited']) {
+for (const state of ['awaiting', 'pending', 'credited', 'failed']) {
   test(`actual status preserves ${state} public state and exact millisatoshis without balance inference`, async () => {
-    const status = state === 'credited' ? CREDITED : { state, requestId: REQUEST_ID }
+    const status =
+      state === 'credited'
+        ? CREDITED
+        : state === 'failed'
+          ? {
+              state,
+              requestId: REQUEST_ID,
+              error:
+                'Part of the token was received. Another part was already spent. Keep the token. The rest can still be in it.',
+              amountMsat: 32,
+            }
+          : { state, requestId: REQUEST_ID }
     const result = await run(
       ['wallet', 'request', 'status', REQUEST_ID],
       { method: 'wallet.request.status', params: { requestId: REQUEST_ID } },

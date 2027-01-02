@@ -1,5 +1,6 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
+import { interruptedRecovery } from "./interruptedRecovery";
 import Dexie from "dexie";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bytesToHex } from "@noble/curves/utils.js";
@@ -97,6 +98,49 @@ afterEach(async () => {
 });
 
 describe("browser durable outgoing Cashu store", () => {
+  it("continues an interrupted send after an empty pass", async () => {
+    const f = await executionFixture(undefined, true);
+    const walletForMint = vi.fn(async () => f.wallet);
+    await interruptedRecovery(
+      f.scope.scopeId,
+      async () =>
+        (
+          await recoverBrowserDurableOutgoingCashuDuePage({
+            mintUrl: MINT,
+            dueBeforeMs: Date.now(),
+            cursor: null,
+            walletForMint,
+            restoreExactOutputs: f.restoreExactOutputs,
+            context: f.context,
+          })
+        ).failed,
+      async () => {
+        expect(walletForMint).not.toHaveBeenCalled();
+        f.wallet.completeSwap.mockRejectedValueOnce(new Error("lost reply"));
+        f.wallet.checkProofsStates.mockRejectedValueOnce(new Error("offline")).mockResolvedValue([
+          {
+            Y: hashToCurve(new TextEncoder().encode("input-execute")).toHex(true),
+            state: CheckStateEnum.SPENT,
+            witness: null,
+          },
+        ]);
+        f.restoreExactOutputs.mockResolvedValue({ keep: f.keepProofs, send: [f.sendProof] });
+        await expect(executeBrowserDurableOutgoingCashuTransfer(f.input)).rejects.toThrow(
+          "lost reply",
+        );
+      },
+    );
+    expect(f.wallet.completeSwap).toHaveBeenCalledOnce();
+    expect(f.restoreExactOutputs).toHaveBeenCalledOnce();
+    const rows = await f.database.custodyProofs.toArray();
+    expect(
+      rows.filter((r) => r.selectability === "selectable").map((r) => Number(r.amount)),
+    ).toEqual([1]);
+    expect(
+      (await f.database.outgoingCashuTransfers.toArray()).map((r) => r.transfer.deliveryState),
+    ).toEqual(["delivery-pending"]);
+  });
+
   it("migrates the bounded bearer-resume index and rejects an ambiguous mint", async () => {
     const name = `browser-outgoing-v13-${crypto.randomUUID()}`;
     const seed = new Uint8Array(64).fill(9);
@@ -524,6 +568,9 @@ describe("browser durable outgoing Cashu store", () => {
     const laterMint = transfer("later-mint", 20);
     const earlierMint = transferForScope("earlier-mint", 10, SCOPE, "https://a-mint.example");
     await database.outgoingCashuTransfers.bulkPut([row(laterMint), row(earlierMint)]);
+    await expect(
+      listBrowserDurableOutgoingCashuDueMints({ scopeId: SCOPE, dueBeforeMs: 9, database }),
+    ).resolves.toEqual({ mints: [], hasMore: true });
 
     await expect(
       listBrowserDurableOutgoingCashuDueMints({
@@ -2243,3 +2290,6 @@ function feeProofForOutput(output: OutputData): Proof {
     { id: FEE_KEYSET_ID, keys: KEYS },
   );
 }
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

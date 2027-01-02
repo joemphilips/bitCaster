@@ -29,12 +29,20 @@ vi.mock("@/lib/marketChatRoom", async () => {
   };
 });
 vi.mock("@/lib/usePublicCommentProfiles", () => ({ usePublicCommentProfiles: () => new Map() }));
+// The wallet of a test holds this many shares of each side.
+const held = vi.hoisted(() => ({ shares: 0 }));
 // A fixed-height stand-in keeps the column taller than a short viewport.
 vi.mock("../TradingPanel", async () => {
   const { createElement: h } = await import("react");
-  return { TradingPanel: () => h("div", { style: { height: "520px" } }, "Trade") };
+  return {
+    TradingPanel: () => h("div", { style: { height: "520px" } }, "Trade"),
+    // The actions of a phone ask for the shares that the wallet can sell.
+    sellOutcomeAvailability: () =>
+      held.shares > 0 ? { status: "available", shares: held.shares } : { status: "unavailable" },
+  };
 });
 vi.mock("../MarketHeader", () => ({ MarketHeader: () => null }));
+vi.mock("../MarketFacts", () => ({ MarketFacts: () => null }));
 vi.mock("../PriceChart", () => ({ PriceChart: () => null }));
 vi.mock("../OrderBookSection", () => ({ OrderBookSection: () => null }));
 vi.mock("../RelatedMarkets", () => ({ RelatedMarkets: () => null }));
@@ -97,6 +105,7 @@ afterEach(() => {
   host?.remove();
   host = undefined;
   document.documentElement.classList.remove("dark");
+  held.shares = 0;
 });
 
 async function renderMarketPage(width: number, height: number) {
@@ -286,6 +295,73 @@ it("keeps the reading position when a new message pushes the oldest message out 
   expect(atBottom(log)).toBe(false);
 });
 
+const pageTab = (name: string) =>
+  host!.querySelector<HTMLElement>(`[data-testid="market-tab-${name}"]`)!;
+/** False for a part that the page hides: it has no box. */
+const inPage = (element: HTMLElement) => element.getClientRects().length > 0;
+const renderedRows = (log: HTMLElement) => log.querySelectorAll("[data-user-content]").length;
+
+it("keeps the reading position and New messages of a phone's chat while another tab shows", async () => {
+  setRoom(120);
+  const { log } = await renderMarketPage(390, 844);
+  // The chat waits in the page under the Overview tab.
+  expect(inPage(log)).toBe(false);
+
+  pageTab("chat").click();
+  await expect.poll(() => inPage(log) && atBottom(log)).toBe(true);
+  await expect.poll(() => insideLog(log, rowOf(log, 119))).toBe(true);
+  expect(renderedRows(log)).toBeLessThan(60);
+
+  await scrollLog(log, log.scrollTop - 1_500);
+  await expect
+    .poll(() => jumpControl()?.getAttribute("aria-label"))
+    .toBe("Go to the newest message");
+  const { label, top } = firstVisibleRow(log);
+  const place = top - log.getBoundingClientRect().top;
+
+  pageTab("overview").click();
+  await expect.poll(() => inPage(log)).toBe(false);
+  await frame();
+  // A message arrives while the chat is hidden. The hidden list renders no other rows.
+  setRoom(121);
+  await frame();
+  await frame();
+  expect(renderedRows(log)).toBeLessThan(60);
+
+  pageTab("chat").click();
+  await expect.poll(() => inPage(log)).toBe(true);
+  await expect.poll(() => jumpControl()?.textContent).toBe("New messages");
+  await frame();
+  await frame();
+  // The same message stands at the same place of the list.
+  expect(rowTop(log, label)! - log.getBoundingClientRect().top).toBeCloseTo(place, 0);
+  expect(atBottom(log)).toBe(false);
+  expect(renderedRows(log)).toBeLessThan(60);
+
+  jumpControl()!.click();
+  await expect.poll(() => insideLog(log, rowOf(log, 120))).toBe(true);
+  expect(atBottom(log)).toBe(true);
+  await expect.poll(() => jumpControl()).toBeUndefined();
+});
+
+it("shows the newest message when a phone's chat comes back to a reader at the newest", async () => {
+  setRoom(80);
+  const { log } = await renderMarketPage(390, 844);
+  pageTab("chat").click();
+  await expect.poll(() => inPage(log) && atBottom(log)).toBe(true);
+
+  pageTab("overview").click();
+  await expect.poll(() => inPage(log)).toBe(false);
+  setRoom(83);
+  await frame();
+
+  pageTab("chat").click();
+  await expect.poll(() => insideLog(log, rowOf(log, 82))).toBe(true);
+  expect(atBottom(log)).toBe(true);
+  expect(jumpControl()).toBeUndefined();
+  expect(renderedRows(log)).toBeLessThan(60);
+});
+
 // The product surfaces: white with slate 900 text, or slate 800 with slate 100 text. A blue
 // pill would look like the Bought badge of a super chat, and the control is an action.
 it.each([
@@ -307,3 +383,46 @@ it.each([
     expect(style.boxShadow).not.toBe("none");
   },
 );
+
+// A position adds a second row to the bar of the actions.
+it.each([
+  { size: "a phone", width: 390, height: 844, shares: 0 },
+  { size: "a phone", width: 390, height: 844, shares: 3 },
+  { size: "a tablet", width: 800, height: 1000, shares: 0 },
+  { size: "a tablet", width: 800, height: 1000, shares: 3 },
+])(
+  "keeps the focused composer of $size above the market actions with $shares shares held",
+  async ({ width, height, shares }) => {
+    held.shares = shares;
+    setRoom(40);
+    await renderMarketPage(width, height);
+    // The shell keeps the room of its navigation at the end of a phone's page.
+    host!.className = "pb-[calc(var(--shell-nav-space)+1rem)] md:pb-0";
+    // Content above the page keeps the composer below the first screen.
+    host!.style.paddingTop = "900px";
+    pageTab("chat").click();
+    const composer = host!.querySelector<HTMLInputElement>('input[aria-label="Chat message"]')!;
+    await expect.poll(() => inPage(composer)).toBe(true);
+    const actions = host!.querySelector<HTMLElement>('[data-testid="market-actions"]')!;
+    expect(host!.querySelector('[data-testid="market-position-yes"]') !== null).toBe(shares > 0);
+    // The bar has come to rest and has stated its height, less its see-through edge of 16 px.
+    await Promise.all(actions.getAnimations().map((animation) => animation.finished));
+    await expect
+      .poll(() => document.documentElement.style.getPropertyValue("--page-actions-space"))
+      .toBe(`${actions.offsetHeight - 16}px`);
+    composer.focus({ preventScroll: true });
+    // The end of the composer goes as near to the end of the window as its margin allows.
+    composer.scrollIntoView({ block: "end", behavior: "instant" });
+    await frame();
+    expect(composer.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      actions.getBoundingClientRect().top + 16,
+    );
+  },
+);
+
+it("gives the composer of a wide window no scroll margin", async () => {
+  setRoom(40);
+  await renderMarketPage(1024, 700);
+  const composer = host!.querySelector<HTMLInputElement>('input[aria-label="Chat message"]')!;
+  expect(getComputedStyle(composer).scrollMarginBottom).toBe("0px");
+});

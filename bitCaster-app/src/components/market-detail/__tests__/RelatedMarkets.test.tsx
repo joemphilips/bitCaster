@@ -49,7 +49,7 @@ describe("RelatedMarkets", () => {
       />,
     );
 
-    expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
     expect(screen.queryAllByLabelText("No trades yet")).toHaveLength(0);
   });
 
@@ -73,6 +73,6 @@ describe("RelatedMarkets", () => {
       <RelatedMarkets markets={[makeRelatedMarket({ currentOdds: { yes: 2_500, no: 7_500 } })]} />,
     );
     expect(screen.getAllByText("—")).toHaveLength(2);
-    expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
   });
 });

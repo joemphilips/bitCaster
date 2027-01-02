@@ -5,8 +5,7 @@ export type AccountSettings = components['schemas']['AccountSettings']
 export type PushRegistrationRequest = components['schemas']['PushRegistrationRequest']
 export type PushRegistration = components['schemas']['PushRegistration']
 export type AccountNoticeKind = components['schemas']['AccountNoticeKind']
-/** A decoded notice always has `creatorPubkey`: null for a `resolved` notice. */
-export type AccountNotice = Required<components['schemas']['AccountNotice']>
+export type AccountNotice = components['schemas']['AccountNotice']
 
 /** The account limits of ADR-059. The server refuses a change past a limit with `account-list-full`. */
 export const ACCOUNT_BOOKMARKS_MAX = 1_000
@@ -133,10 +132,42 @@ export function decodeAccountNotices(value: unknown): AccountNotice[] {
     const kind = notice.kind
     const conditionId = text(notice.conditionId, CONDITION_ID, 'notices')
     const noticeId = `${conditionId}-${String(kind)}`
+    if (notice.noticeId !== noticeId || (kind !== 'created' && notice.creatorPubkey != null))
+      throw new Error('notices response is invalid')
+    const occurredAt = time(notice.occurredAt, 'notices')
+    if (kind !== 'successor' && 'previousEndsAt' in notice)
+      throw new Error('notices response is invalid')
+    if (kind === 'ended' || kind === 'successor') {
+      const feed = text(notice.feed, /^[a-z]{1,16}[1-9][0-9]{0,3}$/, 'notices')
+      const slot = text(notice.slot, /^(n10|n20|w\d{12})$/, 'notices')
+      const reason = notice.reason
+      if (!HEX_64.test(conditionId)) throw new Error('notices response is invalid')
+      if (slot.startsWith('w')) {
+        const date = new Date(slot.replace(/^w(....)(..)(..)(..)(..)$/, '$1-$2-$3T$4:$5Z'))
+        if (
+          !Number.isFinite(+date) ||
+          date.toISOString().replace(/\D/g, '').slice(0, 12) !== slot.slice(1)
+        )
+          throw new Error('notices response is invalid')
+      }
+      const facts = { noticeId, conditionId, occurredAt, feed, slot }
+      if (kind === 'successor' && reason === undefined) {
+        const previousEndsAt =
+          notice.previousEndsAt === null ? null : time(notice.previousEndsAt, 'notices')
+        return { ...facts, kind, previousEndsAt }
+      }
+      if (
+        kind === 'ended' &&
+        (reason === null || reason === 'knock-out' || reason === 'end-date' || reason === 'outage')
+      )
+        return { ...facts, kind, reason }
+      throw new Error('notices response is invalid')
+    }
     if (
       (kind !== 'created' && kind !== 'resolved') ||
-      notice.noticeId !== noticeId ||
-      (kind === 'resolved' && notice.creatorPubkey != null)
+      'feed' in notice ||
+      'slot' in notice ||
+      'reason' in notice
     )
       throw new Error('notices response is invalid')
     return {
@@ -144,7 +175,7 @@ export function decodeAccountNotices(value: unknown): AccountNotice[] {
       kind,
       conditionId,
       creatorPubkey: kind === 'created' ? text(notice.creatorPubkey, HEX_64, 'notices') : null,
-      occurredAt: time(notice.occurredAt, 'notices'),
+      occurredAt,
     }
   })
 }

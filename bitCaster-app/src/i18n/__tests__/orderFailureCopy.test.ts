@@ -67,7 +67,7 @@ describe("final order failure copy", () => {
   it("uses the approved plain English reasons and heading", () => {
     // Each reason starts with its cause.
     expect(en.settlementProgress.OwnOutputReused).toBe(
-      "This wallet was used on another device at the same time. A penalty was taken from your first-trade fee balance.",
+      "This wallet was used on another device at the same time. A penalty was taken from your prepaid fee balance.",
     );
     expect(en.settlementProgress.GroupOutputReused).toBe(
       "Another order in the same settlement failed. No penalty was charged.",
@@ -157,10 +157,10 @@ describe("final order failure copy", () => {
   });
 
   it("uses the existing Japanese terms", () => {
-    expect(ja.settlementProgress.OwnOutputReused).toContain("初回取引手数料");
-    expect(ja.settlementProgress.GroupOutputReused).not.toContain("初回取引手数料");
+    expect(ja.settlementProgress.OwnOutputReused).toContain("前払い手数料");
+    expect(ja.settlementProgress.GroupOutputReused).not.toContain("前払い手数料");
     expect(ja.settlementProgress.OwnOutputReused).toBe(
-      "このウォレットが別の端末で同時に使われました。初回取引手数料からペナルティを差し引きました。",
+      "このウォレットが別の端末で同時に使われました。前払い手数料の残高からペナルティを差し引きました。",
     );
     expect(ja.settlementProgress.GroupOutputReused).toBe(
       "同じ決済の別の注文が失敗しました。ペナルティはありません。",

@@ -12,6 +12,7 @@
  *   with a bounded backoff until authorization expiry. At or after expiry, the
  *   existing NUT-09 and NUT-07 recovery and the refund path run.
  */
+import type { PersistedCtfRangeOrderPreparation } from './ctfRangeOrderProtocol.ts'
 import {
   decodeCtfRangeOrderPreparationCapability,
   type CtfRangeOrderPreparationCapability,
@@ -111,6 +112,31 @@ export class CtfRangeOrderLookupSchedule {
   forget(operationId: string): void {
     this.#entries.delete(operationId)
   }
+}
+
+export function requireImmediateFokResponse(
+  response: SubmitOrderResponse,
+  { request, divisibility }: PersistedCtfRangeOrderPreparation,
+): void {
+  const remaining: Record<SubmitOrderResponse['status'], number | null> = {
+    cancelled: request.amountSubunits,
+    failed: request.amountSubunits,
+    matched: 0,
+    filled: 0,
+    expired: 0,
+    evicted_capacity: 0,
+    rejected_capacity: 0,
+    resting: null,
+    partially_filled: null,
+  }
+  const expected = remaining[response.status]
+  if (
+    expected == null ||
+    response.remainingAmountSubunits !== expected ||
+    response.baseAsset !== request.baseAsset ||
+    response.divisibility !== divisibility
+  )
+    throw new Error('engine returned an invalid immediate order response')
 }
 
 /** The response states of an accepted order. A refusal never returns a capability. */

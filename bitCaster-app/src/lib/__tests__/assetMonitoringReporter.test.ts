@@ -259,7 +259,7 @@ describe("asset monitoring snapshot", () => {
 
   it("resolves conditional metadata from the exact catalogue outcomes", () => {
     const holdings = buildAssetMonitoringHoldings({
-      proofs: [proof({ conditionId, outcomeCollection: "NO|YES", unit: "msat" })],
+      proofs: [proof({ conditionId, outcomeCollection: "YES|NO", unit: "msat" })],
       catalogue: [{ conditionId, outcomes: ["MAYBE", "NO", "YES"] }],
     });
 

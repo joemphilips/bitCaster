@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { TagBar } from "./TagBar";
+import { ClearFiltersButton, TagBar } from "./TagBar";
 import { SortBar } from "./SortBar";
 import { FilterControls } from "./FilterControls";
 import { MarketCard } from "./MarketCard";
@@ -25,6 +25,10 @@ interface MarketDiscoveryExtraProps {
   statusMessage?: string;
   statusAction?: ReactNode;
   onClearAll?: () => void;
+  /** Shown above the markets, for example the results of another view for the same search. */
+  lead?: ReactNode;
+  /** The part above already holds the results, so a list without a market shows nothing. */
+  leadHasResults?: boolean;
 }
 
 function marketFundingObservation(market: Market): MarketFundingObservation {
@@ -123,6 +127,8 @@ export function MarketDiscovery({
   statusMessage,
   statusAction,
   onClearAll,
+  lead,
+  leadHasResults = false,
 }: MarketDiscoveryProps & MarketDiscoveryExtraProps) {
   const { t } = useTranslation();
   const walletReady = useWalletStore((s) => Boolean(s.mnemonic));
@@ -322,20 +328,17 @@ export function MarketDiscovery({
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <div className="sticky top-14 md:top-16 z-40 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+      <div className="sticky top-14 z-40 border-b border-slate-200/70 bg-slate-50/90 backdrop-blur-md dark:border-white/5 dark:bg-slate-950/85 md:top-16">
         <div className="max-w-7xl mx-auto">
-          {/* Single-row discovery bar: sort pills (left, non-scrolling)
-              → vertical divider → category chips inside HorizontalPager
-              (scrollable middle) → filter toggle pinned to the right.
-              Mirrors `bitCaster-design/.../TagBar.tsx`. */}
+          {/* One line: the sort chips and the category chips scroll together,
+              and the filter switch stays at the end of the line. */}
           <div
             data-testid="market-discovery-bar"
-            className="flex flex-col items-stretch gap-3 px-4 sm:px-6 lg:px-8 py-3 md:flex-row"
+            className="flex items-center gap-2 px-4 py-2 sm:px-6 lg:px-8"
           >
-            <SortBar active={sort} onSortChange={onSortChange} />
-            <div className="hidden w-px bg-slate-300 dark:bg-slate-700 self-stretch md:block" />
             <TagBar
-              embedded
+              lead={<SortBar active={sort} onSortChange={onSortChange} />}
+              tail={hasActiveFilters && <ClearFiltersButton onClick={handleClearAll} />}
               categoryTags={categoryTags}
               selectedTags={selectedTags}
               filtersVisible={filtersVisible}
@@ -344,16 +347,6 @@ export function MarketDiscovery({
               onClearTags={onClearTags}
               onToggleFilters={() => setFiltersVisible(!filtersVisible)}
             />
-            {hasActiveFilters && (
-              <button
-                type="button"
-                data-testid="market-discovery-clear-all"
-                onClick={handleClearAll}
-                className="shrink-0 self-center rounded-full px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                {t("common.clearAll")}
-              </button>
-            )}
           </div>
         </div>
       </div>
@@ -383,7 +376,8 @@ export function MarketDiscovery({
         onClearAll={handleClearAll}
       />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <div className="max-w-7xl mx-auto px-4 py-4 sm:px-6 sm:py-8 lg:px-8">
+        {lead}
         {status === "loading" ||
         status === "refreshing" ||
         status === "error" ||
@@ -423,15 +417,17 @@ export function MarketDiscovery({
             )}
           </div>
         ) : markets.length === 0 ? (
-          <div className="text-center py-16">
-            <div className="text-6xl mb-4">🔍</div>
-            <h3 className="text-xl font-bold text-slate-700 dark:text-slate-300 mb-2">
-              {t("market.noMarketsFound")}
-            </h3>
-            <p className="text-slate-500 dark:text-slate-400">{t("market.noMarketsFoundHint")}</p>
-          </div>
+          !leadHasResults && (
+            <div className="text-center py-16">
+              <div className="text-6xl mb-4">🔍</div>
+              <h3 className="text-xl font-bold text-slate-700 dark:text-slate-300 mb-2">
+                {t("market.noMarketsFound")}
+              </h3>
+              <p className="text-slate-500 dark:text-slate-400">{t("market.noMarketsFoundHint")}</p>
+            </div>
+          )
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 items-start">
+          <div className="enter-list grid grid-cols-1 items-start gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
             {displayMarkets.map((market) => {
               const routeOutcomeId = market.registeredPrimitiveOutcomeIds?.[0];
               const routeMarketId = routeOutcomeId ? `${market.id}-${routeOutcomeId}` : undefined;

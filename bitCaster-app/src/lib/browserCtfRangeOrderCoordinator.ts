@@ -1,3 +1,5 @@
+import { planCounters } from "./browserSeedCounterGuard";
+import { deserializeCashuOutput } from "@bitcaster/client-sdk/cashuProofAdmission";
 import i18n from "@/i18n";
 import {
   createSpeculativeCounterTranscript,
@@ -168,10 +170,12 @@ import { encodeCtfRangeOrderFeeConsentArtifact } from "@bitcaster/client-sdk/ctf
 import {
   CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
   calculateSettlementCapabilityTariff,
+  orderScoreDeposit,
 } from "@bitcaster/client-sdk/participationScore";
 import {
   CtfRangeOrderLookupSchedule,
   projectCtfRangeOrderAdmissionResponse,
+  requireImmediateFokResponse,
   recoverCtfRangeOrderRequest,
 } from "@bitcaster/client-sdk/ctfRangeOrderAdmission";
 import {
@@ -305,6 +309,11 @@ export interface BrowserCtfRangeEngine {
 }
 
 export interface BrowserCtfRangeOrderSubmitControl {
+  readonly roll?: {
+    row: import("@bitcaster/client-sdk/numericRoll").Roll;
+    rollDeadline: number;
+    retryReady(): Promise<boolean>;
+  };
   readonly signal?: AbortSignal;
   readonly onQuotesRefreshing?: (progress: OrderQuotesRefreshingProgress) => void;
 }
@@ -355,10 +364,6 @@ function orderKeysetFor(
   return keyset;
 }
 
-/** The text of an order that the mint output check refused before any mint request. */
-export const BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE =
-  "The wallet could not finish preparing this order. No order was submitted. Please try again.";
-
 export interface BrowserCtfRangeOrderCoordinatorDependencies {
   readonly wallet:
     | BrowserCtfRangeWallet
@@ -368,6 +373,7 @@ export interface BrowserCtfRangeOrderCoordinatorDependencies {
   readonly beforeCreateCapability?: (input: {
     mintUrl: string;
     requiredScore: number;
+    deposit: number;
   }) => Promise<void>;
   readonly database?: BitcasterDB;
   readonly lockManager?: WalletLockManager;
@@ -483,7 +489,7 @@ type BrowserCtfRangeRecordRecoveryOutcome =
   | "awaiting-order-confirmation"
   | "awaiting-settlement-result";
 
-export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
+const LOCAL_MESSAGES = [
   "invalid-order-type",
   "insufficient-funds",
   "score-top-up-required",
@@ -495,6 +501,8 @@ export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
   "capability-creation-failed",
   "capability-validation-failed",
   "order-attempt-ended",
+] as const;
+const ENGINE_REFUSAL_MESSAGES = [
   "settlement-capability-invalid-request",
   "settlement-capability-invalid-artifact",
   "settlement-capability-policy-rejected",
@@ -515,6 +523,17 @@ export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
   "order-capability-not-current",
   "order-processing-conflict",
   "order-market-closed",
+  "numeric-market-ended",
+  "numeric-near-bound",
+  "numeric-position-limit",
+  "numeric-order-too-small",
+  "numeric-flow-limit",
+  "order-price-unavailable",
+] as const;
+
+export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
+  ...LOCAL_MESSAGES,
+  ...ENGINE_REFUSAL_MESSAGES,
   "order-submission-rejected",
   "order-submission-uncertain",
   "recovery-pending",
@@ -522,44 +541,6 @@ export const BROWSER_CTF_RANGE_ORDER_ERROR_CODES = [
 ] as const;
 
 export type BrowserCtfRangeOrderErrorCode = (typeof BROWSER_CTF_RANGE_ORDER_ERROR_CODES)[number];
-
-const SETTLEMENT_CAPABILITY_ERROR_CODES = new Set<string>([
-  "settlement-capability-invalid-request",
-  "settlement-capability-invalid-artifact",
-  "settlement-capability-policy-rejected",
-  "settlement-capability-score-required",
-  "settlement-capability-not-found",
-  "settlement-capability-conflict",
-  "settlement-capability-market-unavailable",
-  "settlement-capability-request-too-large",
-  "settlement-capability-admission-limited",
-  "settlement-capability-capacity-exhausted",
-  "settlement-capability-admission-unavailable",
-]);
-
-const DEFINITIVE_ORDER_SUBMISSION_ERROR_CODES = new Set<string>([
-  "order-invalid-request",
-  "order-invalid-comment",
-  "order-invalid-note",
-  "order-market-not-found",
-  "order-capability-not-found",
-  "order-capability-route-mismatch",
-  "order-capability-not-current",
-  "order-processing-conflict",
-  "order-market-closed",
-]);
-
-function isSettlementCapabilityErrorCode(
-  value: string,
-): value is Extract<BrowserCtfRangeOrderErrorCode, `settlement-capability-${string}`> {
-  return SETTLEMENT_CAPABILITY_ERROR_CODES.has(value);
-}
-
-function isDefinitiveOrderSubmissionErrorCode(
-  value: string,
-): value is Extract<BrowserCtfRangeOrderErrorCode, `order-${string}`> {
-  return DEFINITIVE_ORDER_SUBMISSION_ERROR_CODES.has(value);
-}
 
 interface AppliedSourceCommitInput {
   readonly scope: DurableCustodyScope;
@@ -623,9 +604,6 @@ export class BrowserCtfRangeOrderError extends Error {
   }
 }
 
-const REFUSED_SOURCE_RELEASED_MESSAGE =
-  "The mint refused this order. No order was submitted. The reserved funds, less any mint fee already paid, are available again.";
-
 /**
  * ADR-037 gives GUI immediate-order authorizations a short default lifetime.
  * The mint's 24-hour maximum is only a ceiling. Cancellation cannot revoke an
@@ -663,6 +641,10 @@ export function buildBrowserCtfRangeOrderPreparation(input: {
     authorizationLifetimeSeconds: BROWSER_IMMEDIATE_ORDER_AUTHORIZATION_LIFETIME_SECONDS,
   });
 }
+
+// Source planning drops the profile lock. Hold this order's lock from before journal insertion.
+export const orderPreparationLock = (clientOrderId: string) =>
+  `bitcaster:roll-preparation:${clientOrderId}`;
 
 export class BrowserCtfRangeOrderCoordinator {
   readonly #walletForMint: (mintUrl: string) => Promise<BrowserCtfRangeWallet>;
@@ -831,6 +813,7 @@ export class BrowserCtfRangeOrderCoordinator {
     }
     await this.#beforeCreateCapability({
       mintUrl: input.preparation.mintUrl,
+      deposit: orderScoreDeposit(input.preparation),
       requiredScore: calculateSettlementCapabilityTariff(
         CURRENT_SETTLEMENT_CAPABILITY_TARIFF_RULE_ID,
         settlementCapabilityWorkFacts(completed.operation),
@@ -1436,9 +1419,9 @@ export class BrowserCtfRangeOrderCoordinator {
     for (let attempt = 0; attempt < 3; attempt++) {
       const saved = await readSaved();
       if (saved !== null) return saved;
-      const transcript = createSpeculativeCounterTranscript([
-        await counters.readSnapshotInContext(context, input.preparation.offerKeyset.id),
-      ]);
+      const mint = this.#sourceOutputCheck.mint(context.mintUrl);
+      const { offerKeyset } = input.preparation;
+      const transcript = await planCounters(input.seed, counters, context, offerKeyset, mint);
       try {
         let operation: DurableCustodyProofOperationInput;
         try {
@@ -1548,11 +1531,12 @@ export class BrowserCtfRangeOrderCoordinator {
             );
             this.#injectSourcePreparationFault?.("counter-written");
           }
-          await insertCtfRangePreparationInTransaction(
+          const parent = await insertCtfRangePreparationInTransaction(
             tx,
             await this.#journalIdentity(scope, preparation, consentedFeeFacts),
             this.#database,
           );
+          if (parent.lifecycleState !== "prepared") throw rangeError("recovery-pending");
           await appendCtfRangePreparationConsolidationInTransaction(
             tx,
             {
@@ -1969,7 +1953,7 @@ export class BrowserCtfRangeOrderCoordinator {
       }
       await this.#endUnfundedPreparation(scope, input.preparation);
       throw rangeError("order-attempt-ended", undefined, {
-        message: BROWSER_ORDER_OUTPUT_CHECK_FAILED_MESSAGE,
+        message: browserCtfRangeOrderErrorMessage("source-preparation-failed"),
       });
     }
   }
@@ -2375,24 +2359,20 @@ export class BrowserCtfRangeOrderCoordinator {
       journalRecord.rangeOperationId,
       this.#database,
     );
-    if (links.length === 0) throw rangeError("recovery-pending");
-    for (const link of links) {
-      await this.#resumeConsolidation(preparation, seed, scope, owner, link.operationId);
-    }
-    const current = await this.#currentPreparation(journalRecord);
-    if (current.lifecycleState !== "prepared") throw rangeError("recovery-pending");
-    await transitionCtfRangePreparation(
-      {
-        scopeId: current.scopeId,
-        rangeOperationId: current.rangeOperationId,
-        expectedRevision: current.revision,
-        from: "prepared",
-        to: "terminal",
-        updatedAtMs: Math.max(this.#now(), current.updatedAtMs),
+    // Never queue behind a preparer that may be waiting for our profile lock.
+    return (this.#lockManager ?? navigator.locks).request(
+      orderPreparationLock(journalRecord.clientOrderId),
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) throw rangeError("recovery-pending");
+        for (const link of links) {
+          await this.#resumeConsolidation(preparation, seed, scope, owner, link.operationId);
+        }
+        if (!(await this.#endUnfundedPreparation(scope, preparation)))
+          throw rangeError("recovery-pending");
+        return true;
       },
-      this.#database,
     );
-    return true;
   }
 
   async #resumeConsolidation(
@@ -2634,6 +2614,15 @@ export class BrowserCtfRangeOrderCoordinator {
     });
   }
 
+  #checkFreeProofs(scope: DurableCustodyScope, mintUrl: string, error: unknown): void {
+    void this.#custody.checkFreeProofsAfterMintRefusal(
+      scope.scopeId,
+      mintUrl,
+      error,
+      async (proofs) => (await this.#walletForMint(mintUrl)).checkProofsStates(proofs),
+    );
+  }
+
   /**
    * One NUT-07 reading of the exact inputs of the persisted operation. The SDK
    * reads the raw mint response by Y. A missing, extra, duplicate, or foreign
@@ -2672,6 +2661,7 @@ export class BrowserCtfRangeOrderCoordinator {
   }): Promise<void> {
     const pending = () =>
       rangeError(input.uncertainCode, input.refusal, { refusedRequest: input.request });
+    this.#checkFreeProofs(input.scope, input.preparation.mintUrl, input.refusal);
     const refusal = settlingMintRefusal(classifyCashuMintFailure(input.refusal));
     if (refusal === null) throw pending();
     let states: readonly ProofState[];
@@ -2711,7 +2701,7 @@ export class BrowserCtfRangeOrderCoordinator {
     await this.#releaseReservation({ ...input, spentInputIndexes: settlement.spentInputIndexes });
     throw rangeError("order-attempt-ended", input.refusal, {
       released: true,
-      message: REFUSED_SOURCE_RELEASED_MESSAGE,
+      message: i18n.t("walletRecovery.fundsReleased"),
     });
   }
 
@@ -2840,7 +2830,7 @@ export class BrowserCtfRangeOrderCoordinator {
     }
     throw rangeError("order-attempt-ended", undefined, {
       released: true,
-      message: REFUSED_SOURCE_RELEASED_MESSAGE,
+      message: i18n.t("walletRecovery.fundsReleased"),
     });
   }
 
@@ -3123,7 +3113,10 @@ export class BrowserCtfRangeOrderCoordinator {
           signal: control.signal,
           quoteRefreshRetry: {
             authorizationExpiresAtUnixSeconds: preparation.expiry,
+            divisibility: preparation.divisibility,
             onWaiting: control.onQuotesRefreshing,
+            rollDeadline: control.roll?.rollDeadline,
+            retryReady: control.roll?.retryReady,
           },
         },
       );
@@ -3166,7 +3159,7 @@ export class BrowserCtfRangeOrderCoordinator {
         submitted,
         ctfRangeOrderAdmissionIdentity(preparation, operation),
       );
-      submitted = requireImmediateSubmitResponse(submitted, preparation, capability.orderId);
+      requireImmediateFokResponse(submitted, preparation);
     } catch {
       throw rangeError("order-submission-uncertain");
     }
@@ -3584,6 +3577,7 @@ export class BrowserCtfRangeOrderCoordinator {
             outputs: outputs.map(({ blindedMessage }) => blindedMessage),
           });
         } catch (error) {
+          this.#checkFreeProofs(scope, refund.mintUrl, error);
           const next = replanned
             ? null
             : await this.#replanRefundAfterOutputReuse(
@@ -3716,8 +3710,8 @@ export class BrowserCtfRangeOrderCoordinator {
       status.amountSubunits !== request.amountSubunits ||
       status.side !== request.side ||
       status.price !== request.price ||
-      status.maxQuotePaymentSubunits !== request.maxQuotePaymentSubunits ||
-      status.minQuotePaymentSubunits !== request.minQuotePaymentSubunits ||
+      (status.maxQuotePaymentSubunits ?? null) !== request.maxQuotePaymentSubunits ||
+      (status.minQuotePaymentSubunits ?? null) !== request.minQuotePaymentSubunits ||
       status.tokenSide !== request.tokenSide ||
       status.baseAsset !== request.baseAsset ||
       status.divisibility !== request.divisibility
@@ -4179,14 +4173,14 @@ export class BrowserCtfRangeOrderCoordinator {
   async #endUnfundedPreparation(
     scope: DurableCustodyScope,
     preparation: PersistedCtfRangeOrderPreparation,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const journal = await readCtfRangePreparation(
       scope.scopeId,
       preparation.operationId,
       this.#database,
     );
-    if (journal === null || journal.lifecycleState !== "prepared") return;
-    if (await this.#holdsReservedFunds(scope, journal)) return;
+    if (journal === null || journal.lifecycleState !== "prepared") return false;
+    if (await this.#holdsReservedFunds(scope, journal)) return false;
     await transitionCtfRangePreparation(
       {
         scopeId: journal.scopeId,
@@ -4198,6 +4192,7 @@ export class BrowserCtfRangeOrderCoordinator {
       },
       this.#database,
     );
+    return true;
   }
 
   async #withScopeOwner<T>(
@@ -4297,11 +4292,20 @@ export async function isExactlySettledCtfRangeJournal(
   journal: CtfRangeOrderPreparationRecord,
   database: BitcasterDB = db,
 ): Promise<boolean> {
+  const applied = await readBrowserRangeResult(journal, database);
+  return typeof applied !== "string" && applied.exact;
+}
+
+export async function readBrowserRangeResult(
+  journal: CtfRangeOrderPreparationRecord,
+  database: BitcasterDB,
+) {
   const snapshot = await new BrowserDurableCustodyAdapter(database).readOperationSnapshot(
     { scopeId: journal.scopeId },
     browserRangeCustodyOperationId(journal.scopeId, journal.rangeOperationId),
   );
-  if (snapshot?.record.operation.result.state !== "applied") return false;
+  if (!snapshot || snapshot.record.operation.state === "aborted") return "released" as const;
+  if (snapshot.record.operation.result.state !== "applied") return "pending" as const;
   const operation = browserRangeOperationFromSnapshot(snapshot.record, snapshot.artifacts);
   const result = recoverDurableCtfRangeVerifiedResultArtifact({
     record: snapshot.record,
@@ -4311,7 +4315,7 @@ export async function isExactlySettledCtfRangeJournal(
       decodeCtfRangeOrderPreparationFromRecord(journal),
     ),
   });
-  return settlesExactFokRequest(journal, operation, result);
+  return { operation, result, exact: settlesExactFokRequest(journal, operation, result) };
 }
 
 /** The reason that a settlement result records on the refund that it retires. */
@@ -4376,55 +4380,9 @@ function preparationAsset(preparation: PersistedCtfRangeOrderPreparation): Durab
       };
 }
 
-function requireImmediateSubmitResponse(
-  response: SubmitOrderResponse,
-  preparation: PersistedCtfRangeOrderPreparation,
-  expectedOrderId: string,
-): SubmitOrderResponse {
-  if (
-    response.orderId !== expectedOrderId ||
-    response.baseAsset !== preparation.request.baseAsset ||
-    response.divisibility !== preparation.divisibility ||
-    response.remainingAmountSubunits !==
-      immediateFokRemainingAmount(response.status, preparation.request.amountSubunits)
-  ) {
-    throw new Error("engine returned an invalid immediate order response");
-  }
-  return response;
-}
-
-function immediateFokRemainingAmount(
-  status: SubmitOrderResponse["status"],
-  requestedAmountSubunits: number,
-): number | null {
-  switch (status) {
-    // FOK is all-or-nothing, so a refused FOK retains its complete request.
-    // The engine reports failed when it cannot process the order.
-    case "cancelled":
-    case "failed":
-      return requestedAmountSubunits;
-    case "matched":
-    case "filled":
-    case "expired":
-    case "evicted_capacity":
-    case "rejected_capacity":
-      return 0;
-    // A FOK never rests or partially fills.
-    case "resting":
-    case "partially_filled":
-      return null;
-    default:
-      return assertNever(status);
-  }
-}
-
 /** The user-visible code of a definitive refusal of the one-step order request. */
-function rejectedOrderErrorCode(code: string | null): BrowserCtfRangeOrderErrorCode {
-  if (code === null) return "order-submission-rejected";
-  if (isSettlementCapabilityErrorCode(code) || isDefinitiveOrderSubmissionErrorCode(code)) {
-    return code;
-  }
-  return "order-submission-rejected";
+export function rejectedOrderErrorCode(code: string | null): BrowserCtfRangeOrderErrorCode {
+  return ENGINE_REFUSAL_MESSAGES.find((known) => known === code) ?? "order-submission-rejected";
 }
 
 function rangeError(
@@ -4503,7 +4461,7 @@ function refundAuthorityFingerprint(row: ProofOperationRecord): string {
 function replacedRefundOutputs(refund: ProofOperationRecord): StoredOutputData[][] {
   return decodeReplacedCtfRangeRefundOutputPlans(refund.metadata).map((plan) =>
     plan.outputs.map((serialized) => {
-      const output = serializeDurableCustodyOutput(OutputData.deserialize(serialized));
+      const output = serializeDurableCustodyOutput(deserializeCashuOutput(serialized));
       return {
         blindedMessage: {
           amount: amountToNumber(output.blindedMessage.amount),
@@ -4620,55 +4578,7 @@ function isMintRecoveredRangeResult(value: unknown): boolean {
 }
 
 export function browserCtfRangeOrderErrorMessage(code: BrowserCtfRangeOrderErrorCode): string {
-  const messages: Record<BrowserCtfRangeOrderErrorCode, string> = {
-    "invalid-order-type": "The browser supports only FOK range orders.",
-    "insufficient-funds": "The wallet has insufficient selectable funds for this order.",
-    "score-top-up-required": i18n.t("walletRecovery.errors.score-top-up-required"),
-    "score-top-up-cancelled": i18n.t("walletRecovery.errors.score-top-up-cancelled"),
-    "asset-recovery-failed": "The wallet could not recover the exact funds for this order.",
-    "source-preparation-failed": "The wallet could not prepare the range authorization.",
-    "mint-source-uncertain": "The mint result is uncertain. Funds recovery is pending.",
-    "custody-commit-failed": "The wallet could not commit the durable range operation.",
-    "capability-creation-failed":
-      "The settlement capability result is uncertain. The order was not submitted.",
-    "capability-validation-failed": "The engine returned an invalid settlement capability.",
-    "order-attempt-ended":
-      "The prepared order attempt ended before the order request. No order was submitted.",
-    "settlement-capability-invalid-request":
-      "The engine rejected the capability request because its fields are invalid.",
-    "settlement-capability-invalid-artifact": "The engine rejected the capability artifact.",
-    "settlement-capability-policy-rejected":
-      "The engine rejected the capability because it does not meet admission policy.",
-    "settlement-capability-score-required": i18n.t(
-      "walletRecovery.errors.settlement-capability-score-required",
-    ),
-    "settlement-capability-not-found": "The engine could not find the capability request.",
-    "settlement-capability-conflict": "The capability request conflicts with an earlier request.",
-    "settlement-capability-market-unavailable": "The market is not available for this capability.",
-    "settlement-capability-request-too-large":
-      "The capability request exceeds a supported size or count limit.",
-    "settlement-capability-admission-limited": "Order admission is busy. No order was placed.",
-    "settlement-capability-capacity-exhausted":
-      "Order admission capacity is exhausted. No order was placed.",
-    "settlement-capability-admission-unavailable":
-      "Capability admission is temporarily unavailable. The capability result may be uncertain.",
-    "order-invalid-request":
-      "The engine rejected the order request because its fields are invalid.",
-    "order-invalid-note": "The server rejected the super chat note or its deletion request.",
-    "order-invalid-comment": "The engine rejected the order comment.",
-    "order-market-not-found": "The engine could not find the market.",
-    "order-capability-not-found": "The engine could not find the settlement capability.",
-    "order-capability-route-mismatch": "The settlement capability does not match the order route.",
-    "order-capability-not-current": "The settlement capability is not current for this order.",
-    "order-processing-conflict": "The engine rejected the order because processing conflicted.",
-    "order-market-closed": "The engine rejected the order because the market closed.",
-    "order-submission-rejected": "The engine rejected the order. It will not retry.",
-    "order-submission-uncertain": "The order acknowledgement is uncertain. It will not retry.",
-    "recovery-pending": "The durable range operation still requires funds recovery.",
-    "source-preparation-pending":
-      "An earlier sell in this market is still preparing its funds. Wait until it finishes.",
-  };
-  return messages[code];
+  return i18n.t(`walletRecovery.errors.${code}`);
 }
 
 function requireSourceKeysetId(value: string | undefined): string {

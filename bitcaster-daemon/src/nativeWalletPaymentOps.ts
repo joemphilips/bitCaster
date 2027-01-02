@@ -48,11 +48,11 @@ import type { CustodyScopeFence } from './profileFencing.ts'
 import {
   readSpendableWalletProofsFenced,
   CustodyRepairRequiredError,
-  readDaemonCounterSnapshots,
+  guardedDaemonCounterTranscript,
   DaemonCounterSnapshotConflictError,
 } from './state.ts'
 import { assertNewWalletOperationFits } from '@bitcaster-market/client-sdk/walletOperationSize'
-import { createSpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
+import type { SeedCounterRestoreClient } from '@bitcaster-market/client-sdk/seedCounterGapScan'
 import type { StateSqliteFaultPhase } from './stateSqlite.ts'
 import { createDaemonStateSqliteSession } from './stateSqlite.ts'
 import { DurableCustodySqliteStore } from './durableCustodySqliteStore.ts'
@@ -70,6 +70,7 @@ import {
 const WALLET_MELT_OPERATION_PREFIX = 'wallet-melt:'
 
 export interface NativeWalletPaymentWallet extends NativeWalletMeltWallet {
+  readonly mint?: SeedCounterRestoreClient
   loadMint(): Promise<unknown>
   createMeltQuoteOnchain(address: string, amount: number): Promise<MeltQuoteOnchainResponse>
   createMeltQuoteBolt11(invoice: string): Promise<MeltQuoteResponse>
@@ -493,13 +494,15 @@ export class NativeWalletPaymentOps {
     )
       throw new Error('native wallet payment output keyset is invalid')
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const transcript = createSpeculativeCounterTranscript(
-        await readDaemonCounterSnapshots({
+      const transcript = await guardedDaemonCounterTranscript(
+        {
           storage: createDaemonStateSqliteSession(this.#directory),
           mutation: { fence: requireOperationFence(), observedAtMs: this.#now() },
           keysetIds: [pinned.id],
           binding: { normalizedMint: approval.mintUrl, unit: 'msat' },
-        }),
+        },
+        Buffer.from(this.#secrets.walletSeedHex, 'hex'),
+        wallet.mint,
       )
       const draftWallet = await this.#loadedWallet(approval.mintUrl, transcript.counterSource)
       await draftWallet.ensureOperableKeysets?.(selected.inputs.map(({ id }) => id))

@@ -41,6 +41,23 @@ describe("PLChart", () => {
     }
   });
 
+  it("puts the actions between the value and its chart", () => {
+    const { container } = render(
+      <PLChart
+        chartData={chartData}
+        selectedTimeRange="ALL"
+        totalValueMsat={15_000_000}
+        actions={<button type="button">act</button>}
+      />,
+    );
+    const follows = (first: Element, second: Element) =>
+      first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING;
+    const action = screen.getByRole("button", { name: "act" });
+    expect(follows(screen.getByRole("group", { name: "15,000 sats" }), action)).toBeTruthy();
+    expect(follows(action, container.querySelector("[aria-busy]")!)).toBeTruthy();
+    expect(follows(action, screen.getByRole("button", { name: "1D" }))).toBeTruthy();
+  });
+
   it("suppresses value changes and the chart while valuation is unknown", () => {
     render(
       <PLChart

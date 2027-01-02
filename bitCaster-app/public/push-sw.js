@@ -5,10 +5,10 @@
 // that it reads is the app language entry that the app writes (src/lib/serviceWorkerLanguage.ts).
 // The push payload is untrusted. A payload that does not name a known notice shows a generic
 // notice. A click opens only a market route that this script builds from a valid condition
-// ID, else the home page.
+// ID, the portfolio when a position can move, else the home page.
 (() => {
   const CONDITION_ID = /^[0-9a-f]{64}$/;
-  const KINDS = ["resolved", "created"];
+  const KINDS = ["resolved", "created", "ended", "successor"];
   const GENERIC_TAG = "bitcaster-notice";
   // The engine cuts titles and names to 100 characters. This script cuts them again.
   const TEXT_LENGTH_MAX = 100;
@@ -18,11 +18,21 @@
     en: {
       resolved: (title, outcome) => `Resolved: ${title} - ${outcome}`,
       created: (name, title) => `${name} created ${title}`,
+      assets: { usd: "US dollar", eth: "Ether", gold: "Gold" },
+      endedEarly: (market) => `${market} ended early`,
+      ended: (market) => `${market} ended`,
+      successor: (market) => `The next ${market} market is open`,
+      move: (market, time) => [`${market} ends ${time}`, "Positions can now be extended."],
       generic: "bitCaster has a new notice",
     },
     ja: {
       resolved: (title, outcome) => `結果判定済み: ${title} - ${outcome}`,
       created: (name, title) => `${name} が「${title}」を作成しました`,
+      assets: { usd: "米ドル", eth: "イーサ", gold: "金" },
+      endedEarly: (market) => `${market}のマーケットが早期終了しました`,
+      ended: (market) => `${market}のマーケットが終了しました`,
+      successor: (market) => `次の${market}のマーケットが始まりました`,
+      move: (market, time) => [`${market}は${time}に終了します`, "ポジションを継続できます。"],
       generic: "bitCaster に新しいお知らせがあります",
     },
   };
@@ -59,6 +69,31 @@
     return Array.from(line).slice(0, TEXT_LENGTH_MAX).join("").trim() || undefined;
   };
 
+  // The name of a Futures market, as in src/lib/numericMarket.ts, or undefined.
+  const futuresName = ({ feed, slot }, { assets }) => {
+    if (typeof feed !== "string" || typeof slot !== "string") return undefined;
+    if (!/^(n10|n20|w\d{12})$/.test(slot)) return undefined;
+    const asset = feed.replace(/\d+$/, "");
+    if (!Object.hasOwn(assets, asset)) return undefined;
+    return `${assets[asset]} ${slot === "n10" ? 10 : slot === "n20" ? 5 : 1}x`;
+  };
+
+  // The text of a notice. Undefined when a part is missing.
+  const headingOf = (kind, payload, text) => {
+    if (kind === "ended" || kind === "successor") {
+      const market = futuresName(payload, text);
+      const early = kind === "ended" && payload.reason === "knock-out";
+      return market && text[early ? "endedEarly" : kind](market);
+    }
+    const title = plainText(payload.title);
+    const named = plainText(kind === "resolved" ? payload.outcome : payload.creatorName);
+    if (!title || !named) return undefined;
+    // YES and NO are fixed terms, as in src/lib/outcomeTerms.ts.
+    return kind === "resolved"
+      ? text.resolved(title, /^(yes|no)$/i.test(named) ? named.toUpperCase() : named)
+      : text.created(named, title);
+  };
+
   const readPayload = (data) => {
     try {
       const payload = JSON.parse(data?.text() ?? "");
@@ -70,7 +105,16 @@
     }
   };
 
-  const noticeOf = (payload, text) => {
+  const endTime = (end, lang) =>
+    new Date(end).toLocaleString(lang, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+
+  const noticeOf = (payload, lang) => {
+    const text = TEXT[lang];
     const { noticeId, kind, conditionId } = payload;
     if (
       !KINDS.includes(kind) ||
@@ -79,13 +123,16 @@
       noticeId !== `${conditionId}-${kind}`
     )
       return { title: text.generic, tag: GENERIC_TAG, data: {} };
-    const title = plainText(payload.title);
-    const named = plainText(kind === "resolved" ? payload.outcome : payload.creatorName);
-    // YES and NO are fixed terms, as in src/lib/outcomeTerms.ts.
-    const detail = kind === "resolved" && /^(yes|no)$/i.test(named) ? named.toUpperCase() : named;
-    if (!title || !detail) return { title: text.generic, tag: GENERIC_TAG, data: {} };
-    const heading =
-      kind === "resolved" ? text.resolved(title, detail) : text.created(detail, title);
+    const heading = headingOf(kind, payload, text);
+    if (!heading) return { title: text.generic, tag: GENERIC_TAG, data: {} };
+    // A position in the market before it can move until that market ends.
+    const { previousEndsAt } = payload;
+    const end =
+      kind === "successor" && typeof previousEndsAt === "string" ? Date.parse(previousEndsAt) : NaN;
+    if (end > Date.now()) {
+      const [title, body] = text.move(futuresName(payload, text), endTime(end, lang));
+      return { title, body, tag: noticeId, data: { move: true } };
+    }
     // The notice ID is the tag, so a repeat of the notice replaces it.
     return { title: heading, tag: noticeId, data: { conditionId } };
   };
@@ -94,8 +141,9 @@
     event.waitUntil(
       (async () => {
         const lang = await language();
-        const notice = noticeOf(readPayload(event.data), TEXT[lang]);
+        const notice = noticeOf(readPayload(event.data), lang);
         await self.registration.showNotification(notice.title, {
+          body: notice.body,
           tag: notice.tag,
           data: notice.data,
           lang,
@@ -106,6 +154,7 @@
   });
 
   const routeOf = (data) => {
+    if (data?.move === true) return "/portfolio";
     const conditionId = data?.conditionId;
     return typeof conditionId === "string" && CONDITION_ID.test(conditionId)
       ? `/markets/${conditionId}`

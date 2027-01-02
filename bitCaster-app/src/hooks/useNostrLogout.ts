@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useSettingsStore } from "@/stores/settings";
 import { useToastStore } from "@/stores/toast";
 import { prepareAccountRemoval, type RemovalWarning } from "@/lib/identityOps";
 import { readPasskeyRecord } from "@/lib/browserPasskeyRecord";
@@ -8,21 +7,25 @@ import { SecretWriterLockError } from "@/lib/secretWriterLock";
 import { PasskeyActionError } from "@/lib/browserPasskey";
 import i18n from "@/i18n";
 
-/** The Settings section that connects, backs up, and removes the Nostr identity. */
+/** The Settings page that connects and removes the Nostr identity. */
 export const NOSTR_SETTINGS_PATH = "/settings?category=nostr";
+/** The Settings page with the written backup of the key and of the recovery words. */
+const BACKUP_SETTINGS_PATH = "/settings?category=security";
 
 /**
- * Open the backup section of Settings. The deep link opens the card only when
- * the URL changes, so open it in the store first.
+ * Open the written backup of each secret without a backup. For both secrets the
+ * page shows the key first, and the recovery words after the key is confirmed.
  */
 function useOpenBackupSettings() {
   const navigate = useNavigate();
   return useCallback(
-    (seed: boolean) => {
-      useSettingsStore.getState().openCategory(seed ? "cashu" : "nostr");
-      if (seed) return navigate("/settings?category=cashu", { state: { openSeedBackup: true } });
-      navigate(NOSTR_SETTINGS_PATH, { state: { openKeyBackup: true } });
-    },
+    (missing: RemovalWarning["missing"]) =>
+      navigate(BACKUP_SETTINGS_PATH, {
+        state: {
+          openKeyBackup: missing !== "seed",
+          openSeedBackup: missing === "seed" || missing === "both",
+        },
+      }),
     [navigate],
   );
 }
@@ -127,7 +130,7 @@ export function useNostrLogout(): {
         busy,
         onBackUp: () => {
           finish();
-          openBackupSettings(dialog.warning?.missing === "seed");
+          openBackupSettings(dialog.warning?.missing);
         },
         onDismiss: () => finish(),
       }

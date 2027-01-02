@@ -5,7 +5,6 @@ import type {
 } from "@bitcaster/client-sdk/fokOrderPreview";
 import { cooldownConditionForMarketId } from "./fokPreviewCooldown";
 import {
-  mapFokPreviewError,
   useFokPreviewRequest,
   type FokPreviewRequestState,
   type FokPreviewStatus,
@@ -80,6 +79,5 @@ export function useFokOrderPreview({
     debounceMs,
     snapshotRequest: snapshotPreviewRequest,
     preview,
-    mapError: mapFokPreviewError,
   });
 }

@@ -8,7 +8,8 @@ sidebar:
 
 The market-making bot posts buy and sell orders so that people can trade.
 Funding gives the bot money to support those orders. Creating a market does
-not fund the bot. Any user can add funding, including after market creation.
+not fund the bot. In Predictions, any user can add funding, including after market creation.
+Futures take no funding from users.
 
 ## Before you pay
 
@@ -66,7 +67,7 @@ pending. The engine does not take the ecash of a rejected payment. For what a
 client can do then, see
 [Market-funding delivery errors](/technical/protocol/atomic-swap/#market-funding-delivery-errors).
 
-The app asks for the status of its pending payments when Portfolio opens or
+The app asks for the status of its pending payments when My page opens or
 becomes visible, at most 20 at a time. A rejected payment is a row with the
 badge **Refused funding** in the **Closed** tab. Select **Take back** to swap
 its unspent ecash back to your balance. The row shows the amount after the mint
@@ -131,9 +132,9 @@ keep a backup of that key.
 
 ### Cash out
 
-Portfolio shows your share in each market as a position with the badge
+My page shows your share in each market as a position with the badge
 **Liquidity**. It is in the **Active** tab while it can grow and in the **Closed**
-tab when you can cash it out. Portfolio does not add it to the portfolio total.
+tab when you can cash it out. My page does not add it to **Total Value**.
 
 Select **Cash out**. The full amount arrives as ecash of the bitCaster mint,
 and the engine pays the mint fee. The payment is never automatic. The engine

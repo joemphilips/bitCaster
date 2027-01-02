@@ -1,5 +1,6 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
+import { seedRestoreDatabase, deleteSeedRestoreDatabase } from "../../stores/seed-restore-db";
 import Dexie from "dexie";
 import { useNotificationsStore, type Notification } from "@/stores/notifications";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -188,6 +189,40 @@ describe("on-chain deposit address", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
 });
 
 describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
+  it.each([true, false])("guards the first deposit attempt (stale=%s)", async (stale) => {
+    const h = await harness();
+    const address = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
+    setActiveBrowserWalletProfile(MNEMONIC);
+    activateBrowserWalletDatabase(SCOPE);
+    await db.open();
+    try {
+      const key = deriveNut20QuoteKey(SEED, 3);
+      const q = await h.wallet.createMintQuoteOnchain(key.pubkey);
+      h.fake.pay(q.quote, 3000n);
+      const preview = await h.wallet.prepareMint(
+        "onchain",
+        3000,
+        await h.wallet.checkMintQuoteOnchain(q.quote),
+        { privkey: key.privateKey },
+      );
+      if (stale) await h.wallet.completeMint(preview);
+      h.fake.pay(address.quoteId, 3000n);
+      await expect(
+        mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime),
+      ).resolves.toMatchObject({ outcome: { kind: "settled", mintedMsat: "3000" } });
+      expect(h.fake.calls.refusals).toEqual([]);
+      expect(h.fake.calls.mintRequests).toBe(stale ? 2 : 1);
+      const count = preview.outputData.length;
+      expect(
+        await h.database.walletCounterCursors.get([SCOPE, FAKE_ONCHAIN_KEYSET_ID]),
+      ).toMatchObject({ next: count + (stale ? count + 150 : 0) });
+      expect(await seedRestoreDatabase(SCOPE).resync.count()).toBe(stale ? 1 : 0);
+    } finally {
+      db.close();
+      setActiveBrowserWalletProfile("");
+      await deleteSeedRestoreDatabase(SCOPE);
+    }
+  });
   it("mints a paid deposit into wallet custody and stores no NUT-20 private key", async () => {
     const h = await harness();
     const address = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
@@ -233,6 +268,7 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
     const address = await openBrowserOnchainDeposit(MINT_URL, h.runtime);
     setActiveBrowserWalletProfile(MNEMONIC);
     activateBrowserWalletDatabase(SCOPE);
+    await db.open();
     getWalletForUnit.mockResolvedValue(h.wallet);
     try {
       await h.database.walletCounterAssociations.delete([
@@ -300,10 +336,13 @@ describe("on-chain deposit mint", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
     h.fake.pay(address.quoteId, 3_000n);
     // The mint refuses a 3,000 msat part with 11006.
     h.fake.setLimits(1_000, 2_000);
-    h.intercept.restore = () => ({
-      outputs: [{ amount: 2, id: FAKE_ONCHAIN_KEYSET_ID, B_: `02${"11".repeat(32)}` }],
-      signatures: [{ amount: 2, id: FAKE_ONCHAIN_KEYSET_ID, C_: `02${"22".repeat(32)}` }],
-    });
+    h.intercept.restore = () =>
+      h.fake.calls.refusals.length === 0
+        ? { outputs: [], signatures: [] }
+        : {
+            outputs: [{ amount: 2, id: FAKE_ONCHAIN_KEYSET_ID, B_: `02${"11".repeat(32)}` }],
+            signatures: [{ amount: 2, id: FAKE_ONCHAIN_KEYSET_ID, C_: `02${"22".repeat(32)}` }],
+          };
 
     const result = await mintBrowserOnchainDeposit(address.quoteRecordId, h.runtime);
 
@@ -675,7 +714,10 @@ describe("on-chain payment notices", { timeout: FUNDS_TEST_TIMEOUT_MS }, () => {
       });
     h.fake.setLimits(1_000, 2_000);
     // The wallet cannot tell if the mint signed the refused part.
-    h.intercept.restore = () => ({ outputs: [], signatures: [{}] });
+    h.intercept.restore = () =>
+      h.fake.calls.refusals.length === 0
+        ? { outputs: [], signatures: [] }
+        : { outputs: [], signatures: [{}] };
     h.clock.nowMs += HOUR_MS / 2;
     expect(await h.read([payment(3)])).toMatchObject({ outcome: { kind } });
     expect(h.waits()).toBe(true);

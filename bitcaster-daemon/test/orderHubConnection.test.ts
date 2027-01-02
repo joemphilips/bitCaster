@@ -54,8 +54,7 @@ test('a state read failure marks order hub startup as failed', async () => {
   const { startOrderHubWhenReady } = await import('../src/daemonRuntime.ts')
   await assert.rejects(
     startOrderHubWhenReady(connection, {
-      ensureState: () => Promise.reject(new Error('state unavailable')),
-      listLocalOrders: async () => [],
+      listLocalOrders: () => Promise.reject(new Error('state unavailable')),
     }),
     /state unavailable/,
   )

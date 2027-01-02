@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { finalizeEvent } from 'nostr-tools/pure'
 import {
+  MintError,
   assertMarketCreationPreparationEqual,
   deriveDurableCustodyScopeId,
   deriveDurableCustodyWalletId,
@@ -433,4 +434,53 @@ function createFixture(withThumbnail = true) {
     },
   }
   return fixture
+}
+
+for (const outcome of [
+  'absent',
+  'present',
+  'invalid',
+  'unavailable',
+  'other code',
+  'timeout',
+  'no fee',
+]) {
+  test('registration fee refusal with ' + outcome, async () => {
+    const f = createFixture()
+    const effects: string[] = []
+    f.adapters.reclaimFee = async (record) => {
+      effects.push('reclaim')
+      assert.equal(record.registration.feeOperationRef, 'existing-fee-operation')
+    }
+    f.adapters.lookupMint = async () => {
+      effects.push('lookup')
+      if (effects.length === 1) return null
+      if (outcome === 'present') return f.condition()
+      if (outcome === 'invalid') return {}
+      if (outcome === 'unavailable') throw Error('offline')
+      return null
+    }
+    f.adapters.registerMint = async () => {
+      effects.push('post')
+      if (outcome === 'timeout') throw Error('13044')
+      throw new MintError(outcome === 'other code' ? 13043 : 13044, 'private', 400)
+    }
+    const input =
+      outcome === 'no fee'
+        ? {
+            ...f.preparation,
+            registration: { ...f.preparation.registration, feeAmount: 0, feeOperationRef: null },
+          }
+        : f.preparation
+    const run = completeDurableMarketCreation(f.adapters, input, input)
+    if (outcome === 'present') assert.equal((await run).status, 'created')
+    else await assert.rejects(run)
+    assert.deepEqual(effects, [
+      'lookup',
+      'post',
+      'lookup',
+      ...(outcome === 'absent' ? ['reclaim'] : []),
+    ])
+    assert.equal((await f.store.read(input.creationId))?.mintConfirmed, outcome === 'present')
+  })
 }

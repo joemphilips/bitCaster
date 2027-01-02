@@ -5,6 +5,7 @@ import {
   walletOperationIssue,
   walletOperationWait,
   type WalletOperationWait,
+  WalletInputFeeChangedError,
   WalletUserError,
 } from "@/lib/walletOperationError";
 import type {
@@ -112,7 +113,7 @@ interface ResolvedLightningAddress {
   readonly request: LnurlPayRequest;
 }
 
-export type InvoiceStatus = "pending" | "paid" | "expired" | "error";
+export type InvoiceStatus = "pending" | "paid" | "expired";
 
 export interface DepositWithdrawState {
   mode: DepositWithdrawMode;
@@ -604,9 +605,10 @@ export function useDepositWithdrawState(
           setError(t("deposit.invoiceExpiredBeforePayment"));
           void stopActiveMintQuote();
           return;
+        // The invoice is paid, but this browser could not add the ecash yet.
         case "ERROR":
           if (!isWalletScopeActive(walletId)) return;
-          setInvoiceStatus("error");
+          setInvoiceStatus("paid");
           setError(t("deposit.invoiceRecoveryFailed"));
           return;
         default:
@@ -696,17 +698,9 @@ export function useDepositWithdrawState(
         !mintQuoteDisposedRef.current &&
         presentationGeneration === mintQuotePresentationGenerationRef.current
       ) {
-        if (isMintAmountOutsideLimitError(e)) {
-          // The amount field shows the mint limits read again after this refusal,
-          // also when a re-quote started from the invoice view.
-          recordDepositRefusal(amountMsat);
-          setCurrentView("deposit-lightning");
-        } else {
-          const issue = walletOperationIssue(e, t);
-          if (typeof issue === "string") setInvoiceStatus("error");
-          else setCurrentView("deposit-lightning");
-          setError(issue);
-        }
+        // The amount field shows the mint limits read again after this refusal.
+        if (isMintAmountOutsideLimitError(e)) recordDepositRefusal(amountMsat);
+        else setError(walletOperationIssue(e, t));
       }
       inflightRef.current = false;
     } finally {
@@ -868,6 +862,7 @@ export function useDepositWithdrawState(
   const onRegenerateInvoice = useCallback(() => {
     void stopActiveMintQuote().finally(() => {
       inflightRef.current = false;
+      setCurrentView("deposit-lightning");
       setBolt11(null);
       setInvoiceExpiresAtSec(undefined);
       setInvoiceStatus("pending");
@@ -1196,6 +1191,8 @@ export function useDepositWithdrawState(
       // funds reserved until the mint reports the quote paid or unpaid.
       if (e instanceof DurableWalletMeltUnsettledError) setMeltPending(true);
       else setError(walletOperationWait(e) ?? withdrawalErrorMessage(e, t));
+      if (e instanceof WalletInputFeeChangedError)
+        setMeltQuote({ ...meltQuote, inputFeeMsat: e.inputFeeMsat });
     } finally {
       setMeltIsPaying(false);
     }

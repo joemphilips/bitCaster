@@ -22,7 +22,10 @@ import {
   UserPlus,
 } from "lucide-react";
 import {
+  MAX_NOSTR_PROFILE_ABOUT_CHARACTERS,
+  MAX_NOSTR_PROFILE_NAME_CHARACTERS,
   parseNostrPublicKey,
+  sanitizeNostrDisplayText,
   type NostrFollowCount,
   type NostrProfilePageMetadata,
   type NostrProfilePageSnapshot,
@@ -52,6 +55,7 @@ import {
 import { useFollowStore } from "@/stores/follows";
 import { useSettingsStore } from "@/stores/settings";
 import type { Market } from "@/types/market";
+import type { NostrProfile } from "@/types/settings";
 
 import type { NostrProfileEditorPatch } from "@bitcaster/client-sdk/nostrProfile";
 import { ownProfileImageUrl, useOwnAvatarLoading } from "@/lib/ownProfileImageUrl";
@@ -119,7 +123,10 @@ export function UserPage() {
   );
 }
 
-function NostrProfileView({ pubkey }: { pubkey: string }) {
+const NO_LINKS: readonly ExternalIdentityClaim[] = [];
+
+/** The relay and indexer reads of one profile. Without a key it reads nothing. */
+function useProfilePageData(pubkey: string | null) {
   const relayConfigs = useSettingsStore((s) => s.relays);
   const indexerEnabled = useSettingsStore((s) => s.profileIndexerEnabled);
   const relays = useMemo(() => profilePageRelayUrls(relayConfigs), [relayConfigs]);
@@ -128,24 +135,42 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
   );
   const relayKey = JSON.stringify([pubkey, relays, ownProfile]);
   // The links stay during a new read of the page, so a visit checks each link once.
-  const [links, setLinks] = useState<readonly ExternalIdentityClaim[]>([]);
+  // They belong to one key: another key starts without links.
+  const [linkState, setLinkState] = useState({ pubkey, claims: NO_LINKS });
+  const links = linkState.pubkey === pubkey ? linkState.claims : NO_LINKS;
   const linkChanges = useRef(0);
   const page = useAbortableLoad(relayKey, async (signal) => {
+    if (!pubkey) throw new Error("No profile to read.");
     const changes = linkChanges.current;
     const value = await loadProfilePage(pubkey, relays, signal);
     // The list that this page published during the read is newer.
-    if (!signal.aborted && changes === linkChanges.current) setLinks(value.externalIdentities);
+    if (!signal.aborted && changes === linkChanges.current)
+      setLinkState({ pubkey, claims: value.externalIdentities });
     return value;
   });
   const indexer = useAbortableLoad(`${pubkey} ${indexerEnabled}`, (signal) =>
-    loadProfileIndexerStats(pubkey, indexerEnabled, signal),
+    pubkey ? loadProfileIndexerStats(pubkey, indexerEnabled, signal) : Promise.resolve(null),
   );
   // Many people publish on other relays than the selected ones.
   const relaysHaveNoNote = page.status === "ready" && page.value.notes.length === 0;
   const askIndexer = indexerEnabled && relaysHaveNoNote;
   const indexedNotes = useAbortableLoad(`${relayKey} ${askIndexer}`, (signal) =>
-    askIndexer ? loadIndexedNotes(pubkey, signal) : Promise.resolve([]),
+    pubkey && askIndexer ? loadIndexedNotes(pubkey, signal) : Promise.resolve([]),
   );
+  return {
+    page,
+    indexer,
+    links,
+    onLinksChange: (claims: readonly ExternalIdentityClaim[]) => {
+      linkChanges.current += 1;
+      setLinkState({ pubkey, claims });
+    },
+    indexedNotes: askIndexer ? indexedNotes : null,
+  };
+}
+
+function NostrProfileView({ pubkey }: { pubkey: string }) {
+  const { page, indexer, links, onLinksChange, indexedNotes } = useProfilePageData(pubkey);
   return (
     <>
       <ProfileHeader
@@ -153,14 +178,50 @@ function NostrProfileView({ pubkey }: { pubkey: string }) {
         page={page}
         indexer={indexer}
         links={links}
-        onLinksChange={(claims) => {
-          linkChanges.current += 1;
-          setLinks(claims);
-        }}
+        onLinksChange={onLinksChange}
       />
       <ProfileMarkets pubkey={pubkey} role="oracle" />
       <ProfileMarkets pubkey={pubkey} role="creator" />
-      <RecentNotes page={page} indexed={askIndexer ? indexedNotes : null} />
+      <RecentNotes page={page} indexed={indexedNotes} />
+    </>
+  );
+}
+
+/**
+ * The profile of the connected account around the other content of My page: the head
+ * above it, the own markets and the notes below it. The content keeps its place when
+ * the account connects, so it keeps its state. A profile part that fails to render
+ * fails alone.
+ */
+export function OwnProfileSections({
+  pubkey,
+  children,
+}: {
+  pubkey: string | null;
+  children: ReactNode;
+}) {
+  const { page, indexer, links, onLinksChange, indexedNotes } = useProfilePageData(pubkey);
+  return (
+    <>
+      {pubkey && (
+        <ProfileRenderBoundary key={`head ${pubkey}`}>
+          <ProfileHeader
+            pubkey={pubkey}
+            page={page}
+            indexer={indexer}
+            links={links}
+            onLinksChange={onLinksChange}
+          />
+        </ProfileRenderBoundary>
+      )}
+      {children}
+      {pubkey && (
+        <ProfileRenderBoundary key={`notes ${pubkey}`}>
+          <ProfileMarkets pubkey={pubkey} role="oracle" />
+          <ProfileMarkets pubkey={pubkey} role="creator" />
+          <RecentNotes page={page} indexed={indexedNotes} />
+        </ProfileRenderBoundary>
+      )}
     </>
   );
 }
@@ -196,6 +257,22 @@ function OwnProfile(links: LinkedAccountsProps) {
   );
 }
 
+/** The stored own profile in the form of a relay read. Kind 0 text is untrusted relay text. */
+function cachedProfileMetadata(cached: NostrProfile): NostrProfilePageMetadata {
+  return {
+    name: "",
+    displayName: sanitizeNostrDisplayText(cached.displayName, MAX_NOSTR_PROFILE_NAME_CHARACTERS, {
+      singleLine: true,
+    }),
+    about: sanitizeNostrDisplayText(cached.bio, MAX_NOSTR_PROFILE_ABOUT_CHARACTERS),
+    picture: null,
+    banner: null,
+    website: null,
+    nip05: "",
+    createdAt: 0,
+  };
+}
+
 function ProfileHeader({
   pubkey,
   page,
@@ -212,10 +289,18 @@ function ProfileHeader({
   const { t } = useTranslation();
   const own = useConnectedSignerPubkey() === pubkey;
   const npub = nip19.npubEncode(pubkey);
-  const profile =
+  const read =
     page.status === "ready" && page.value.metadata.status === "found"
       ? page.value.metadata.metadata
       : null;
+  // The selected relays can miss the own profile. The last read of this account names it then.
+  const cached = useSettingsStore((s) =>
+    s.nostrProfile?.pubkey === pubkey ? s.nostrProfile : null,
+  );
+  const profile = useMemo(
+    () => read ?? (own && cached ? cachedProfileMetadata(cached) : null),
+    [read, own, cached],
+  );
   // Single-line names have no invisible characters, so an empty name falls back to the key.
   const pictureProfile = usePublicCommentProfiles(own ? [] : [pubkey]).get(pubkey);
   const ownLoading = useOwnAvatarLoading(pubkey);
@@ -420,7 +505,7 @@ function FollowButton({ pubkey }: { pubkey: string }) {
           : "border-blue-600 bg-blue-600 text-white hover:bg-blue-700"
       }`}
     >
-      <Icon aria-hidden="true" className="h-4 w-4" />
+      <Icon aria-hidden="true" className={`h-4 w-4 ${following ? "animate-enter-pop" : ""}`} />
       {t(following ? "userProfile.followingButton" : "userProfile.followButton")}
     </button>
   );

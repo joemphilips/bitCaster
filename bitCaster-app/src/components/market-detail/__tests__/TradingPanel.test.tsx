@@ -3,9 +3,10 @@ import { useSettingsStore } from "@/stores/settings";
 import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ComponentProps } from "react";
 import { TradingPanel } from "../TradingPanel";
+import { useOrderUnitStore } from "@/stores/orderUnit";
 import type {
   CategoricalMarketDetail,
   FokOrderPreviewState,
@@ -93,7 +94,6 @@ function readyPreview(response: Partial<PreviewResponse> = {}): FokOrderPreviewS
       subsidyMayHelp: false,
       ...response,
     },
-    error: null,
     retryAfterSeconds: null,
     refresh: vi.fn(),
   };
@@ -104,7 +104,6 @@ function loadingPreview(): FokOrderPreviewState {
     status: "loading",
     requestKey: "preview-request",
     response: null,
-    error: null,
     retryAfterSeconds: null,
     refresh: vi.fn(),
   };
@@ -115,7 +114,6 @@ function errorPreview(retryAfterSeconds: number | null = null): FokOrderPreviewS
     status: "error",
     requestKey: "preview-request",
     response: null,
-    error: "Preview is temporarily rate limited.",
     retryAfterSeconds,
     refresh: vi.fn(),
   };
@@ -138,7 +136,6 @@ function readyCapacityPreview(
       previewRevision: "capacity-revision",
       ...overrides,
     },
-    error: null,
     retryAfterSeconds: null,
     refresh: vi.fn(),
   };
@@ -206,6 +203,9 @@ function getFeeBreakdownRow(testId: string): HTMLElement {
 }
 
 describe("TradingPanel", () => {
+  // The person chose to count shares. The sheet tests cover the purchase in sats.
+  beforeEach(() => useOrderUnitStore.setState({ unit: "shares" }));
+
   it.each(["Buy", "Sell", "Liquidity"] as const)(
     "asks for the mint of the markets instead of a %s form, and says when the switch fails",
     async (tradeTab) => {
@@ -316,7 +316,7 @@ describe("TradingPanel", () => {
       expect(screen.getByTestId("trade-amount-input")).toBe(amount);
       expect(amount).toHaveValue(5);
       expect(screen.getByTestId("trade-quotes-refreshing")).toBe(waiting);
-      expect(waiting).toHaveTextContent("Waiting for the order book");
+      expect(waiting).toHaveTextContent("Waiting for a new price");
       expect(screen.getByTestId("trade-confirm")).toBeDisabled();
       fireEvent.click(within(waiting).getByRole("button", { name: "Stop waiting" }));
       expect(stop).toHaveBeenCalledTimes(1);
@@ -777,7 +777,7 @@ describe("TradingPanel", () => {
       expect(screen.getByTestId("fok-preview-capacity-status")).toHaveTextContent(
         status === "loading"
           ? "Checking the current market preview..."
-          : "The market preview is temporarily unavailable.",
+          : "The price could not be checked. Wait a moment and try again.",
       );
       expect(screen.getByTestId("trade-confirm")).toBeDisabled();
       expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
@@ -970,45 +970,146 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-outcome-yes")).toBeInTheDocument();
   });
 
-  it("fails closed for numeric markets without trading or funding controls", () => {
-    const onTradeSelect = vi.fn();
-    const onTradeConfirm = vi.fn();
+  describe("a numeric market", () => {
     const numericMarket = {
-      ...makeMarket(),
+      ...makeMarket({ divisibility: 1_000_000 }),
       type: "numeric" as const,
-      currentPrice: 15,
-      loBound: 10,
-      hiBound: 20,
-      precision: 3,
-      unit: "USD",
-      attestedValue: 15.125,
-      registeredPrimitiveOutcomeIds: ["HI", "LO"],
+      facts: { feed: "usd1", slot: "n10", unit: "msats/USD", precision: 0 },
+      loBound: 900_000,
+      hiBound: 1_100_000,
+      stepsPerSat: 1_000,
+      index: 1_000_000,
+      quote: { hi: 500_000, lo: 250_000 },
+      end: null,
+      result: null,
+      outcomes: ["HI", "LO"].map((label) => ({ id: label, label, odds: null })),
     } as unknown as NumericMarketDetail;
-
-    render(
+    const panel = (props: Partial<React.ComponentProps<typeof TradingPanel>> = {}) => (
       <TradingPanel
         market={numericMarket}
-        tradeSelection={{ side: "hi" }}
-        tradeAmount={2}
+        tradeSelection={null}
+        tradeAmount={0}
         tradePreview={null}
         tradeSide="Buy"
-        onTradeSelect={onTradeSelect}
-        onTradeConfirm={onTradeConfirm}
-      />,
+        {...props}
+      />
     );
 
-    expect(screen.getByTestId("numeric-trading-unavailable")).toHaveTextContent(
-      "Numeric trading is unavailable until a canonical numeric trade representation is supported.",
-    );
-    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
-    expect(screen.queryByTestId("detail-deposit-step")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("numeric-range-fill")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("numeric-range-marker")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("trade-confirm")).not.toBeInTheDocument();
-    expect(onTradeSelect).not.toHaveBeenCalled();
-    expect(onTradeConfirm).not.toHaveBeenCalled();
+    it.each([
+      ["0", null],
+      ["2000", "0.002 conditional shares (Short)"],
+    ])("shows a fee of %s in Short tokens under the name of the side", (fee, shares) => {
+      const short = { ...conditionalAsset, outcomeCollection: "LO" };
+      render(
+        panel({
+          tradeSelection: { side: "lo" },
+          tradeAmount: 1,
+          tradePreview: readyPreview({ quotePaymentSubunits: 500_000 }),
+          tradeFeeFacts: feeFacts({
+            settlementInputFeeSubunits: "100",
+            sourcePreparationFeeSubunits: fee,
+            consolidationFeeSubunits: "0",
+            sourcePreparationAsset: short,
+            consolidationAsset: short,
+            sourceMode: "conditional-keyset-swap",
+          }),
+          feeConsentCurrent: true,
+          tradeSide: "Sell",
+        }),
+      );
+      const summary = `Fees: 0.100 sats${shares ? `; ${shares}` : ""}`;
+      expect(screen.getByTestId("trade-fee-summary").textContent).toBe(summary);
+      expect(screen.queryByTestId("trade-mint-fee-LO")?.textContent ?? null).toBe(shares);
+    });
+
+    it("offers both directions with the price and the leverage of a new position", () => {
+      const onTradeSelect = vi.fn();
+      const { rerender } = render(panel({ onTradeSelect }));
+      const long = screen.getByTestId("trade-outcome-hi");
+      const short = screen.getByTestId("trade-outcome-lo");
+      expect(long).toHaveTextContent("Long500sats10.00x");
+      expect(short).toHaveTextContent("Short250sats20.00x");
+      fireEvent.click(short);
+      expect(onTradeSelect).toHaveBeenCalledExactlyOnceWith({ side: "lo" });
+      rerender(panel({ market: { ...numericMarket, quote: { hi: null, lo: null } } }));
+      expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
+    });
+
+    it("keeps the name of the side in Japanese", async () => {
+      await act(() => i18n.changeLanguage("ja"));
+      onTestFinished(() => void i18n.changeLanguage("en"));
+      const holding = { selectableSubunits: 3_000_000, reservedSubunits: 0 };
+      const draft = {
+        tradeAmount: 3,
+        tradePreview: readyPreview(),
+        feeConsentCurrent: true,
+        sellHoldings: { status: "ready" as const, byOutcomeSetId: new Map([["LO", holding]]) },
+      };
+      const { rerender } = render(panel({ ...draft, tradeSelection: { side: "hi" } }));
+      // A purchase states the sats: 3 shares at 500 sats each, and at most 505 sats each.
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Long を 1,500 sats 分買う");
+      expect(screen.getByLabelText("金額")).toHaveValue("1515");
+      expect(within(screen.getByTestId("trade-position")).getByText("ポジション")).toBeVisible();
+      expect(screen.queryByText("1枚の受取額は最大 1,000 sats です")).toBeNull();
+      rerender(panel({ ...draft, tradeSelection: { side: "lo" }, tradeSide: "Sell" }));
+      // A sale states sats too: without its fees, 3 shares at 250 sats each.
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent(
+        "Short を売って 750 sats 受け取る",
+      );
+      expect(screen.getByTestId("trade-sell-part")).toHaveTextContent("ポジションの100%");
+    });
+
+    it("has no limit order, no book, and no comment", () => {
+      const { container } = render(panel({ tradeSelection: { side: "hi" }, tradeAmount: 2 }));
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
+      expect(screen.queryByTestId("empty-trade-liquidity")).not.toBeInTheDocument();
+      // The only text field is the amount of the purchase, in sats.
+      expect(screen.getAllByRole("textbox")).toEqual([screen.getByTestId("trade-spend-input")]);
+      expect(container.querySelector("textarea")).toBeNull();
+      expect(screen.queryByTestId("trade-amount-input")).toBeNull();
+      // Two shares at the price limit of 505 sats.
+      expect(screen.getByTestId("trade-spend-input")).toHaveValue("1010");
+    });
+
+    it("states a sale as a part of the position and in sats, with the shares in small print", () => {
+      const holding = { selectableSubunits: 8_000_000, reservedSubunits: 0 };
+      const onAmountChange = vi.fn();
+      render(
+        panel({
+          tradeSelection: { side: "hi" },
+          tradeSide: "Sell",
+          tradeAmount: 2,
+          onAmountChange,
+          sellHoldings: { status: "ready", byOutcomeSetId: new Map([["HI", holding]]) },
+        }),
+      );
+      // No field counts shares, and no quick parts: the slider of the sheet sets the part.
+      expect(screen.queryByTestId("trade-spend-input")).toBeNull();
+      expect(screen.queryByTestId("trade-amount-input")).toBeNull();
+      expect(screen.queryByTestId("trade-sell-percentage-50")).toBeNull();
+      expect(screen.getByText("You receive")).toBeInTheDocument();
+      // Two shares at 500 sats each, before the review of the sale.
+      expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^1,000$/);
+      expect(screen.getByTestId("trade-sell-part")).toHaveTextContent(
+        "25% of your position · 2 / 8 Shares",
+      );
+      fireEvent.change(screen.getByTestId("trade-sell-slider"), { target: { value: "4" } });
+      expect(onAmountChange).toHaveBeenLastCalledWith(4);
+    });
+
+    it("sells only the direction that the wallet holds", () => {
+      const holding = { selectableSubunits: 3_000_000, reservedSubunits: 0 };
+      render(
+        panel({
+          tradeSide: "Sell",
+          sellHoldings: { status: "ready", byOutcomeSetId: new Map([["HI", holding]]) },
+        }),
+      );
+      expect(screen.getByTestId("trade-outcome-hi")).toBeEnabled();
+      // The side keeps its leverage in a sale.
+      expect(screen.getByTestId("trade-outcome-hi")).toHaveTextContent("10.00x");
+      expect(screen.getByTestId("trade-outcome-lo")).toBeDisabled();
+    });
   });
 
   it("labels an authoritative empty trade snapshot as no trades", () => {
@@ -1030,7 +1131,7 @@ describe("TradingPanel", () => {
 
     expect(screen.getAllByLabelText("No trades yet")).toHaveLength(2);
     expect(screen.getAllByText("—")).toHaveLength(2);
-    expect(screen.queryAllByLabelText("market.priceUnavailable")).toHaveLength(0);
+    expect(screen.queryAllByLabelText("Price unavailable")).toHaveLength(0);
     expect(screen.getByTestId("trade-outcome-yes")).toHaveAccessibleName("YES");
   });
 
@@ -1051,7 +1152,7 @@ describe("TradingPanel", () => {
       />,
     );
 
-    expect(screen.getAllByLabelText("market.priceUnavailable")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Price unavailable")).toHaveLength(2);
     expect(screen.queryAllByLabelText("No trades yet")).toHaveLength(0);
     expect(screen.getAllByText("—")).toHaveLength(2);
     expect(screen.getByTestId("trade-outcome-yes")).toHaveAccessibleName("YES");
@@ -1092,7 +1193,7 @@ describe("TradingPanel", () => {
 
     expect(screen.getByText("25.0%")).toBeInTheDocument();
     expect(screen.getByLabelText("No trades yet")).toHaveTextContent("—");
-    expect(screen.queryByLabelText("market.priceUnavailable")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Price unavailable")).not.toBeInTheDocument();
   });
 
   function StatefulAmountTradingPanel({
@@ -1145,9 +1246,9 @@ describe("TradingPanel", () => {
       expect(
         screen.getByTestId(tradeSide === "Buy" ? "trade-grand-total" : "trade-net-proceeds"),
       ).toHaveTextContent(tradeSide === "Buy" ? "50.000 sats" : "-20.000 sats");
-      const help = screen.getByRole("button", { name: "About the first-trade fee" });
+      const help = screen.getByRole("button", { name: "About the prepaid fee" });
       expect(help).toHaveAccessibleDescription(
-        "An anti-spam fee. You usually pay it only on your first trade. See the technical docs.",
+        "An anti-spam fee. You pay it in advance, each trade uses a little of it, and it is topped up when it runs low. See the technical docs.",
       );
       await user.pointer({ keys: "[TouchA]", target: help });
       const link = screen.getByRole("link", { name: "technical docs" });
@@ -1184,7 +1285,7 @@ describe("TradingPanel", () => {
       expect(getFeeBreakdownRow("trade-first-trade-fee")).toHaveTextContent(
         `${purchaseScore}.000 sats`,
       );
-      fireEvent.click(screen.getByRole("button", { name: "初回取引手数料について" }));
+      fireEvent.click(screen.getByRole("button", { name: "前払い手数料について" }));
       expect(screen.getByRole("link", { name: "技術ドキュメント" })).toHaveAttribute(
         "href",
         "https://bitcasterdoc.com/ja/technical/architecture/trading-model/#participation-score",
@@ -1211,7 +1312,7 @@ describe("TradingPanel", () => {
 
     expect(screen.getByTestId("trade-grand-total")).toBeInTheDocument();
     expect(screen.queryByTestId("trade-first-trade-fee")).not.toBeInTheDocument();
-    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prepaid fee")).not.toBeInTheDocument();
   });
 
   it("does not show Score lines before the fee check is current", () => {
@@ -1266,7 +1367,7 @@ describe("TradingPanel", () => {
         tradeSide="Buy"
         tradeSubmitStatus={{
           kind: "info",
-          message: "The first-trade fee top-up was cancelled. The order was not submitted.",
+          message: "The prepaid fee top-up was cancelled. No order was placed.",
           participationScoreHelp: true,
         }}
       />,
@@ -1274,7 +1375,7 @@ describe("TradingPanel", () => {
 
     const status = screen.getByTestId("trade-submit-status");
     expect(
-      within(status).getByRole("button", { name: "About the first-trade fee" }),
+      within(status).getByRole("button", { name: "About the prepaid fee" }),
     ).toBeInTheDocument();
 
     rerender(
@@ -1289,7 +1390,7 @@ describe("TradingPanel", () => {
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).queryByRole("button", {
-        name: "About the first-trade fee",
+        name: "About the prepaid fee",
       }),
     ).not.toBeInTheDocument();
   });
@@ -1319,18 +1420,18 @@ describe("TradingPanel", () => {
     expect(screen.getByTestId("trade-quote-payment")).toHaveTextContent("15.000 sats");
     expect(getFeeBreakdownRow("trade-mint-fee")).toHaveTextContent(/^15\.000 sats$/);
     expect(screen.getByTestId("trade-grand-total")).toHaveTextContent("30.000 sats");
-    expect(screen.getByRole("button", { name: "Buy YES for 50 shares" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Buy 50 YES shares" })).toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.getByText("Mint fee")).toBeVisible();
-    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prepaid fee")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();
   });
 
   it.each([
-    [1, "Buy YES for 1 share"],
-    [2, "Buy YES for 2 shares"],
+    [1, "Buy 1 YES share"],
+    [2, "Buy 2 YES shares"],
   ] as const)("localizes the confirmation share count for %s", (tradeAmount, buttonName) => {
     render(
       <TradingPanel
@@ -1669,7 +1770,7 @@ describe("TradingPanel", () => {
     expect(screen.queryByText("Shares you receive if order fills")).not.toBeInTheDocument();
     expect(screen.queryByText("Market Creator fee (1%)")).not.toBeInTheDocument();
     expect(screen.getByText("Mint fee")).toBeVisible();
-    expect(screen.queryByText("First-trade fee")).not.toBeInTheDocument();
+    expect(screen.queryByText("Prepaid fee")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Gross settlement payout per filled share if this outcome wins"),
     ).not.toBeInTheDocument();
@@ -1843,7 +1944,7 @@ describe("TradingPanel", () => {
     );
 
     expect(screen.getByTestId("fok-preview-error")).toHaveTextContent(
-      "Preview is temporarily rate limited.",
+      "The price could not be checked. Wait a moment and try again.",
     );
     expect(screen.getByTestId("fok-preview-error")).toHaveTextContent("Try again in 17 seconds.");
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
@@ -1916,7 +2017,7 @@ describe("TradingPanel", () => {
     expect(screen.queryByText(/0\.000 sats/)).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
     // The preview box states the refusal; the disabled button keeps its action label.
-    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Buy YES for 50 shares");
+    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Buy 50 YES shares");
     expect(screen.getByTestId("trade-confirm")).not.toHaveTextContent("cannot be filled");
 
     rerender(
@@ -2059,7 +2160,7 @@ describe("TradingPanel", () => {
   it.each([
     ["request_too_large", "This order size exceeds the supported preview limit. Try fewer shares."],
     ["market_unavailable", "This market is not available for trading."],
-    ["temporarily_unavailable", "The market preview is temporarily unavailable."],
+    ["temporarily_unavailable", "The price could not be checked. Wait a moment and try again."],
   ] as const)("explains the %s refusal distinctly", (reason, message) => {
     render(
       <TradingPanel

@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { TrendingUp, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { MarketsViewIcon } from "@/components/futures/MarketsViewIcon";
 
 interface MainNavProps {
   items: Array<{ label: string; href: string; isActive?: boolean }>;
@@ -31,7 +32,7 @@ export function MainNav({ items, onNavigate, searchQuery = "", onSearchChange }:
               : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
           }`}
         >
-          <TrendingUp className="w-4 h-4" />
+          <MarketsViewIcon view={item.href === "/futures" ? "futures" : "predictions"} />
           <span className="hidden sm:inline">{item.label}</span>
         </button>
       ))}

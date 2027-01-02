@@ -103,7 +103,7 @@ describe("public profile card and editor", () => {
         <IdentityProfile profile={{ displayName: "", avatarUrl: null }} status="not-found" />,
         { wrapper: MemoryRouter },
       );
-      expect(screen.getByRole("img", { name: "Anon" })).toHaveAttribute(
+      expect(screen.getByRole("img", { name: "My page" })).toHaveAttribute(
         "src",
         defaultProfileIconSource(own.pubkey),
       );
@@ -126,7 +126,7 @@ describe("public profile card and editor", () => {
     }
   });
 
-  it("shows the own kind 0 name and description without bidi controls", () => {
+  it("shows the own kind 0 name without bidi controls, and no description", () => {
     const rlo = "\u202E";
     render(
       <IdentityProfile
@@ -134,7 +134,6 @@ describe("public profile card and editor", () => {
           ...profile,
           avatarUrl: null,
           displayName: `Aki ${rlo}arumakaN ${"x".repeat(120)}`,
-          bio: `Bitcoin ${rlo}researcher.\nIndependent forecasts.`,
         }}
         status="found"
       />,
@@ -145,8 +144,7 @@ describe("public profile card and editor", () => {
     const name = screen.getByRole("heading", { level: 3 });
     expect(name.textContent).toMatch(/^Aki arumakaN x+…$/);
     expect(Array.from(name.textContent ?? "")).toHaveLength(101);
-    expect(card).toHaveTextContent("Bitcoin researcher. Independent forecasts.");
-    expect(screen.getByText(/^Bitcoin researcher\./)).toHaveAttribute("data-user-content");
+    expect(card.textContent).toBe(name.textContent);
   });
 
   it("discards an idle draft on Cancel and opens fresh metadata next time", async () => {
@@ -216,15 +214,11 @@ describe("public profile card and editor", () => {
   });
 
   it.each(["fetching", "not-found", "unavailable"] as const)(
-    "distinguishes a %s profile read",
+    "shows a note only while the profile is read (%s)",
     (status) => {
       render(<IdentityProfile profile={{ displayName: "", avatarUrl: null }} status={status} />);
-      const messages = {
-        fetching: "Fetching profile",
-        "not-found": "No public profile was found",
-        unavailable: "could not be refreshed",
-      };
-      expect(screen.getByText(new RegExp(messages[status]))).toBeVisible();
+      if (status === "fetching") expect(screen.getByRole("status")).toHaveTextContent("Fetching");
+      else expect(screen.getByTestId("identity-profile")).toHaveTextContent(/^My page$/);
     },
   );
 });

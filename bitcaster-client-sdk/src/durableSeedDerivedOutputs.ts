@@ -1,3 +1,4 @@
+import { deserializeCashuOutput } from './cashuProofAdmission.ts'
 import {
   Amount,
   OutputData,
@@ -200,7 +201,7 @@ export function matchDurableSeedDerivedProofsToPlan<
     byIdentity.set(identity, proof)
   }
   return plan.outputs.map((output) => {
-    const outputData = OutputData.deserialize(output)
+    const outputData = deserializeCashuOutput(output)
     const proof = byIdentity.get(
       outputProofIdentity(
         outputData.blindedMessage.id,
@@ -423,7 +424,7 @@ function decodeSerializedOutput(value: unknown): SerializedOutputData {
     throw new Error('durable seed-derived output plan is invalid')
   }
   try {
-    const canonical = OutputData.serialize(OutputData.deserialize(output))
+    const canonical = OutputData.serialize(deserializeCashuOutput(output))
     if (!serializedOutputMatches(output, canonical)) {
       throw new Error('serialized output is not canonical')
     }

@@ -8,6 +8,7 @@ import { validateDaemonWatchCommand, type DaemonWatchEvent } from '../src/protoc
 
 const BINARY = 'ab'.repeat(32)
 const CATEGORY = 'cd'.repeat(32)
+const NUMERIC = ['1f'.repeat(32), '2f'.repeat(32)]
 
 test('the selection is the engine list at watch start; a bookmark change applies on watch restart', async () => {
   await fixture([BINARY, CATEGORY], async (f) => {
@@ -243,6 +244,36 @@ test('selection-read cancellation and consumer return after selection or snapsho
   })
 })
 
+test('the liked watch leaves numeric markets out with one warning line', async () => {
+  await fixture([NUMERIC[0]!, BINARY, NUMERIC[1]!], async (f) => {
+    const reader = f.liked.watch(f.controller.signal)
+    assert.equal((await reader.next()).value!.event, 'market.liked.selection')
+    assert.deepEqual((await reader.next()).value, {
+      type: 'event',
+      event: 'market.liked.left-out',
+      data: { conditionIds: NUMERIC, warning: 'This watch does not follow numeric markets.' },
+    })
+    assert.equal((await reader.next()).value!.event, 'market.connection')
+    const snapshot = (await reader.next()).value!
+    assert.equal((snapshot.data as { conditionId: string }).conditionId, BINARY)
+    assert.deepEqual([...f.owners.values()], [[`${BINARY}-YES`, `${BINARY}-NO`]])
+    f.marketWatch.invalidate(NUMERIC[0]!)
+    f.marketWatch.invalidate(BINARY)
+    const next = (await reader.next()).value!
+    assert.equal((next.data as { conditionId: string }).conditionId, BINARY)
+    await reader.return()
+  })
+  // With numeric markets only, the watch ends. It does not wait for events that never come.
+  await fixture([...NUMERIC], async (f) => {
+    const reader = f.liked.watch(f.controller.signal)
+    await reader.next()
+    assert.equal((await reader.next()).value!.event, 'market.liked.left-out')
+    assert.equal((await reader.next()).done, true)
+    assert.equal(f.owners.size, 0)
+    assert.equal(f.calls.length, 2)
+  })
+})
+
 test('typed watch selector accepts liked only and rejects mixed, false, or unknown selector fields', () => {
   assert.deepEqual(
     validateDaemonWatchCommand({ method: 'market.watch', params: { liked: true } }),
@@ -298,6 +329,7 @@ async function fixture(
       calls.push(url.pathname + url.search)
       if (url.pathname.endsWith('/registration'))
         return Response.json({
+          ...(NUMERIC.includes(url.pathname.split('/').at(-2)!) && { numeric: { feed: 'usd1' } }),
           conditionId: url.pathname.split('/').at(-2),
           outcomes: ['YES', 'NO'],
           baseAsset: 'sat',

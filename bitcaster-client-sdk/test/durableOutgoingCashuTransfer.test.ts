@@ -547,7 +547,7 @@ test('reclaim ignores a caller opting in to partly spent receive settlement', as
   let restores = 0
   const walletReceive = {
     operationId: operation.operationId,
-    allowPartlySpent: true,
+    settle: 'reclaim' as const,
     store: {
       loadOperation: async () => ({ operation, state: 'prepared' as const, result: null }),
       persistCompletedResult: async () => assert.fail('unexpected persistence'),

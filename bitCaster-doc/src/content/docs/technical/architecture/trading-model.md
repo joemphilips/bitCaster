@@ -7,7 +7,7 @@ sidebar:
 
 # Trading Model
 
-bitCaster uses a central limit order book (CLOB). Liquidity-provider quotes
+This page covers markets with a central limit order book (CLOB). For direct fills, see [Numeric trading](/technical/reference/numeric-trading/). Liquidity-provider quotes
 rest on the book. Public orders take available liquidity within their price
 limit. Amounts use msat internally. The UI displays sats.
 
@@ -153,7 +153,7 @@ Zero, pending, unavailable, and changed-fee states remain explicit.
 Current fee consent is required before confirmation.
 
 The UI displays amounts in sats: 100 msat is 0.1 sats. The sats subtotal includes
-mint fees in sats and any **First-trade fee** for a Participation Score purchase
+mint fees in sats and any **Prepaid fee** for a Participation Score purchase
 at confirmation. Buy adds this subtotal to the quote. Sell shows gross proceeds
 and subtracts this subtotal to get net proceeds.
 Unused fee headroom is not a paid fee. If fee
@@ -225,8 +225,8 @@ engine can prove from the mint's answers that the output belongs to one order,
 it removes that order and any order accepted after it from the settlement, and
 it submits the remaining orders once more. If no order remains, or the
 remaining orders cannot settle, the whole settlement fails. It charges the owner of the removed
-order `reused-output-penalty-v1`: 100 Score once for that settlement. The
-balance can become negative. An order that fails only because it was in the
+order a penalty once for that settlement: 100 Score, or the Score deposit of a
+Futures order. The balance can become negative. An order that fails only because it was in the
 same settlement pays nothing. The engine never charges its own bot. The
 penalty changes Score only. It does not take funds: a removed order follows
 the normal refund path after its authorization expires.
@@ -241,19 +241,24 @@ penalty has the kind `reused-output-penalty`. The CLI reads them with
 `bitcaster-cli order settlement-failure <market-id> <order-id>` and
 `bitcaster-cli score history`.
 
-If Score is insufficient, the daemon submits a payment and waits for its
-delivery state to become `credited` before it prepares the order capability.
+Outside a roll, if Score is insufficient, the daemon submits a payment.
+It waits for the delivery state to become `credited` before it submits the order.
 Retries use the same delivery identity. Credit can be delayed after the mint
 receives the payment. If the bounded wait ends, the payment remains available
 for recovery. A pending delivery does not prove that the payment failed.
 
-For an order with tariff `T` and Score balance `B`, buy nothing if Score is
-disabled or `B >= T`. Otherwise buy `max(T - B, 20 - B)` Score. One purchase
-fills the balance to 20 Score, enough for about 10 orders at 2 Score each.
+Let `T` be the tariff, `B` the Score balance and `R` the required balance.
+For ordinary orders, `R = T`. For Futures, `R = T + D`, where the Score deposit `D` is
+2.5 Score for each share, rounded up, and at least 100 Score.
+The Score deposit covers a possible penalty. Only the tariff is charged.
+Each Futures order needs its own Score deposit until its settlement ends. If the
+balance does not cover all of them, the client waits and sends the order again.
+Buy nothing if Score is disabled or `B >= R`. Otherwise, buy `R + 20 - B`
+Score for Futures or `max(T - B, 20 - B)` Score for ordinary orders.
 If the wallet cannot pay the purchase, the app asks for a top-up.
 
-The app limits the purchase to the confirmed first-trade fee. If the preview
-cannot read Score, this limit is zero. If the shortfall `T - B` exceeds the
+The app limits the purchase to the confirmed prepaid fee. If the preview
+cannot read Score, this limit is zero. If the shortfall `R - B` exceeds the
 limit, the app requests confirmation again before payment.
 Without a reviewed amount, the app buys only the shortfall.
 A delivery that has started keeps its ID and amount.

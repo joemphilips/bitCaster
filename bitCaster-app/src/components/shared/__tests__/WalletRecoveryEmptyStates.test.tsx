@@ -161,7 +161,6 @@ function portfolioProps(overrides: Partial<PortfolioProps> = {}): PortfolioProps
     walletState: "ready",
     baseCurrency: "BTC",
     selectedTimeRange: "ALL",
-    profile: { displayName: "Anonymous", avatarUrl: null, bio: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats,
     positions: [],
@@ -534,7 +533,7 @@ describe("empty states during the wallet recovery", () => {
     expect(screen.getByTestId("trade-outcome-yes")).toBeDisabled();
     // The status row states the recovery. The disabled button keeps its action label.
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
-    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell YES for 2 shares");
+    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell 2 YES shares");
     expect(statusRow()).toHaveAttribute("data-state", "pending");
     expect(within(statusRow()).getByRole("status")).toHaveTextContent("Recovering wallet…");
   });
@@ -545,9 +544,42 @@ describe("empty states during the wallet recovery", () => {
     renderSell();
 
     expect(screen.getByTestId("trade-confirm")).toBeDisabled();
-    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell YES for 2 shares");
+    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell 2 YES shares");
     expect(screen.getAllByText("Checking wallet…")).toHaveLength(1);
     expect(statusRow()).toHaveAttribute("data-state", "checking");
+  });
+
+  it("names the sats of a Futures sale on the button while the recovery runs", () => {
+    restore.status = PENDING;
+    const futures = {
+      ...market,
+      divisibility: 1_000_000,
+      type: "numeric",
+      facts: { feed: "usd1", slot: "n10", unit: "msats/USD", precision: 0 },
+      loBound: 900_000,
+      hiBound: 1_100_000,
+      stepsPerSat: 1_000,
+      index: 1_000_000,
+      quote: { hi: 496_000, lo: 242_500 },
+      end: null,
+      result: null,
+      outcomes: ["HI", "LO"].map((label) => ({ id: label, label, odds: null })),
+    } as unknown as Parameters<typeof TradingPanel>[0]["market"];
+
+    render(
+      <TradingPanel
+        market={futures}
+        tradeSide="Sell"
+        tradeSelection={{ side: "hi" }}
+        tradeAmount={2}
+        tradePreview={null}
+        sellHoldings={emptyHoldings}
+      />,
+    );
+
+    // Two shares at 496 sats. A Futures button names no shares.
+    expect(screen.getByTestId("trade-confirm")).toBeDisabled();
+    expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell Long for 992 sats");
   });
 
   it("names unavailable holdings in the Sell panel after the recovery failed", () => {
@@ -597,7 +629,7 @@ describe("empty states during the wallet recovery", () => {
       expect(screen.queryByTestId("sell-holding-status")).not.toBeInTheDocument();
       expect(screen.getByTestId("trade-outcome-yes")).toBeDisabled();
       expect(screen.getByTestId("trade-confirm")).toBeDisabled();
-      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell YES for 2 shares");
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell 2 YES shares");
       expect(statusRow()).toHaveAttribute("data-state", "complete");
     });
 
@@ -649,7 +681,9 @@ describe("the wallet recovery status row", () => {
 
     const rows = screen.getAllByTestId("wallet-recovery-status");
     expect(rows).toHaveLength(1);
-    const tabs = screen.getByRole("tab", { name: "Positions" }).closest("div.rounded-xl")!;
+    const tabs = screen
+      .getByRole("tab", { name: "Positions" })
+      .closest('[data-testid="portfolio-tabs"]')!;
     expect(rows[0]!.nextElementSibling).toBe(tabs);
     expect(rows[0]).toHaveAttribute("data-state", "checking");
     expect(within(rows[0]!).getByRole("status")).toHaveTextContent("Checking wallet…");
@@ -802,7 +836,9 @@ describe("the wallet recovery status row", () => {
     );
 
     expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.queryByText(/could not get the value of your positions/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Could not load the current value of the tokens you hold/),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the Japanese row text", async () => {

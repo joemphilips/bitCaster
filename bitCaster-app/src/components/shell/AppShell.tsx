@@ -1,20 +1,24 @@
-import { Link } from "react-router";
-import { nip19 } from "nostr-tools";
 import { useEffect, useRef, useState } from "react";
-import { TrendingUp, Search, User, Sparkles, ExternalLink } from "lucide-react";
+import { Plus, Search, TrendingUp, User } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { LANGUAGES } from "@/i18n";
 import { MainNav } from "./MainNav";
-import { DOCS_URL, UserMenu } from "./UserMenu";
+import { MobileNavItem } from "./MobileNavItem";
+import { UserMenu } from "./UserMenu";
 import { NotificationBell } from "./NotificationBell";
+import { SearchOverlay } from "./SearchOverlay";
 import { BitCasterLogo } from "./BitCasterLogo";
-import { EnvironmentLink } from "./EnvironmentLink";
-import { InlineAmount } from "@/components/shared/InlineAmount";
 import { DefaultProfileIcon } from "@/components/shared/DefaultProfileIcon";
+
+/** The page on which a user starts a new market. */
+const CREATE_MARKET_PATH = "/creator/new";
 
 export interface AppShellProps {
   children: React.ReactNode;
   navigationItems: Array<{ label: string; href: string; isActive?: boolean }>;
+  /** The page is My page. The phone bar marks it. */
+  onPortfolio?: boolean;
+  /** The page has its own top row and its own actions. A phone shows no logo row and no bar. */
+  immersive?: boolean;
   user?: {
     name: string;
     avatarUrl?: string;
@@ -24,13 +28,13 @@ export interface AppShellProps {
   };
   /** A Nostr signer is connected. The account item offers no log in. */
   isLoggedIn: boolean;
-  /** This browser holds a seed or a signer. The menu offers log out, also without a signer. */
+  /** This browser holds a seed or a signer. The desktop menu offers log out, also without a signer. */
   hasAccount?: boolean;
   /** The log in item of an account that lost its signer. */
   loginLabel?: string;
   onNavigate?: (href: string) => void;
   onLogin?: () => void;
-  /** Receives the control that opened the menu, so focus can return to it after a dialog. */
+  /** Receives the control that opened the desktop menu, so focus can return to it after a dialog. */
   onLogout?: (returnFocusTo: HTMLElement | null) => void;
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
@@ -40,6 +44,8 @@ export interface AppShellProps {
 export function AppShell({
   children,
   navigationItems,
+  onPortfolio = false,
+  immersive = false,
   user,
   isLoggedIn,
   hasAccount = isLoggedIn,
@@ -51,7 +57,7 @@ export function AppShell({
   onSearchChange,
   onCreateClick,
 }: AppShellProps) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   // BrowserRouter commits navigation in a transition, so the URL value of a
   // keystroke can commit after the user typed more characters. Keep one
   // shared draft. A URL value that this box wrote must not replace newer
@@ -60,11 +66,7 @@ export function AppShell({
   const lastUrlSearchQuery = useRef(searchQuery);
   const uncommittedSearchWrites = useRef<string[]>([]);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
-  const [mobileUserMenuOpen, setMobileUserMenuOpen] = useState(false);
-  const mobileUserTabRef = useRef<HTMLButtonElement>(null);
   const [failedAvatar, setFailedAvatar] = useState<string>();
-  const own = user?.pubkey ? `/user/${nip19.npubEncode(user.pubkey)}` : undefined;
-  const Profile = own ? Link : "div";
   const avatarUrl =
     !user?.avatarLoading && user?.avatarUrl !== failedAvatar ? user?.avatarUrl : undefined;
 
@@ -109,6 +111,16 @@ export function AppShell({
               onSearchChange={handleSearchChange}
             />
 
+            <button
+              type="button"
+              aria-label={t("nav.newMarket")}
+              title={t("nav.newMarket")}
+              onClick={() => onNavigate?.(CREATE_MARKET_PATH)}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white transition-colors hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
+            >
+              <Plus className="h-5 w-5" aria-hidden="true" />
+            </button>
+
             {/* Notification Bell */}
             <NotificationBell onNavigate={onNavigate} />
 
@@ -130,7 +142,9 @@ export function AppShell({
       </header>
 
       {/* Mobile Top Header - Logo Only */}
-      <header className="sticky top-0 z-50 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 md:hidden">
+      <header
+        className={`sticky top-0 z-50 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 md:hidden ${immersive ? "hidden" : ""}`}
+      >
         <div className="px-4 h-14 flex items-center justify-center">
           <button onClick={() => onNavigate?.("/")} className="flex-shrink-0">
             <h1 className="flex items-center text-slate-900 dark:text-white">
@@ -143,247 +157,77 @@ export function AppShell({
       {/* Main Content */}
       <main
         tabIndex={-1}
-        className="relative focus:outline-none pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0"
+        className="relative focus:outline-none pb-[calc(var(--shell-nav-space)+1rem)] md:pb-0"
       >
         {children}
       </main>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-50 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 pb-[env(safe-area-inset-bottom)] md:hidden">
-        <div className="grid grid-cols-5 h-16">
-          {/* Markets */}
-          <button
+      {/* Floating navigation of a phone */}
+      <nav
+        data-testid="mobile-nav"
+        className={`fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 mx-auto h-14 max-w-md md:hidden ${immersive ? "hidden" : ""}`}
+      >
+        {/* A blur on the nav itself would hold the fixed notification panel inside the nav. */}
+        <div className="absolute inset-0 -z-10 rounded-full border border-slate-900/10 bg-white/70 shadow-lg backdrop-blur-lg dark:border-white/15 dark:bg-slate-900/60" />
+        <div className="grid h-full grid-cols-5 p-1">
+          <MobileNavItem
+            label={t("nav.markets")}
+            active={navigationItems.some((item) => item.isActive)}
             onClick={() => onNavigate?.("/markets")}
-            className={`flex flex-col items-center justify-start gap-1 pt-1.5 transition-colors ${
-              navigationItems.find((item) => item.href === "/markets")?.isActive
-                ? "text-blue-400"
-                : "text-slate-500 dark:text-slate-400"
-            }`}
           >
-            <TrendingUp className="w-5 h-5" />
-            <span className="text-xs font-medium">{t("nav.markets")}</span>
-          </button>
-
-          {/* Search */}
-          <button
+            <TrendingUp className="h-6 w-6" />
+          </MobileNavItem>
+          <MobileNavItem
+            label={t("nav.search")}
             onClick={() => setMobileSearchOpen(!mobileSearchOpen)}
-            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
           >
-            <Search className="w-5 h-5" />
-            <span className="text-xs font-medium">{t("nav.search")}</span>
-          </button>
-
-          {/* Notifications */}
+            <Search className="h-6 w-6" />
+          </MobileNavItem>
+          <MobileNavItem
+            primary
+            label={t("nav.newMarket")}
+            onClick={() => onNavigate?.(CREATE_MARKET_PATH)}
+          >
+            <Plus className="h-6 w-6" />
+          </MobileNavItem>
           <NotificationBell onNavigate={onNavigate} variant="mobile" />
-
-          {/* Creator */}
-          <button
-            onClick={onCreateClick}
-            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
-          >
-            <Sparkles className="w-5 h-5" />
-            <span className="text-xs font-medium">{t("nav.creator")}</span>
-          </button>
-
-          {/* User → Open mobile menu */}
-          <button
-            ref={mobileUserTabRef}
-            onClick={() => setMobileUserMenuOpen(true)}
-            className="flex flex-col items-center justify-start gap-1 pt-1.5 text-slate-500 dark:text-slate-400 transition-colors"
+          {/* No menu on a phone: the avatar opens My page, and its gear opens the settings. */}
+          <MobileNavItem
+            label={t("nav.myPage")}
+            active={onPortfolio}
+            onClick={() => onNavigate?.("/portfolio")}
           >
             {avatarUrl ? (
               <img
                 src={avatarUrl}
-                alt={user?.name || t("nav.user")}
-                className="w-5 h-5 rounded-full"
+                alt={user?.name || t("nav.myPage")}
+                className="h-7 w-7 rounded-full"
                 onError={() => setFailedAvatar(avatarUrl)}
               />
             ) : user?.pubkey ? (
               <DefaultProfileIcon
                 loading={user.avatarLoading}
                 pubkey={user.pubkey}
-                alt={user.name || t("nav.user")}
-                className="w-5 h-5 rounded-full"
+                alt={user.name || t("nav.myPage")}
+                className="h-7 w-7 rounded-full"
               />
             ) : (
-              <User className="w-5 h-5" />
+              <User className="h-6 w-6" />
             )}
-            <span className="text-xs font-medium">{t("nav.user")}</span>
-          </button>
+          </MobileNavItem>
         </div>
       </nav>
 
-      {/* Mobile Search Overlay */}
+      {/* The search of a phone. The list of the markets below it shows the results. */}
       {mobileSearchOpen && (
-        <div className="fixed inset-0 z-[60] bg-white dark:bg-slate-900 md:hidden">
-          <div className="p-4">
-            <div className="flex items-center gap-2 mb-4">
-              <button
-                onClick={() => setMobileSearchOpen(false)}
-                className="text-slate-500 dark:text-slate-400"
-              >
-                {t("common.cancel")}
-              </button>
-            </div>
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-slate-400" />
-              <input
-                type="text"
-                placeholder={t("nav.searchMarkets")}
-                autoFocus
-                value={searchDraft}
-                onChange={(e) => handleSearchChange(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-base text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Mobile User Menu Overlay */}
-      {mobileUserMenuOpen && user && (
-        <div className="fixed inset-0 z-[60] bg-black/50 md:hidden">
-          <div className="absolute inset-0" onClick={() => setMobileUserMenuOpen(false)} />
-          <div className="absolute bottom-0 left-0 right-0 bg-white dark:bg-slate-900 rounded-t-xl p-6 space-y-4 max-h-dvh overflow-y-auto">
-            {/* User Info */}
-            <Profile
-              to={own!}
-              onClick={() => setMobileUserMenuOpen(false)}
-              aria-label={own ? t("nav.myPage") : undefined}
-              className="flex items-center gap-3 pb-4 border-b border-slate-200 dark:border-slate-700"
-            >
-              <div className="w-12 h-12 shrink-0 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center">
-                {avatarUrl ? (
-                  <img
-                    src={avatarUrl}
-                    alt={user.name}
-                    className="w-12 h-12 rounded-full"
-                    onError={() => setFailedAvatar(avatarUrl)}
-                  />
-                ) : user.pubkey ? (
-                  <DefaultProfileIcon
-                    loading={user.avatarLoading}
-                    pubkey={user.pubkey}
-                    alt={user.name}
-                    className="w-12 h-12 rounded-full"
-                  />
-                ) : (
-                  <User className="w-6 h-6 text-slate-400" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <div
-                  data-testid="mobile-user-menu-name"
-                  className="truncate font-medium text-slate-900 dark:text-slate-100"
-                >
-                  {user.name}
-                </div>
-                <div className="text-sm text-amber-400 font-mono">
-                  {/* Null: the wallet recovery has not settled the balance. */}
-                  {isLoggedIn && user.balance === undefined ? (
-                    t("nav.noWallet")
-                  ) : user.balance === null ? (
-                    "—"
-                  ) : (
-                    <InlineAmount amountSubunits={user.balance ?? 0} baseAsset="sat" />
-                  )}
-                </div>
-              </div>
-              {own && <span className="ml-auto shrink-0">{t("nav.myPage")}</span>}
-            </Profile>
-
-            {/* Menu Items */}
-            <button
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
-              onClick={() => {
-                setMobileUserMenuOpen(false);
-                onCreateClick?.();
-              }}
-            >
-              {t("nav.creator")}
-            </button>
-            <button
-              onClick={() => {
-                setMobileUserMenuOpen(false);
-                onNavigate?.("/portfolio");
-              }}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
-            >
-              {t("nav.portfolio")}
-            </button>
-            <button
-              onClick={() => {
-                setMobileUserMenuOpen(false);
-                onNavigate?.("/settings");
-              }}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
-            >
-              {t("nav.settings")}
-            </button>
-
-            <EnvironmentLink
-              onClick={() => setMobileUserMenuOpen(false)}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
-            />
-
-            {/* Language selector */}
-            <div className="py-2 border-t border-slate-200 dark:border-slate-700">
-              <div className="px-3 pb-2 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                {t("nav.language")}
-              </div>
-              <div className="flex gap-2 px-3">
-                {LANGUAGES.map((lang) => (
-                  <button
-                    key={lang.code}
-                    onClick={() => i18n.changeLanguage(lang.code)}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${
-                      i18n.language === lang.code
-                        ? "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-medium"
-                        : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    }`}
-                  >
-                    <span>{lang.flag}</span>
-                    <span>{lang.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <a
-              href={DOCS_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => setMobileUserMenuOpen(false)}
-              className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3 flex items-center gap-2"
-            >
-              <span>{t("nav.docs")}</span>
-              <ExternalLink className="w-4 h-4 ml-auto" aria-hidden="true" />
-            </a>
-
-            {!isLoggedIn && (
-              <button
-                onClick={() => {
-                  setMobileUserMenuOpen(false);
-                  onLogin?.();
-                }}
-                className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
-              >
-                {loginLabel ?? t("nav.login")}
-              </button>
-            )}
-            {(isLoggedIn || hasAccount) && (
-              <button
-                onClick={() => {
-                  setMobileUserMenuOpen(false);
-                  onLogout?.(mobileUserTabRef.current);
-                }}
-                className="w-full py-3 text-left text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg px-3"
-              >
-                {t("nav.logout")}
-              </button>
-            )}
-          </div>
-        </div>
+        <SearchOverlay
+          query={searchDraft}
+          onQueryChange={handleSearchChange}
+          onClose={() => setMobileSearchOpen(false)}
+          listShown={navigationItems.some((item) => item.isActive)}
+          onShowList={() => onNavigate?.("/markets")}
+          hidden={immersive}
+        />
       )}
     </div>
   );

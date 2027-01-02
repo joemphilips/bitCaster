@@ -8,7 +8,8 @@ import {
   type Proof,
 } from '@cashu/cashu-ts'
 import { hexToBytes } from '@noble/hashes/utils.js'
-import { requireValidCashuProofs } from './cashuProofAdmission.ts'
+import { checked, exactKey, remember } from './cashuVerificationCache.ts'
+import { deserializeCashuOutput, requireValidCashuProofs } from './cashuProofAdmission.ts'
 import { getActiveRegularKeyset, getVerifiedRegularKeyset, type RedeemWallet } from './ctfRedeem.ts'
 import {
   decodeCanonicalMintOrigin,
@@ -39,6 +40,7 @@ import {
 } from './speculativeCounterTranscript.ts'
 
 export interface FunderShareScope {
+  readonly page?: number
   readonly walletId: WalletId
   readonly accountSubject: string
   readonly mintUrl: string
@@ -94,11 +96,32 @@ export interface FunderShareCashOutInput {
   readonly engine: Pick<BitcasterEngineClient, 'requestFunderSharePayment'>
 }
 
+type NumericPageInput = Omit<FunderShareCashOutInput, 'engine'> & {
+  page: number
+  plans: readonly DurableFunderShareOperation[]
+  engine: Pick<BitcasterEngineClient, 'getNumericAllocation' | 'returnNumericAllocation'>
+}
+
+export function shareOutputs({ preview }: DurableFunderShareOperation) {
+  return preview.plan.outputs.map(({ blindedMessage: { id, B_, amount } }) => ({
+    amount: Number(amount),
+    id,
+    B_,
+  }))
+}
+
 /** One explicit user action. No background dispatch, including during recovery. */
-export async function cashOutFunderShare(
+export function cashOutFunderShare(
   input: FunderShareCashOutInput,
-): Promise<FunderShareCashOutResult> {
-  const { mintUrl, conditionId, accountSubject, amountMsat, store, mint, engine } = input
+): Promise<FunderShareCashOutResult>
+export function cashOutFunderShare(
+  input: NumericPageInput,
+): Promise<number | 'paid-elsewhere' | 'pending'>
+export async function cashOutFunderShare(
+  input: FunderShareCashOutInput | NumericPageInput,
+): Promise<FunderShareCashOutResult | number> {
+  const { mintUrl, conditionId, accountSubject, amountMsat, store, mint } = input
+  const numeric = 'page' in input ? { page: input.page } : {}
   if (
     !(input.seed instanceof Uint8Array) ||
     input.seed.length !== 64 ||
@@ -109,8 +132,9 @@ export async function cashOutFunderShare(
     throw new Error('Invalid funder share wallet or amount')
   const seed = new Uint8Array(input.seed)
   const walletId = deriveDurableCustodyWalletId(seed)
-  const scope = { walletId, mintUrl, accountSubject, conditionId }
-  const snapshot = await store.load(scope)
+  const scope = { walletId, mintUrl, accountSubject, conditionId, ...numeric }
+  const snapshot =
+    'page' in input ? { state: 'open' as const, plans: input.plans } : await store.load(scope)
   if (snapshot.state === 'paid' || snapshot.state === 'paid-elsewhere') return snapshot.state
   const plans: DurableFunderShareOperation[] = []
   const verifiedKeys = new Map<string, MintKeys>()
@@ -131,7 +155,8 @@ export async function cashOutFunderShare(
       op.preview.accountSubject !== accountSubject ||
       op.preview.walletId !== walletId ||
       op.preview.conditionId !== conditionId ||
-      op.preview.amountMsat !== amountMsat
+      op.preview.page !== numeric.page ||
+      (numeric.page === undefined && op.preview.amountMsat !== amountMsat)
     )
       throw new Error('Funder share scope or amount changed')
     const { outputs, counterStart, keysetId } = op.preview.plan
@@ -148,7 +173,7 @@ export async function cashOutFunderShare(
     remember(op)
   }
 
-  async function append() {
+  async function append(amountMsat: number) {
     const keyset = await getActiveRegularKeyset({ mint }, 'msat')
     verifiedKeys.set(keyset.id, keyset)
     const amounts = splitAmount(amountMsat, keyset.keys).map(amountToNumber)
@@ -165,6 +190,7 @@ export async function cashOutFunderShare(
       conditionId,
       accountSubject,
       amountMsat,
+      ...numeric,
       plan,
     })
     const previousId = plans.at(-1)?.operationId ?? null
@@ -173,16 +199,30 @@ export async function cashOutFunderShare(
     return op
   }
 
-  let current = plans.at(-1) ?? (await append())
+  let current = plans.at(-1) ?? (await append(amountMsat))
+  let retriedPage = false
   for (let attempt = 0; ; attempt++) {
-    const outputs = current.preview.plan.outputs.map(({ blindedMessage: { id, B_, amount } }) => ({
-      amount: Number(amount),
-      id,
-      B_,
-    }))
+    const outputs = shareOutputs(current)
     let result: FunderSharePaymentResult
     try {
-      result = await engine.requestFunderSharePayment(conditionId, { outputs })
+      if ('page' in input) {
+        const { engine, page } = input
+        const answer = await engine.returnNumericAllocation(conditionId, { page, outputs })
+        if (answer.state === 'allocation') return 'pending'
+        if (answer.state === 'conflict') {
+          if (answer.code === 'allocation-wrong-page' && !retriedPage) {
+            retriedPage = true
+            continue
+          }
+          if (answer.code !== 'allocation-new-outputs-required' || attempt > 0) return 'pending'
+          const next = await engine.getNumericAllocation(conditionId)
+          if (next?.state !== 'returning' || next.page !== page || !next.amountMsat)
+            return 'pending'
+          current = await append(next.amountMsat)
+          continue
+        }
+        result = answer
+      } else result = await input.engine.requestFunderSharePayment(conditionId, { outputs })
     } catch (error) {
       if (
         error instanceof EngineFetchError ||
@@ -194,11 +234,11 @@ export async function cashOutFunderShare(
       if (!(error instanceof EngineClientError)) throw error
       // A gateway error can hide a payment that the engine made.
       if (error.status >= 500 || error.status === 429) return 'pending'
-      if (error.status !== 409) throw error
+      if (error.status !== 409 || numeric.page !== undefined) throw error
       switch (error.code) {
         case 'funder-share-new-outputs-required':
           if (attempt > 0) return 'pending'
-          current = await append()
+          current = await append(amountMsat)
           continue
         case 'funder-share-not-final':
         case 'funder-share-nothing-payable':
@@ -212,14 +252,14 @@ export async function cashOutFunderShare(
     if (result.state === 'pending') return 'pending'
     if (result.state !== 'paid') throw new Error('Unexpected funder share payment result')
     const response = result.response
-    assertFunderSharePayment(response, conditionId)
+    assertFunderSharePayment(response, conditionId, numeric.page)
     const completion = await verifyPayment(
       response,
       plans,
       async (id) => verifiedKeys.get(id) ?? getVerifiedRegularKeyset({ mint }, 'msat', id),
     )
     await store.close(scope, plans, completion)
-    return completion.state
+    return 'page' in input && completion.state === 'paid' ? response.amountMsat : completion.state
   }
 }
 
@@ -244,17 +284,20 @@ async function verifyPayment(
     // Another client of this seed can share some of the blinded messages with a stored plan.
     // The engine pays an account once, so valid signatures end the plans without a credit.
     for (const { amount, B_, C_, dleq } of outputs) {
-      const proof = { e: hexToBytes(dleq.e), s: hexToBytes(dleq.s) }
-      if (
-        !verifyDLEQProof(proof, pointFromHex(B_), pointFromHex(C_), pointFromHex(keys.keys[amount]))
-      )
+      const { e, s } = dleq
+      const mint = keys.keys[amount]
+      const key = exactKey('blind', id, String(amount), B_, C_, e, s, mint)
+      if (checked.has(key)) continue
+      const proof = { e: hexToBytes(e), s: hexToBytes(s) }
+      if (!verifyDLEQProof(proof, pointFromHex(B_), pointFromHex(C_), pointFromHex(mint)))
         throw new Error('Invalid foreign funder share DLEQ')
+      remember(key, true)
     }
     return { state: 'paid-elsewhere' }
   }
   const { plan } = winner.preview
   const proofs = plan.outputs.map((stored) => {
-    const output = OutputData.deserialize(stored)
+    const output = deserializeCashuOutput(stored)
     const signature = paid.get(output.blindedMessage.B_)!
     // toProof verifies the required DLEQ and binds both denomination and keyset.
     return output.toProof({ ...signature, amount: Amount.from(signature.amount) }, keys)

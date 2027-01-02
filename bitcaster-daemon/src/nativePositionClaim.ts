@@ -1,11 +1,12 @@
 import { createSpeculativeRedeemPreparation } from './speculativeRedeemPreparation.ts'
 import { creditedProofAmountMsat, writeNativeCompletedActivity } from './nativeCompletedActivity.ts'
-import type { Proof } from '@cashu/cashu-ts'
+import { Keyset, type Proof } from '@cashu/cashu-ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import {
   buildKeysetRedeemOperationId,
   canonicalProofOperationMintIdentity,
+  UneconomicCtfRedeemError,
   type RedeemWallet,
 } from '@bitcaster-market/client-sdk/ctfRedeem'
 import { deriveDurableCustodyOperationId } from '@bitcaster-market/client-sdk/durableCustody'
@@ -22,6 +23,7 @@ import {
   readCustodyRedeemOperation,
   type CustodyRedeemPurpose,
 } from './custodyRedeemOperation.ts'
+import type { CtfNumericResult } from '@bitcaster-market/client-sdk/ctfNumericPayout'
 import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
 import type { DaemonProfile } from './profile.ts'
 import type { CustodyScopeFence } from './profileFencing.ts'
@@ -78,13 +80,21 @@ export async function claimDaemonPosition(
   if (result.legs.some((leg) => leg.state === 'pending')) return result
   const asset = positionAsset(position)
   let authority: Awaited<ReturnType<typeof readDaemonPositionClaimResult>> | undefined
+  /** The last proof of the last page that pays nothing. The next page starts after it. */
+  let after: StoredProofRecord['proof'] | undefined
+  let uneconomic: UneconomicCtfRedeemError | undefined
   while (true) {
     const records = await readPositionClaimProofPageFenced({
       mintUrl: input.profile.mintUrl,
       asset,
       mutation: mutation(input),
+      after,
     })
-    if (records.length === 0) return result
+    if (records.length === 0) {
+      // A claim in which no page pays keeps its refusal.
+      if (uneconomic !== undefined && result.legs.length === 0) throw uneconomic
+      return result
+    }
     // Read before the first new operation. Without a mint record the claim saves nothing.
     authority ??= await readDaemonPositionClaimResult({ ...input, ...position })
     const proofs = records.map(({ proof }) => normalizeProof(proof))
@@ -99,22 +109,36 @@ export async function claimDaemonPosition(
       retainedOperationKey,
       binding: { kind: 'wallet', activityId: retainedOperationKey, stage: 'ctf-redeem' },
     })
-    const leg = await redeemNativePositionClaimLeg(input, {
-      operationId,
-      mintUrl: input.profile.mintUrl,
-      inputs: proofs,
-      metadata: {
-        ...position,
-        outcomeSetId: position.outcomeCollection,
-        outcomeKeysetId: proofs[0]!.id,
-        outcome: authority.resolvedOutcome,
-        // The mint redeems by its recorded result. The verified context proves a losing leg.
-        oracleWitness: '',
-        ...(authority.evidence.status === 'verified'
-          ? { oracleResolutionContext: authority.evidence.context }
-          : {}),
-      },
-    })
+    let leg: WalletClaimPositionResult['legs'][number]
+    try {
+      leg = await redeemNativePositionClaimLeg(input, {
+        operationId,
+        mintUrl: input.profile.mintUrl,
+        inputs: proofs,
+        metadata: {
+          ...position,
+          outcomeSetId: position.outcomeCollection,
+          outcomeKeysetId: proofs[0]!.id,
+          outcome: authority.resolvedOutcome,
+          // The mint redeems by its recorded result. The verified context proves a losing leg.
+          oracleWitness: '',
+          ...(authority.evidence?.status === 'verified'
+            ? { oracleResolutionContext: authority.evidence.context }
+            : {}),
+          ...(authority.numericResult === undefined
+            ? {}
+            : { numericResult: authority.numericResult }),
+        },
+      })
+    } catch (error) {
+      if (!(error instanceof UneconomicCtfRedeemError)) throw error
+      // This page saved nothing and its proofs stay. The other pages can still pay.
+      uneconomic ??= error
+      after = records.at(-1)!.proof
+      result.retainedAmountSubunits =
+        (result.retainedAmountSubunits ?? 0) + error.grossInputSubunits
+      continue
+    }
     result.legs.push(leg)
     if (leg.state === 'pending') return result
   }
@@ -202,24 +226,27 @@ export async function redeemNativePositionClaimLeg(
     preparation,
     positionClaimPurpose(operation.operationId, asset),
   )
-  await store.getProofOperation(operation.operationId)
+  const saved = await store.getProofOperation(operation.operationId)
   try {
     const resolution = operation.metadata.oracleResolutionContext as
       | ConditionOracleResolutionContext
       | undefined
+    const readKeyset = () =>
+      readNativePositionClaimInputKeyset(
+        input.profile.mintUrl,
+        asset,
+        operation.metadata.outcomeKeysetId as string,
+        wallet,
+      )
+    // The keyset ID proves the input fee before the fee can refuse a new leg. The redeem
+    // reads the same answer of the mint through this wallet.
+    const keyset = saved === null ? await readKeyset() : undefined
     const oracleInputKeysets =
       resolution === undefined
         ? undefined
         : ((operation.metadata.oracleInputKeysets as
             | readonly DurableCustodyMintKeysetAuthority[]
-            | undefined) ?? [
-            await readNativePositionClaimInputKeyset(
-              input.profile.mintUrl,
-              asset,
-              operation.metadata.outcomeKeysetId as string,
-              wallet,
-            ),
-          ])
+            | undefined) ?? [keyset ?? (await readKeyset())])
     const result = await preparation.run({
       mintUrl: operation.mintUrl,
       operationId: operation.operationId,
@@ -232,6 +259,7 @@ export async function redeemNativePositionClaimLeg(
       oracleWitness: operation.metadata.oracleWitness as string,
       oracleResolutionContext: resolution,
       oracleInputKeysets,
+      numericResult: operation.metadata.numericResult as CtfNumericResult | undefined,
       unit: 'msat',
       proofs: operation.inputs.map(normalizeProof),
       restoreOutputGroups: input.walletDependencies?.restoreOutputGroups ?? restoreOutputGroups,
@@ -267,6 +295,8 @@ export async function redeemNativePositionClaimLeg(
 function operationOracleEvidence(
   operation: Pick<ProofOperationRecord, 'mintUrl' | 'metadata'>,
 ): ConditionOracleEvidenceSummary {
+  // A numeric claim is saved only with the number that the digit signatures of the oracle give.
+  if (operation.metadata.numericResult !== undefined) return { status: 'verified' }
   try {
     const verified = requireVerifiedConditionOracleEvidence(
       operation.metadata.oracleResolutionContext as ConditionOracleResolutionContext,
@@ -301,7 +331,14 @@ export async function readNativePositionClaimInputKeyset(
     keyset.input_fee_ppk! < 0
   )
     throw new Error('position claim conditional keyset is foreign')
-  return conditionalRedeemKeysetAuthority(mintUrl, asset, keyset, keyset.input_fee_ppk!)
+  const authority = conditionalRedeemKeysetAuthority(mintUrl, asset, keyset, keyset.input_fee_ppk!)
+  // The ID binds the keys, the fee, the expiry, the condition and the collection.
+  if (
+    authority.identity.kind !== 'conditional' ||
+    !Keyset.verifyConditionalKeysetId(keyset, authority.identity)
+  )
+    throw new Error('position claim conditional keyset is foreign')
+  return authority
 }
 
 /** A claim finds its custody operation through its link row. */

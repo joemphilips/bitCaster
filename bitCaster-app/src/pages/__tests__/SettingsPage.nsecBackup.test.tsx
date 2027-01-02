@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { AccountDialog } from "@/components/login/LoginModal";
 import { useLoginDialogStore } from "@/stores/loginDialog";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { BrowserRouter, MemoryRouter, useLocation } from "react-router";
 import { nip19 } from "nostr-tools";
 import { generateSecretKey } from "nostr-tools/pure";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,7 +63,8 @@ async function renderSettingsPage(category = "nostr") {
       <AccountDialog />
     </MemoryRouter>,
   );
-  await screen.findByRole("heading", { name: "Settings", level: 1 });
+  // Each page has its own title.
+  await screen.findByRole("heading", { level: 1 });
   return view;
 }
 
@@ -176,7 +177,6 @@ describe("SettingsPage local Nostr-key backup", () => {
     locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
     useSettingsStore.setState({
-      activeCategory: "general",
       nostrSignerMode: "none",
       signerConnectionStatus: "disconnected",
       signerSource: "none",
@@ -258,13 +258,13 @@ describe("SettingsPage local Nostr-key backup", () => {
     const expectedNsec = useSettingsStore.getState().nsecSecret ?? "";
 
     await rehydrateSettingsStore();
-    const view = await renderSettingsPage();
+    const view = await renderSettingsPage("security");
     await finishRevealAndDismiss(expectedNsec);
     view.unmount();
 
     await locks.manager.request("bitcaster-secret-writer", async () => {});
     await clearMemoryAndRestorePersistedNsec(expectedNsec);
-    await renderSettingsPage();
+    await renderSettingsPage("security");
     expect(await screen.findByRole("button", { name: /view nsec/i })).toBeInTheDocument();
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
     expectNoSecretText();
@@ -284,9 +284,9 @@ describe("SettingsPage local Nostr-key backup", () => {
       nostrProfileFetchStatus: "not-found",
       nsecSecret: makeNsec(),
     });
-    await renderSettingsPage();
+    await renderSettingsPage("security");
 
-    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Security" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /view nsec/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
     expectNoSecretText();
@@ -302,9 +302,9 @@ describe("SettingsPage local Nostr-key backup", () => {
       nostrProfileFetchStatus: "not-found",
       nsecSecret: null,
     });
-    await renderSettingsPage();
+    await renderSettingsPage("security");
 
-    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Security" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /view nsec/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId("generated-nsec-value")).not.toBeInTheDocument();
     expectNoSecretText();
@@ -319,6 +319,7 @@ describe("SettingsPage local Nostr-key backup", () => {
       "Show",
       "Close",
       "I wrote it down",
+      "Back",
     ],
     [
       "ja",
@@ -328,10 +329,11 @@ describe("SettingsPage local Nostr-key backup", () => {
       "表示",
       "閉じる",
       "書き留めました",
+      "戻る",
     ],
   ])(
     "opens written key backup before allowing logout in %s",
-    async (language, logout, backup, warning, reveal, close, wrote) => {
+    async (language, logout, backup, warning, reveal, close, wrote, back) => {
       await i18n.changeLanguage(language);
       const secret = await setUnbackedLocalKey();
       render(
@@ -351,12 +353,16 @@ describe("SettingsPage local Nostr-key backup", () => {
         expect(screen.getByTestId("generated-nsec-value").textContent === secret).toBe(true);
         return written;
       };
+      // The written backup is on the security page. The list has the logout again.
+      const toList = () => fireEvent.click(screen.getByRole("button", { name: back }));
       // Close only closes the dialog. The logout guard stays.
       fireEvent.click(within(await openWrittenBackup()).getByRole("button", { name: close }));
       expect(screen.queryByRole("dialog", { name: warning })).toBeNull();
       expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
+      toList();
       fireEvent.click(within(await openWrittenBackup()).getByRole("button", { name: wrote }));
       expect(useSettingsStore.getState().signerBackupState).toBe("confirmed");
+      toList();
       fireEvent.click(screen.getByRole("button", { name: logout }));
       fireEvent.click(
         within(await screen.findByRole("dialog", { name: logout })).getByRole("button", {
@@ -373,6 +379,124 @@ describe("SettingsPage local Nostr-key backup", () => {
       expect(screen.queryByRole("button", { name: logout })).not.toBeInTheDocument();
     },
   );
+
+  it("backs up the key and then the recovery words from the logout dialog, each with its own confirmation", async () => {
+    const secret = await setUnbackedLocalKey();
+    act(() => useWalletStore.setState({ walletBackupState: "needs_backup" }));
+    function Place() {
+      const location = useLocation();
+      return <output data-testid="place">{location.pathname + location.search}</output>;
+    }
+    await loadSettingsComponent();
+    render(
+      <MemoryRouter initialEntries={["/settings"]}>
+        <SettingsPage />
+        <Place />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+    const logout = await screen.findByRole("dialog", { name: "Log out" });
+    fireEvent.click(within(logout).getByRole("button", { name: "Back up key and seed phrase" }));
+
+    // The security page has the controls of both secrets. The key comes first.
+    expect(screen.getByTestId("place")).toHaveTextContent(/^\/settings\?category=security$/);
+    const key = await screen.findByRole("dialog", { name: "Nostr private-key backup" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    fireEvent.click(within(key).getByRole("button", { name: "Show" }));
+    expect(screen.getByTestId("generated-nsec-value").textContent === secret).toBe(true);
+    fireEvent.click(within(key).getByRole("button", { name: "I wrote it down" }));
+    expect(useSettingsStore.getState().signerBackupState).toBe("confirmed");
+    // The key confirmation says nothing about the recovery words.
+    expect(useWalletStore.getState().walletBackupState).toBe("needs_backup");
+
+    const seed = await screen.findByRole("dialog", { name: "Wallet seed phrase backup" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(within(seed).getByRole("button", { name: "I wrote it down" })).toBeDisabled();
+    fireEvent.click(within(seed).getByRole("button", { name: "Show" }));
+    fireEvent.click(within(seed).getByRole("button", { name: "I wrote it down" }));
+    expect(useWalletStore.getState().walletBackupState).toBe("confirmed");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not open the recovery words when the key dialog closes without a confirmation", async () => {
+    await setUnbackedLocalKey();
+    act(() => useWalletStore.setState({ walletBackupState: "needs_backup" }));
+    await renderSettingsPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+    const logout = await screen.findByRole("dialog", { name: "Log out" });
+    fireEvent.click(within(logout).getByRole("button", { name: "Back up key and seed phrase" }));
+    const key = await screen.findByRole("dialog", { name: "Nostr private-key backup" });
+    fireEvent.click(within(key).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useSettingsStore.getState().signerBackupState).toBe("needs_backup");
+    // Both controls are on the page, so the person can still open each one.
+    expect(screen.getByRole("button", { name: "View nsec" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "View Seed Phrase" })).toBeVisible();
+  });
+
+  it("opens only the recovery words when the key has its backup", async () => {
+    await setUnbackedLocalKey();
+    act(() => {
+      useSettingsStore.setState({ signerBackupState: "confirmed" });
+      useWalletStore.setState({ walletBackupState: "needs_backup" });
+    });
+    await renderSettingsPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+    const logout = await screen.findByRole("dialog", { name: "Log out" });
+    fireEvent.click(within(logout).getByRole("button", { name: "Back up seed phrase" }));
+
+    expect(await screen.findByRole("dialog", { name: "Wallet seed phrase backup" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 1, name: "Security" })).toBeVisible();
+  });
+
+  it("goes back from a directly opened page to its parent, the list and My page, without a loop", async () => {
+    window.history.replaceState(null, "", "/settings?category=passkeys");
+    const entries = window.history.length;
+    await loadSettingsComponent();
+    render(
+      <BrowserRouter>
+        <SettingsPage />
+      </BrowserRouter>,
+    );
+    try {
+      for (const [title, parent] of [
+        ["Passkeys", "/settings?category=security"],
+        ["Security", "/settings"],
+        ["Settings", "/portfolio"],
+      ]) {
+        expect(await screen.findByRole("heading", { level: 1, name: title })).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+        expect(window.location.pathname + window.location.search).toBe(parent);
+        // The parent took the place of the page, so the way back of the browser
+        // leaves the app. It cannot return to the page and start a loop.
+        expect(window.history.length).toBe(entries);
+        expect(window.history.state.idx).toBe(0);
+      }
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("returns the focus to the Log out row of the list when the logout dialog closes", async () => {
+    await setUnbackedLocalKey();
+    render(
+      <MemoryRouter initialEntries={["/settings"]}>
+        <SettingsPage />
+      </MemoryRouter>,
+    );
+    const row = await screen.findByRole("button", { name: "Log out" });
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog", { name: "Log out" });
+    await within(dialog).findByRole("button", { name: "Back up key" });
+    expect(row).not.toHaveFocus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(row).toHaveFocus();
+  });
 
   it("keeps a local key without a backup until the user accepts the risks", async () => {
     const mnemonic = bip39.generate().join(" ");
@@ -450,7 +574,6 @@ describe("SettingsPage explicit wallet setup", () => {
     locks = installTestLockManager();
     setActiveBrowserWalletProfile("");
     useSettingsStore.setState({
-      activeCategory: "cashu",
       nostrSignerMode: "none",
       signerConnectionStatus: "disconnected",
       signerSource: "none",

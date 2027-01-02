@@ -209,6 +209,37 @@ test('enforces proof, mint, and keyset caps before resolver work', async () => {
   }
 })
 
+test('a proof that needs a signature is refused before resolver work', async () => {
+  const lock = JSON.stringify(['P2PK', { nonce: 'ab', data: '02'.repeat(33), tags: [] }])
+  const plain = 'ab'.repeat(32)
+  for (const [change, locked] of [
+    [{ secret: lock }, true],
+    [{ secret: ' \n' + lock }, true],
+    [{ secret: '["OTHER",{}]' }, true],
+    [{ secret: 'a'.repeat(1025) }, true],
+    [{ secret: 'é' }, true],
+    [{ secret: plain, witness: '{"signatures":[]}' }, true],
+    [{ secret: plain, witness: '' }, false],
+    [{ secret: 'a'.repeat(1024) }, false],
+  ] as const) {
+    const decoded = token('https://mint.example', 'sat', [V0_ID, V0_ID])
+    Object.assign(decoded.proofs[1]!, change)
+    let calls = 0
+    const run = validateTokenImport({
+      encodedToken: 'cashuA-test-double',
+      context: 'ordinary-sat',
+      decode: () => decoded,
+      resolveKeysets: async (request) => {
+        calls += 1
+        return matchingResolver()(request)
+      },
+    })
+    if (locked) await expectCode(run, 'locked_token')
+    else await run
+    assert.equal(calls, Number(!locked))
+  }
+})
+
 test('default decoder admits a real cashu-ts v4 token and resolves its short keyset prefix', async () => {
   const encodedToken = getEncodedToken(token('https://mint.example', 'sat', [REGULAR_FULL_ID]))
   const locallyDecoded = decodeTokenImportLocally(encodedToken)

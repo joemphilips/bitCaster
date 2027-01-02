@@ -18,11 +18,13 @@ vi.mock("@/components/shell", async () => {
 vi.mock("@/components/shell/SettlementProgress", () => ({ SettlementProgress: () => null }));
 vi.mock("@/pages/MarketsPage", () => ({ MarketsPage: () => <div>Markets page</div> }));
 vi.mock("@/pages/MarketDetailPage", () => ({ MarketDetailPage: () => <div>Market detail</div> }));
-vi.mock("@/pages/PortfolioPage", () => ({ PortfolioPage: () => <div>Portfolio page</div> }));
+vi.mock("@/pages/MyPage", () => ({
+  MyPage: () => <div>Portfolio page</div>,
+  UserRoute: () => <div>User page</div>,
+}));
 vi.mock("@/pages/CreatorPage", () => ({ CreatorPage: () => <div>Creator page</div> }));
 vi.mock("@/pages/SettingsPage", () => ({ SettingsPage: () => <div>Settings page</div> }));
 vi.mock("@/pages/MintDetailPage", () => ({ MintDetailPage: () => <div>Mint page</div> }));
-vi.mock("@/pages/UserPage", () => ({ UserPage: () => <div>User page</div> }));
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: Object.assign(
     (selector: (value: typeof settingsState) => unknown) => selector(settingsState),
@@ -68,11 +70,6 @@ describe("ShellRoutes own profile name", () => {
     expect(Array.from(name.textContent ?? "")).toHaveLength(101);
     expect(name).toHaveClass("truncate");
     expect(name.className).toMatch(/\bmax-w-/);
-
-    fireEvent.click(screen.getByRole("button", { name: "User" }));
-    const overlayName = screen.getByTestId("mobile-user-menu-name");
-    expect(overlayName).toHaveTextContent(name.textContent ?? "");
-    expect(overlayName).toHaveClass("truncate");
   });
 
   it("falls back to Anon when the name has no visible character", () => {
@@ -127,10 +124,8 @@ describe("ShellRoutes own profile name", () => {
     const icon = defaultProfileIconSource(key);
     const sources = () =>
       screen.getAllByRole("img", { name: "Anon" }).map((image) => image.getAttribute("src"));
-    // The desktop menu and the mobile tab.
+    // The desktop menu and the phone bar.
     expect(sources()).toEqual([icon, icon]);
-    fireEvent.click(screen.getByRole("button", { name: /^Anon ?User$/ }));
-    expect(sources()).toEqual([icon, icon, icon]);
   });
 
   it("replaces a failed own picture with the key's default icon in every own avatar", () => {
@@ -146,8 +141,6 @@ describe("ShellRoutes own profile name", () => {
     const images = () => screen.getAllByRole("img", { name: "Me" });
     for (const image of images()) fireEvent.error(image);
     expect(images().map((image) => image.getAttribute("src"))).toEqual([icon, icon]);
-    fireEvent.click(screen.getByRole("button", { name: /^Me ?User$/ }));
-    expect(images().map((image) => image.getAttribute("src"))).toEqual([icon, icon, icon]);
   });
 
   // Only the key owner signs the own profile, so any http or https host is allowed.

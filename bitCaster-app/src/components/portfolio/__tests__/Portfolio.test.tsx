@@ -10,7 +10,6 @@ import { PositionRow } from "../PositionRow";
 import * as wallet from "@/stores/wallet";
 import type {
   PortfolioProps,
-  UserProfile,
   PLChartData,
   PortfolioStats,
   Position,
@@ -37,12 +36,6 @@ vi.mock("@/hooks/useWalletRecoveryStatus", () => ({
 function currentRead<T>(value: readonly T[]) {
   return { kind: "ok", tag: recovery.tag, afterPassSeq: 1, value } as const;
 }
-
-const mockProfile: UserProfile = {
-  displayName: "SatoshiTrader",
-  avatarUrl: null,
-  bio: "Independent Bitcoin market researcher.",
-};
 
 const mockPLData: PLChartData = {
   "1D": [
@@ -189,7 +182,6 @@ function renderPortfolio(overrides: Partial<PortfolioProps> = {}) {
     walletState: "ready",
     baseCurrency: "BTC",
     selectedTimeRange: "ALL",
-    profile: mockProfile,
     plChartData: mockPLData,
     stats: mockStats,
     positions,
@@ -461,7 +453,6 @@ describe("Portfolio", () => {
       renderPortfolio({ walletState: "none" });
       expect(screen.getByText("Welcome to bitCaster")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /get started/i })).toBeInTheDocument();
-      expect(screen.queryByText("SatoshiTrader")).not.toBeInTheDocument();
     });
 
     it("calls onGetStarted when CTA is clicked", async () => {
@@ -473,12 +464,22 @@ describe("Portfolio", () => {
   });
 
   describe("Full Dashboard", () => {
-    it("renders profile card with display name", () => {
+    it("shows the balance, then deposit and withdraw, then the chart ranges, then the tabs", () => {
       renderPortfolio();
-      expect(screen.getByText("SatoshiTrader")).toBeInTheDocument();
-      expect(screen.getByText("Independent Bitcoin market researcher.")).toBeVisible();
-      expect(screen.queryByRole("button", { name: /upload avatar/i })).toBeNull();
-      expect(screen.queryByText(/joined/i)).toBeNull();
+      const order = (first: Element, second: Element) =>
+        first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING;
+      const deposit = screen.getByRole("button", { name: "Deposit" });
+      const withdraw = screen.getByRole("button", { name: "Withdraw" });
+      const tabs = screen.getByTestId("portfolio-tabs");
+      expect(order(deposit, withdraw)).toBeTruthy();
+      for (const name of ["1D", "1W", "1M", "ALL"]) {
+        const range = screen.getByRole("button", { name });
+        expect(order(withdraw, range)).toBeTruthy();
+        expect(order(range, tabs)).toBeTruthy();
+      }
+      for (const name of ["Positions", "Funds", "Activity"])
+        expect(within(tabs).getByRole("tab", { name })).toBeVisible();
+      expect(order(tabs, screen.getByTestId("liked-markets"))).toBeTruthy();
     });
 
     it("renders the stats row without a Score card", () => {
@@ -490,6 +491,27 @@ describe("Portfolio", () => {
       expect(screen.getByText("Positions Value")).toBeInTheDocument();
       expect(screen.getByText("Total Value")).toBeInTheDocument();
       expect(screen.getByText("Predictions")).toBeInTheDocument();
+    });
+
+    it("shows the sats to spend apart from the total value, below deposit and withdraw", () => {
+      renderPortfolio({
+        spendableMsat: 10_000_000,
+        stats: { ...mockStats, totalValueMsat: 15_000_000, positionsValueMsat: 5_000_000 },
+      });
+      const card = (label: string) => screen.getByText(label).parentElement!;
+      expect(card("Balance")).toHaveTextContent(/^10,000\s*satsBalance$/);
+      expect(card("Total Value")).toHaveTextContent(/^15,000\s*satsTotal Value$/);
+      expect(card("Positions Value")).toHaveTextContent(/^5,000\s*satsPositions Value$/);
+      expect(card("Balance").parentElement?.children).toHaveLength(4);
+      expect(
+        screen.getByRole("button", { name: "Withdraw" }).compareDocumentPosition(card("Balance")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("shows a balance that the wallet recovery has not settled as unknown", () => {
+      renderPortfolio({ spendableMsat: null });
+      expect(screen.getByText("Balance").parentElement).toHaveTextContent(/^—Balance$/);
     });
 
     it("renders deposit and withdraw buttons", () => {
@@ -557,7 +579,7 @@ describe("Portfolio", () => {
         expect(notice).not.toHaveTextContent(/last successful/);
         if (error) expect(notice).not.toHaveTextContent("Loading…");
         else expect(notice).toHaveTextContent("Loading…");
-        expect(notice).not.toHaveTextContent("only this browser's wallet");
+        expect(notice).not.toHaveTextContent("only the information in this browser's wallet");
         if (error) expect(notice).toHaveTextContent("Portfolio monitoring is unavailable.");
       },
     );
@@ -584,13 +606,15 @@ describe("Portfolio", () => {
       const notice = screen
         .getAllByRole("status")
         .find((element) => element.textContent?.includes("Log in with Nostr to see"));
-      expect(notice).toHaveTextContent("Log in with Nostr to see the value of your positions.");
-      expect(screen.queryByText(/Could not load the value/)).not.toBeInTheDocument();
-      // The profile button is the one login action on the page.
+      expect(notice).toHaveTextContent(
+        "Log in with Nostr to see the current value of the tokens you hold.",
+      );
+      expect(screen.queryByText(/Could not load the current value/)).not.toBeInTheDocument();
+      // The button below the notice is the one login action on the page.
       expect(within(notice!).queryByRole("button")).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Log in with Nostr" }));
       expect(login).toHaveBeenCalledOnce();
-      // The profile login button is plain, not the gradient call to action.
+      // The login button is plain, not the gradient call to action.
       expect(screen.getByRole("button", { name: "Log in with Nostr" })).not.toHaveClass(
         "bg-gradient-to-r",
       );
@@ -601,7 +625,7 @@ describe("Portfolio", () => {
         .getAllByRole("status")
         .find((element) => element.textContent?.includes("Could not load"));
       expect(notice).toHaveTextContent(
-        "Could not load the value of your positions. This page shows only this browser's wallet.",
+        "Could not load the current value of the tokens you hold. This page shows only the information in this browser's wallet.",
       );
       expect(screen.queryByRole("button", { name: "Log in" })).not.toBeInTheDocument();
       expect(screen.queryByText(/Log in with Nostr to see/)).not.toBeInTheDocument();
@@ -1101,7 +1125,7 @@ describe("Portfolio", () => {
       });
 
       expect(screen.getByRole("note")).toHaveTextContent(
-        "Live updates cover the first page. Reload Portfolio and load later pages again to update their values.",
+        "Live updates cover the first page. Reload My page and load later pages again to update their values.",
       );
       expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -1140,7 +1164,6 @@ describe("Portfolio", () => {
             walletState="ready"
             baseCurrency="BTC"
             selectedTimeRange="ALL"
-            profile={mockProfile}
             plChartData={mockPLData}
             stats={{ positionsValueMsat: 0, totalValueMsat: 0, predictionsCount: 0 }}
             positions={[]}

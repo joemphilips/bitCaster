@@ -1,12 +1,9 @@
-import { schnorr } from '@noble/curves/secp256k1.js'
-import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils.js'
+import { DlcReader, taggedHash, verifyDlcAnnouncement } from './dlcTlv.ts'
 import { canonicalizeTokenImportMintUrl } from './tokenImportValidation.ts'
 import type { PersistedRegisteredDlcConditionAuthority } from './managedConditionInventory.ts'
 
 const utf8 = new TextEncoder()
-const decoder = new TextDecoder('utf-8', { fatal: true })
-const MAX_ANNOUNCEMENT_BYTES = 16_384
 const MAX_ATTESTATION_BYTES = 8_192
 const MAX_ORACLES = 32
 
@@ -46,47 +43,24 @@ export interface VerifiedCtfConditionRegistration {
 
 /** Verify public DLC bytes. A valid signature does not establish intended registration. */
 export function verifyCtfEnumAnnouncement(raw: unknown): VerifiedCtfEnumAnnouncement {
-  if (
-    typeof raw !== 'string' ||
-    raw.length > MAX_ANNOUNCEMENT_BYTES * 2 ||
-    !/^(?:[0-9a-f]{2})+$/.test(raw)
-  )
-    throw new Error('CTF announcement encoding is invalid')
-  const bytes = hexToBytes(raw)
-  const outer = new Reader(bytes)
-  const body = outer.tlv(55332)
-  outer.end()
-  const signature = body.take(64)
-  const pubkey = body.take(32)
-  const eventBytes = body.remaining()
-  const event = body.tlv(55330)
-  body.end()
-  if (event.uint(2) !== 1) throw new Error('CTF enum announcement requires one nonce')
-  const nonce = event.take(32)
-  // Validate curve points even though the nonce is not used by the announcement signature.
-  schnorr.utils.lift_x(BigInt(`0x${bytesToHex(pubkey)}`))
-  schnorr.utils.lift_x(BigInt(`0x${bytesToHex(nonce)}`))
-  const eventMaturityEpoch = event.uint(4)
-  const descriptor = event.tlv(55302)
-  const descriptorBytes = descriptor.remaining()
-  const count = descriptor.uint(2)
-  if (count < 2 || count > 8) throw new Error('CTF enum outcome count is invalid')
-  const outcomes = Array.from({ length: count }, () => descriptor.text(191))
-  requireUniverse(outcomes)
-  descriptor.end()
-  const eventId = event.text(4096)
-  if (!eventId) throw new Error('CTF event id is empty')
-  event.end()
-  if (!schnorr.verify(signature, taggedHash('DLC/oracle/announcement/v0', eventBytes), pubkey))
-    throw new Error('CTF announcement signature is invalid')
+  const announcement = verifyDlcAnnouncement(raw, 55302, (descriptor) => {
+    const count = descriptor.uint(2)
+    if (count < 2 || count > 8) throw new Error('CTF enum outcome count is invalid')
+    const outcomes = Array.from({ length: count }, () => descriptor.text(191))
+    requireUniverse(outcomes)
+    return Object.freeze(outcomes)
+  })
+  const [noncePoint, ...otherNonces] = announcement.noncePoints
+  if (noncePoint === undefined || otherNonces.length > 0)
+    throw new Error('CTF enum announcement requires one nonce')
   return Object.freeze({
-    eventId,
-    orderedOutcomes: Object.freeze(outcomes),
-    oraclePublicKey: bytesToHex(pubkey),
-    noncePoint: bytesToHex(nonce),
-    announcementIdentity: bytesToHex(sha256(bytes)),
-    descriptorHex: bytesToHex(descriptorBytes),
-    eventMaturityEpoch,
+    eventId: announcement.eventId,
+    orderedOutcomes: announcement.descriptor,
+    oraclePublicKey: announcement.oraclePublicKey,
+    noncePoint,
+    announcementIdentity: announcement.announcementIdentity,
+    descriptorHex: announcement.descriptorHex,
+    eventMaturityEpoch: announcement.eventMaturityEpoch,
   })
 }
 
@@ -102,7 +76,7 @@ export function decodeCtfEnumAttestation(raw: unknown): DecodedCtfEnumAttestatio
     !/^(?:[0-9a-f]{2})+$/.test(raw)
   )
     throw new Error('CTF attestation encoding is invalid')
-  const body = new Reader(hexToBytes(raw))
+  const body = new DlcReader(hexToBytes(raw))
   const eventId = body.text(4096)
   if (!eventId) throw new Error('CTF event id is empty')
   const pubkey = body.take(32)
@@ -259,51 +233,4 @@ function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     throw new Error('CTF registration is invalid')
   return value as Record<string, unknown>
-}
-function taggedHash(tag: string, payload: Uint8Array): Uint8Array {
-  const hash = sha256(utf8.encode(tag))
-  return sha256(concatBytes(hash, hash, payload))
-}
-class Reader {
-  private offset = 0
-  private readonly bytes: Uint8Array
-  constructor(bytes: Uint8Array) {
-    this.bytes = bytes
-  }
-  take(count: number): Uint8Array {
-    if (!Number.isSafeInteger(count) || count < 0 || count > this.bytes.length - this.offset)
-      throw new Error('CTF announcement is truncated')
-    const result = this.bytes.slice(this.offset, this.offset + count)
-    this.offset += count
-    return result
-  }
-  uint(count: number): number {
-    let value = 0
-    for (const byte of this.take(count)) value = value * 256 + byte
-    if (!Number.isSafeInteger(value)) throw new Error('CTF integer is oversized')
-    return value
-  }
-  bigSize(): number {
-    const tag = this.uint(1)
-    if (tag < 253) return tag
-    const value = this.uint(tag === 253 ? 2 : tag === 254 ? 4 : 8)
-    if (value < (tag === 253 ? 253 : tag === 254 ? 65536 : 4294967296))
-      throw new Error('CTF BigSize is not canonical')
-    return value
-  }
-  tlv(type: number): Reader {
-    if (this.bigSize() !== type) throw new Error('CTF TLV type is invalid')
-    return new Reader(this.take(this.bigSize()))
-  }
-  text(limit: number): string {
-    const length = this.bigSize()
-    if (length > limit) throw new Error('CTF text is oversized')
-    return decoder.decode(this.take(length))
-  }
-  remaining(): Uint8Array {
-    return this.bytes.slice(this.offset)
-  }
-  end(): void {
-    if (this.offset !== this.bytes.length) throw new Error('CTF TLV has trailing bytes')
-  }
 }

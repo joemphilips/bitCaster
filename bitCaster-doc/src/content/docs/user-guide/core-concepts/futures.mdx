@@ -1,0 +1,71 @@
+---
+title: 'Futures'
+description: 'Trade whether a number goes up or down, without margin calls.'
+sidebar:
+  order: 7
+---
+
+import FuturesChart from '../../../../components/FuturesChart.astro';
+
+**Futures** are markets on whether a number goes up or down. It can be any number. Today we use an **index** that we calculate from the prices on other exchanges, such as how many sats 1 US dollar costs. Buy **Long** if you think it will go up, or **Short** if you think it will go down.
+
+You can normally sell until the market ends. Trading pauses when the index is close to an edge of its range, and in the last minute.
+
+You pay the whole price when you buy. There are no margin calls. You can lose everything you paid, including the fees, but not more.
+
+Only bitCaster creates these markets.
+
+## How to buy
+
+Choose **Long** or **Short** and type how many sats you want to pay. Before you confirm, the app shows two numbers:
+
+- **Position**: the sats you pay times the leverage. With 10x, 1,000 sats give you a position of about 10,000 sats.
+- **Worth 0 at**: the index value at which your position is worth nothing. For Long this is the bottom of the range, for Short the top.
+
+To sell, open the market, choose **Sell** and decide how much of your position to sell.
+
+## What a position pays
+
+Each market has a range for the index. Where the index is in that range at the end decides what your position pays. Long pays nothing at the bottom of the range and the most at the top. Short is the opposite.
+
+The app counts a position in **shares**. One share pays between 0 and 1,000 sats.
+
+<FuturesChart show="payout" />
+
+The mint takes a small fee when you cash out.
+
+## 10x, 5x and 1x
+
+The difference is the width of the range. When a market opens, the number tells you by about how many percent your position changes when the index moves 1%.
+
+<FuturesChart show="leverage" />
+
+When a market opens, the index is in the middle of its range. Long and Short then cost about the same: about 500 sats for one share.
+
+## When a market ends
+
+10x and 5x markets end on a Friday. 1x markets end on the last Friday of March, June, September or December. The time is always 15:00 UTC.
+
+If the oracle measures an index at or beyond the top or the bottom of the range before that, the market ends at once. This is an **early end**.
+
+<FuturesChart show="early-end" />
+
+One side then gets the full payout and the other side nothing. This is final, even if the index comes back. A 1x market can only end early at the top.
+
+To collect, open [My page](https://bitcaster.market/portfolio) and choose **Cash out**. This works shortly after the oracle publishes the result. Do it within 120 days after the scheduled end. After that, the mint may no longer pay.
+
+## Extend a position
+
+The next market normally opens before the scheduled end of the current one: 24 hours before for 10x and 5x, and four weeks before for 1x.
+
+<FuturesChart show="next-market" />
+
+Choose **Extend position** on My page. The app sells your position, then tries to buy the same side in the next market with the sats. It can stop halfway. You then keep the sats from what was sold, and you can continue while both markets are open. In calm times this costs about 3 to 8 sats for each share, plus the mint's fees. It can cost more. For 1x, you can turn on automatic extension in **Settings** → **Wallet**. The app then tries it for you while it is open.
+
+After the end of a market, cash out and buy again in the new one.
+
+## Whom you trade with
+
+You always trade with bitCaster's market maker, so there is no order book. The amount on the screen is a preview. The real price comes from the index about a second or more after your order arrives. If the index has moved too far by then, the order is not filled. Your sats or shares normally come back within a few minutes, but a small fee can still apply. The size of one order is limited.
+
+bitCaster also runs the oracle that measures the index. That is a conflict of interest. For this reason the rules for the final value are public and fixed before a market opens. You still have to trust that the oracle follows them and publishes a result. Without a result, nobody can cash out. You can check the method in [Numeric markets](/technical/architecture/numeric-markets/).

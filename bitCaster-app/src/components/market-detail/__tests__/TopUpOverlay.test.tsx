@@ -427,31 +427,29 @@ describe("TopUpOverlay", () => {
         deficit={5_000}
         baseAsset="sat"
         proofUnit="msat"
-        minimumErrorDescription="Amount must be at least 5 sats to cover the first-trade fee."
-        minimumErrorHelp={<button type="button">About the first-trade fee</button>}
+        minimumErrorDescription="Amount must be at least 5 sats to cover the prepaid fee."
+        minimumErrorHelp={<button type="button">About the prepaid fee</button>}
         onCancel={vi.fn()}
         onSuccess={vi.fn()}
       />,
     );
 
     expect(screen.queryByText(/at least/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About the prepaid fee" })).toBeNull();
     expect(screen.getByTestId("top-up-amount-input")).toHaveValue(1_000);
     await user.clear(screen.getByTestId("top-up-amount-input"));
     await user.type(screen.getByTestId("top-up-amount-input"), "4");
     await user.tab();
     const error = screen.getByTestId("top-up-amount-error");
-    expect(error).toHaveTextContent(
-      /^Amount must be at least 5 sats to cover the first-trade fee\.$/,
-    );
+    expect(error).toHaveTextContent(/^Amount must be at least 5 sats to cover the prepaid fee\.$/);
     // The help sits next to the error, outside the alert text.
-    const help = screen.getByRole("button", { name: "About the first-trade fee" });
+    const help = screen.getByRole("button", { name: "About the prepaid fee" });
     expect(error).not.toContainElement(help);
     expect(error.parentElement).toContainElement(help);
     await user.clear(screen.getByTestId("top-up-amount-input"));
     await user.type(screen.getByTestId("top-up-amount-input"), "5");
     expect(screen.queryByTestId("top-up-amount-error")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "About the first-trade fee" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "About the prepaid fee" })).toBeNull();
 
     await user.click(screen.getByTestId("top-up-continue"));
 
@@ -474,7 +472,7 @@ describe("TopUpOverlay", () => {
     await user.type(screen.getByTestId("top-up-ecash-input"), "cashuB-token");
     await user.click(screen.getByTestId("top-up-ecash-submit"));
     expect(await screen.findByRole("status")).toHaveTextContent("Another tab");
-    expect(screen.queryByText(/operation could not start/i)).toBeNull();
+    expect(screen.queryByText(/could not confirm/i)).toBeNull();
     expect(ingressReceiveCashuToken).toHaveBeenCalledOnce();
   });
 
@@ -589,6 +587,20 @@ describe("TopUpOverlay", () => {
     await waitFor(() => expect(onCancel).toHaveBeenCalledOnce());
   });
 
+  it("offers no second payment when a paid invoice is not in the balance yet", async () => {
+    render(
+      <TopUpOverlay deficit={10_000} baseAsset="sat" onCancel={vi.fn()} onSuccess={vi.fn()} />,
+    );
+    await userEvent.click(screen.getByTestId("top-up-continue"));
+    await screen.findByTestId("bolt11-display");
+    const onResult = subscribeActiveBrowserDurableBolt11MintQuote.mock.calls[0][0].onResult;
+    act(() => onResult({ status: "ERROR" }));
+
+    expect(screen.getByText("Payment received!")).toBeInTheDocument();
+    expect(screen.getByText(/Do not pay again/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Re-quote" })).not.toBeInTheDocument();
+  });
+
   it("waits for a regenerating quote cleanup before native cancellation", async () => {
     let resolveHide: () => void;
     hideBrowserDurableBolt11MintQuote.mockImplementationOnce(
@@ -601,7 +613,7 @@ describe("TopUpOverlay", () => {
     await userEvent.click(screen.getByTestId("top-up-continue"));
     await screen.findByTestId("bolt11-display");
     const onResult = subscribeActiveBrowserDurableBolt11MintQuote.mock.calls[0][0].onResult;
-    act(() => onResult({ status: "ERROR" }));
+    act(() => onResult({ status: "EXPIRED" }));
 
     await userEvent.click(screen.getByRole("button", { name: "Re-quote" }));
     expect(hideBrowserDurableBolt11MintQuote).toHaveBeenCalledOnce();

@@ -1,3 +1,4 @@
+import { deserializeCashuOutput } from '@bitcaster-market/client-sdk/cashuProofAdmission'
 import { readRangePreparation, toSdkRangePreparationRecord } from './ctfRangeOrderJournalSqlite.ts'
 import { decodeCtfRangeOrderPreparationFromRecord } from '@bitcaster-market/client-sdk/ctfRangeOrderProtocol'
 import {
@@ -1004,7 +1005,7 @@ function refundOutputsOfProofs(
     }
     return plan === plans[0]
       ? current
-      : plan.outputs.map((output) => OutputData.deserialize(output))
+      : plan.outputs.map((output) => deserializeCashuOutput(output))
   }
   throw new Error('durable seed-derived proof is foreign')
 }

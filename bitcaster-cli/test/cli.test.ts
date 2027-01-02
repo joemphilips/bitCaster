@@ -28,6 +28,10 @@ import {
 } from '../../bitcaster-daemon/src/profileBootstrap.ts'
 import { isNetworkFailure, readDaemonRpcResponse } from '../src/rpc.ts'
 import { readMarketThumbnailFile } from '../../bitcaster-client-sdk/src/marketThumbnailFile.ts'
+import {
+  numericRegistration,
+  pricedNumericPreview,
+} from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
 import type { ScorePurchaseConsent } from '../../bitcaster-daemon/src/protocol.ts'
 
 const execFileAsync = promisify(execFile)
@@ -108,7 +112,18 @@ test('bitcaster-cli command help includes usage and subcommand summaries', async
   assert.match(result.stdout, /Usage:/)
   assert.match(result.stdout, /wallet balance/)
   assert.match(result.stdout, /Commands:/)
-  assert.match(result.stdout, /receive(?: \[options\])?\s+Import a Cashu token/)
+  assert.match(result.stdout, /receive(?: \[options\])?\s+Swap a Cashu token/)
+  for (const args of [
+    ['wallet', 'receive'],
+    ['wallet', 'request', 'status'],
+  ]) {
+    const help = await execFileAsync(
+      join(import.meta.dirname, '..', 'src', 'main.ts'),
+      [...args, '--help'],
+      { env: process.env },
+    )
+    assert.match(help.stdout.replace(/\s+/g, ' '), /after mint fees/)
+  }
 })
 
 test('bitcaster-cli Score quote can be saved and reused for buy and status', async () => {
@@ -282,6 +297,8 @@ test('bitcaster-cli delegates commands to bitcaster-daemon RPC', async () => {
       'list',
       '--search',
       'weather',
+      '--numeric',
+      'only',
       '--limit',
       '5',
       '--state',
@@ -394,7 +411,7 @@ test('bitcaster-cli delegates commands to bitcaster-daemon RPC', async () => {
       { method: 'daemon.status' },
       {
         method: 'markets.query',
-        params: { search: 'weather', limit: 5, state: 'All' },
+        params: { numeric: 'only', search: 'weather', limit: 5, state: 'All' },
       },
       {
         method: 'markets.show',
@@ -1817,7 +1834,10 @@ test('P47-3: market list with a configured engine calls it without daemon RPC', 
   const engine = createServer(async (req, res) => {
     engineRequests.push({ method: req.method, url: req.url })
     assert.equal(req.method, 'GET')
-    assert.equal(req.url, '/api/v1/markets/query?state=All&search=weather&page_size=5')
+    assert.equal(
+      req.url,
+      '/api/v1/markets/query?state=All&numeric=include&search=weather&page_size=5',
+    )
     writeJson(res, 200, {
       markets: [{ conditionId: 'condition-1', title: 'Weather' }],
       nextCursor: null,
@@ -1836,7 +1856,18 @@ test('P47-3: market list with a configured engine calls it without daemon RPC', 
 
   try {
     const result = await runCliWithEnv(
-      ['market', 'list', '--search', 'weather', '--limit', '5', '--state', 'All'],
+      [
+        'market',
+        'list',
+        '--search',
+        'weather',
+        '--limit',
+        '5',
+        '--state',
+        'All',
+        '--numeric',
+        'include',
+      ],
       {
         ...process.env,
         BITCASTER_TEST_ENGINE_URL: `http://127.0.0.1:${engineAddress.port}`,
@@ -1850,7 +1881,10 @@ test('P47-3: market list with a configured engine calls it without daemon RPC', 
       lastSuccessfulRefreshAt: '2026-07-02T00:00:00Z',
     })
     assert.deepEqual(engineRequests, [
-      { method: 'GET', url: '/api/v1/markets/query?state=All&search=weather&page_size=5' },
+      {
+        method: 'GET',
+        url: '/api/v1/markets/query?state=All&numeric=include&search=weather&page_size=5',
+      },
     ])
     assert.deepEqual(daemonCalls, [])
   } finally {
@@ -1860,6 +1894,12 @@ test('P47-3: market list with a configured engine calls it without daemon RPC', 
 })
 
 test('P47-3 regression: market show with a configured engine prints one query result', async () => {
+  const market = {
+    ...numericRegistration(),
+    state: 'open',
+    latestConfirmedTrades: [],
+    numericStatus: { end: null, resultValue: null, index: null, currentConditionId: null },
+  }
   const daemonCalls: unknown[] = []
   const daemon = createServer(async (req, res) => {
     daemonCalls.push({ method: req.method, url: req.url })
@@ -1869,12 +1909,9 @@ test('P47-3 regression: market show with a configured engine prints one query re
   const engine = createServer(async (req, res) => {
     engineRequests.push({ method: req.method, url: req.url })
     assert.equal(req.method, 'GET')
-    assert.equal(req.url, '/api/v1/markets/query?state=All&ids=condition-1&page_size=1')
+    const query = new URL(req.url!, 'http://localhost').searchParams
     writeJson(res, 200, {
-      markets: [
-        { conditionId: 'condition-1', title: 'Weather' },
-        { conditionId: 'condition-2', title: 'Ignored' },
-      ],
+      markets: query.get('numeric') === 'include' ? [market] : [],
       nextCursor: null,
     })
   })
@@ -1889,15 +1926,18 @@ test('P47-3 regression: market show with a configured engine prints one query re
   assert.ok(engineAddress)
 
   try {
-    const result = await runCliWithEnv(['market', 'show', 'condition-1'], {
+    const result = await runCliWithEnv(['market', 'show', market.conditionId], {
       ...process.env,
       BITCASTER_TEST_ENGINE_URL: `http://127.0.0.1:${engineAddress.port}`,
       BITCASTER_TEST_DAEMON_URL: `http://127.0.0.1:${daemonAddress.port}`,
     })
 
-    assert.deepEqual(JSON.parse(result.stdout), { conditionId: 'condition-1', title: 'Weather' })
+    assert.deepEqual(JSON.parse(result.stdout), market)
     assert.deepEqual(engineRequests, [
-      { method: 'GET', url: '/api/v1/markets/query?state=All&ids=condition-1&page_size=1' },
+      {
+        method: 'GET',
+        url: `/api/v1/markets/query?state=All&numeric=include&ids=${market.conditionId}&page_size=1`,
+      },
     ])
     assert.deepEqual(daemonCalls, [])
   } finally {
@@ -2623,7 +2663,7 @@ test('market funding is an anonymous public read without a daemon profile', asyn
       ['market', 'funding', conditionId],
       [
         {
-          url: `http://localhost:5000/api/v1/markets/query?state=All&ids=${conditionId}&page_size=1`,
+          url: `http://localhost:5000/api/v1/markets/query?state=All&numeric=include&ids=${conditionId}&page_size=1`,
           response: { markets: [market], nextCursor: null },
         },
       ],
@@ -3337,6 +3377,69 @@ test('order preview Auto uses the public capacity limit and preserves missing-li
   }
 })
 
+test('order preview and order book follow the kind of the market', async () => {
+  const numeric = { path: `/api/v1/markets/${'ab'.repeat(32)}/registration` }
+  const registration = { ...numeric, response: { numeric: { loBound: 0, hiBound: 100 } } }
+  const other = { ...numeric, response: { numeric: null } }
+  const marketId = `${'ab'.repeat(32)}-HI`
+  // Without a price, the limit is the last price that a share can have. No capacity request.
+  for (const [side, price, sent] of [
+    ['Buy', undefined, 999_999],
+    ['Sell', undefined, 1],
+    ['Buy', 510_000, 510_000],
+  ] as const) {
+    const input = {
+      marketId,
+      side,
+      tokenSide: 'Outcome' as const,
+      faceAmountSubunits: 2_000_000,
+    }
+    const request = { ...input, price: sent }
+    const preview = pricedNumericPreview(request, 502_400)
+    const { stdout, stderr } = await runPublicOrderCli(
+      previewCliArgs({ ...input, ...(price !== undefined && { price }) }),
+      [registration, { path: '/api/v1/orders/preview', request, response: preview }],
+    )
+    assert.deepEqual(JSON.parse(stdout), { request, preview })
+    assert.equal(stderr, '')
+  }
+
+  const book = ['order', 'book', marketId]
+  await assert.rejects(runPublicOrderCli(book, [registration]), (error: unknown) => {
+    const { stdout, code } = error as { stdout: string; code: number }
+    assert.equal(code, 1)
+    assert.equal(JSON.parse(stdout).code, 'numeric-market-no-book')
+    return true
+  })
+
+  // HI is also a permitted name of an outcome of another market.
+  const orders = { bids: [], asks: [], spread: 0, sequence: 7 }
+  const read = await runPublicOrderCli(book, [
+    other,
+    { path: `/api/v1/${marketId}/orderbook`, response: orders },
+  ])
+  assert.deepEqual(JSON.parse(read.stdout), orders)
+  const capacityRequest = { marketId, side: 'Buy', tokenSide: 'Outcome' }
+  const capacity = {
+    status: 'temporarily_unavailable',
+    referencePrice: null,
+    effectiveLimitPrice: null,
+    maxFaceAmountSubunits: null,
+    quotePaymentSubunits: null,
+    worstPrice: null,
+    priceDenominator: null,
+    previewRevision: null,
+  }
+  const auto = await runPublicOrderCli(
+    previewCliArgs({ ...capacityRequest, faceAmountSubunits: 1_000 }),
+    [
+      other,
+      { path: '/api/v1/orders/capacity-preview', request: capacityRequest, response: capacity },
+    ],
+  )
+  assert.equal(JSON.parse(auto.stdout).preview, null)
+})
+
 test('order preview and capacity reject unsafe or invalid input before public I/O', async () => {
   const invalidCases = [
     {
@@ -3682,7 +3785,7 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
   )
   await writeFile(
     autoPath,
-    JSON.stringify({ ok: true, result: { request: autoRequest, feeFacts } }),
+    JSON.stringify({ ok: true, result: { request: autoRequest, feeFacts, purchaseScore: 102 } }),
   )
 
   try {
@@ -3748,7 +3851,7 @@ test('order submit forwards exact fee-preview consent for explicit and Auto requ
           timeInForce: 'FOK',
           expiresAt: null,
         },
-        feeConsent: { request: autoRequest, feeFacts },
+        feeConsent: { request: autoRequest, feeFacts, purchaseScore: 102 },
       },
     ]
 
@@ -3862,7 +3965,7 @@ test('order submit --dry-run prints the super chat note content from public engi
     response: { enabled, relays: enabled ? ['wss://relay.example'] : [] },
   })
   const market = {
-    url: `${engine}/api/v1/markets/query?state=All&ids=${NOTE_CONDITION_ID}&page_size=1`,
+    url: `${engine}/api/v1/markets/query?state=All&numeric=include&ids=${NOTE_CONDITION_ID}&page_size=1`,
     response: {
       markets: [
         { conditionId: NOTE_CONDITION_ID, outcomes: ['YES', 'NO'], title: 'Will it rain?' },
@@ -4164,6 +4267,30 @@ test('order preview and capacity help explain price and observation semantics', 
   const normalizedCapacityHelp = capacity.stdout.replace(/\s+/g, ' ')
   assert.match(normalizedCapacityHelp, /omit to use the server Auto limit/)
   assert.match(normalizedCapacityHelp, /not a reservation or wallet balance/)
+})
+
+test('the order help gives the units of a numeric market', async () => {
+  for (const command of ['preview', 'fee-preview', 'submit']) {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        '--experimental-strip-types',
+        join(import.meta.dirname, '..', 'src', 'main.ts'),
+        'order',
+        command,
+        '--help',
+      ],
+      { env: { ...process.env, NODE_NO_WARNINGS: '1' } },
+    )
+    const help = stdout.replace(/\s+/g, ' ')
+    assert.match(
+      help,
+      /omit to use the server Auto limit\. Numeric market: msat for one share of 1/,
+    )
+    assert.match(help, /preview price plus 5000 msat \(Buy\) or minus 5000 msat \(Sell\)/)
+    assert.match(help, /face amount in msat[^.]*\. Numeric market: one share is 1000000 msat/)
+    if (command !== 'preview') assert.match(help, /1000 msat\)\. Numeric market: always the whole/)
+  }
 })
 
 test('order wait polls matched and filled-with-active-group statuses until settlement is terminal', async () => {
@@ -6528,7 +6655,7 @@ function publicMintFetchModule(mintUrl: string, responses: PublicMintTestRespons
 }
 
 function publicEngineFetchSequenceModule(
-  steps: Array<{ path: string; request: unknown; response: unknown; status?: number }>,
+  steps: Array<{ path: string; request?: unknown; response: unknown; status?: number }>,
   baseUrl = 'https://engine.example',
 ): string {
   const code = `
@@ -6544,10 +6671,11 @@ function publicEngineFetchSequenceModule(
       const step = steps[nextStep++]
       assert.ok(step, 'Unexpected anonymous engine request')
       assert.equal(String(input), step.url)
-      assert.equal(init?.method, 'POST')
+      // A step without a request body is a GET.
+      assert.equal(init?.method, step.request === undefined ? undefined : 'POST')
       const headers = new Headers(init?.headers)
       assert.equal(headers.has('authorization'), false, 'Public order reads must be anonymous')
-      assert.deepEqual(JSON.parse(String(init?.body ?? 'null')), step.request)
+      assert.deepEqual(JSON.parse(String(init?.body ?? 'null')), step.request ?? null)
       return new Response(JSON.stringify(step.response), {
         status: step.status ?? 200,
         headers: { 'content-type': 'application/json' },
@@ -6818,7 +6946,7 @@ function capacityCliArgs(request: {
 
 function runPublicOrderCli(
   args: string[],
-  steps: Array<{ path: string; request: unknown; response: unknown; status?: number }>,
+  steps: Array<{ path: string; request?: unknown; response: unknown; status?: number }>,
   baseUrl = 'https://engine.example',
 ): Promise<{ stdout: string; stderr: string }> {
   return runCliWithEnv(args, {
@@ -6832,7 +6960,7 @@ function runPublicOrderCli(
 function runDefaultPublicOrderCli(
   home: string,
   args: string[],
-  steps: Array<{ path: string; request: unknown; response: unknown; status?: number }>,
+  steps: Array<{ path: string; request?: unknown; response: unknown; status?: number }>,
 ): Promise<{ stdout: string; stderr: string }> {
   const baseUrl = 'http://localhost:5000'
   return execFileAsync(
@@ -7172,4 +7300,47 @@ test('wallet reclaim preserves every bearer response field', async () => {
   })
   assert.deepEqual(JSON.parse(output.stdout), response)
   assert.equal(output.stderr, '')
+})
+
+test('order roll previews, binds confirmation and lists without sending another order', async () => {
+  const marketId = 'a'.repeat(64) + '-HI'
+  const params = { marketId, shares: 7 }
+  const consent = { revision: 5, shares: 7, target: 'target' }
+  const preview = { method: 'order.roll', params }
+  const result = {
+    ...consent,
+    consent,
+    canContinue: true,
+    side: 'HI',
+    targetConditionId: 'target',
+    sold: 2,
+    bought: 1,
+    cash: 120,
+    order: { ticket: { request: { side: 'Buy', price: 500000 } }, bound: 123 },
+  }
+  const first = { command: preview, response: { ok: true, result } }
+  const run = (args, steps) =>
+    runCliWithEnv(args, {
+      ...process.env,
+      BITCASTER_TEST_DAEMON_URL: 'http://daemon.test',
+      BITCASTER_TEST_FETCH_MODULE: daemonRpcFetchModule(steps),
+    })
+  const args = ['order', 'roll', '--market', marketId, '--shares', '7', '--yes']
+  const done = { ok: true, result: { status: 'done' } }
+  const sent = await run(args, [
+    first,
+    { command: { method: 'order.roll', params: { ...params, confirm: consent } }, response: done },
+  ])
+  assert.deepEqual(JSON.parse(sent.stdout), done)
+  assert.match(sent.stderr, /sale can settle without a purchase/)
+  assert.deepEqual(JSON.parse((await run(['--dry-run', ...args], [])).stdout), {
+    dryRun: true,
+    method: 'order.roll',
+    params,
+  })
+  const list = await run(
+    ['order', 'rolls'],
+    [{ command: { method: 'order.rolls' }, response: { ok: true, result: [] } }],
+  )
+  assert.deepEqual(JSON.parse(list.stdout).result, [])
 })

@@ -133,10 +133,83 @@ test('each account request is signed, uses its documented route, and decodes the
     'GET /api/v1/account/push-registrations',
     `DELETE /api/v1/account/push-registrations/${REGISTRATION}`,
     'DELETE /api/v1/account/push-registrations',
-    'GET /api/v1/account/notices',
+    'GET /api/v1/account/notices?numeric=include',
     'GET /api/v1/web-push/vapid-public-key',
   ])
 })
+
+const ended = {
+  kind: 'ended',
+  conditionId: MARKET,
+  noticeId: `${MARKET}-ended`,
+  feed: 'usd1',
+  slot: 'n10',
+  occurredAt: '2026-12-14T09:00:00Z',
+  reason: null,
+}
+const successor = {
+  kind: 'successor',
+  conditionId: CREATOR,
+  noticeId: `${CREATOR}-successor`,
+  feed: 'other12',
+  slot: 'w202802291500',
+  occurredAt: ended.occurredAt,
+  previousEndsAt: '2027-03-26T15:00:00+00:00',
+}
+
+test('numeric notices preserve all end reasons and the successor destination', async () => {
+  const notices = [
+    ended,
+    successor,
+    { ...successor, slot: 'n10', previousEndsAt: null },
+    { ...successor, slot: 'n20' },
+    { ...ended, reason: 'knock-out' },
+    { ...ended, slot: 'n20', reason: 'outage' },
+    { ...ended, slot: successor.slot, reason: 'end-date' },
+  ]
+  assert.deepEqual(await engine(json({ notices })).client.getAccountNotices(), notices)
+})
+
+for (const [name, bad] of Object.entries({
+  'missing feed': { ...ended, feed: undefined },
+  'feed case': { ...ended, feed: 'USD1' },
+  'feed version': { ...ended, feed: 'usd0' },
+  'slot missing': { ...ended, slot: undefined },
+  'slot width': { ...ended, slot: 'n30' },
+  'wide date': { ...successor, slot: 'w202702291500' },
+  'wide hour': { ...successor, slot: 'w202802152400' },
+  'successor reason': { ...successor, reason: null },
+  'missing previous end': { ...successor, previousEndsAt: undefined },
+  'numeric previous end': { ...successor, previousEndsAt: 123 },
+  'invalid previous end': { ...successor, previousEndsAt: '2027-13-26T15:00:00Z' },
+  'ended with previous end': { ...ended, previousEndsAt: null },
+  'resolved with previous end': {
+    kind: 'resolved',
+    noticeId: `${MARKET}-resolved`,
+    conditionId: MARKET,
+    occurredAt: ended.occurredAt,
+    previousEndsAt: null,
+  },
+  'created with previous end': {
+    kind: 'created',
+    noticeId: `${MARKET}-created`,
+    conditionId: MARKET,
+    creatorPubkey: CREATOR,
+    occurredAt: ended.occurredAt,
+    previousEndsAt: successor.previousEndsAt,
+  },
+  'missing reason': { ...ended, reason: undefined },
+  'unknown reason': { ...ended, reason: 'KnockOut' },
+  creator: { ...ended, creatorPubkey: CREATOR },
+  'short condition': { ...ended, conditionId: 'ab', noticeId: 'ab-ended' },
+  'different condition': { ...successor, noticeId: `${MARKET}-successor` },
+  'different kind': { ...ended, noticeId: `${MARKET}-resolved` },
+  'unknown kind': { ...ended, kind: 'end', noticeId: `${MARKET}-end` },
+  'mixed facts': { ...ended, kind: 'resolved', noticeId: `${MARKET}-resolved` },
+}))
+  test(`rejects invalid notice: ${name}`, async () => {
+    await assert.rejects(engine(json({ notices: [bad] })).client.getAccountNotices(), /notices/)
+  })
 
 test('an answer outside the documented bounds or shape is refused', async () => {
   const notice = {

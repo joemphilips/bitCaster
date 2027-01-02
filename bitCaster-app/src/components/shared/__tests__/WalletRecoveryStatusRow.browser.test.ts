@@ -163,7 +163,6 @@ function portfolio(overrides: Partial<PortfolioProps> = {}): PortfolioProps {
     walletState: "ready",
     baseCurrency: "BTC",
     selectedTimeRange: "ALL",
-    profile: { displayName: "Anonymous", avatarUrl: null, bio: "" },
     plChartData: { "1D": [], "1W": [], "1M": [], ALL: [] },
     stats: {
       positionsValueMsat: 0,
@@ -215,7 +214,7 @@ function ShellWithHeader({ balance, children }: { balance: number; children?: Re
   return createElement(AppShell, {
     navigationItems: [
       { label: i18n.t("nav.markets"), href: "/markets", isActive: false },
-      { label: i18n.t("nav.portfolio"), href: "/portfolio", isActive: true },
+      { label: i18n.t("nav.myPage"), href: "/portfolio", isActive: true },
     ],
     user: { name: "Anonymous", balance: useWalletHeaderBalance(balance) },
     isLoggedIn: true,
@@ -270,6 +269,16 @@ function textContrast(element: HTMLElement): number {
     (a, b) => b - a,
   );
   return (light! + 0.05) / (dark! + 0.05);
+}
+
+/** The rows of a list come up when it appears. A colour is read on a row that stands. */
+async function entered(): Promise<void> {
+  await Promise.all(
+    host!
+      .getAnimations({ subtree: true })
+      .filter((item) => item instanceof CSSAnimation && item.animationName.startsWith("enter-"))
+      .map((item) => item.finished.catch(() => undefined)),
+  );
 }
 
 function sellPanel(): ReactNode {
@@ -506,6 +515,7 @@ for (const locale of ["en", "ja"] as const) {
         );
       renderInShell(projected());
       flushSync(() => tab("funds").click());
+      await entered();
 
       const amount = host!.querySelector<HTMLElement>('[data-testid="fund-amount"]')!;
       const mutedColor = getComputedStyle(amount).color;
@@ -576,13 +586,13 @@ for (const locale of ["en", "ja"] as const) {
         await frame();
         const row = statusRow();
         expect(row.dataset.state).toBe(DATA_STATE[state]);
-        const card = tab("positions").closest<HTMLElement>("div.rounded-xl")!;
+        const card = tab("positions").closest<HTMLElement>('[data-testid="portfolio-tabs"]')!;
         geometry.push({
           row: row.getBoundingClientRect().height,
           card: card.getBoundingClientRect().top,
         });
       }
-      // The tab card does not move while the row changes its text.
+      // The tabs do not move while the row changes its text.
       expect(new Set(geometry.map(({ row }) => row)).size).toBe(1);
       expect(new Set(geometry.map(({ card }) => card)).size).toBe(1);
     });
@@ -615,6 +625,7 @@ for (const locale of ["en", "ja"] as const) {
         fund.amount,
       );
       flushSync(() => tab("funds").click());
+      await entered();
 
       const amount = host!.querySelector<HTMLElement>('[data-testid="fund-amount"]')!;
       expect(amount.getAttribute("aria-busy")).toBe("true");

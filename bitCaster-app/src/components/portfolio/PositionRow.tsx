@@ -1,4 +1,4 @@
-import { outcomeDisplayName } from "@/lib/outcomeTerms";
+import { FUTURES_SIDE_TERM, outcomeDisplayName } from "@/lib/outcomeTerms";
 import { useEffect, useRef } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -20,6 +20,8 @@ interface PositionRowProps {
   onClaim?: (positionId: string) => void;
   onDiscard?: (positionId: string) => void;
   onView?: (positionId: string) => void;
+  /** Moves the position to the next market of its series. */
+  onMove?: (positionId: string) => void;
   action?: "claim" | "remove";
   actionsDisabled?: boolean;
   confirmingRemoval?: boolean;
@@ -59,13 +61,14 @@ export function PositionRow({
   onClaim,
   onDiscard,
   onView,
+  onMove,
   action,
   actionsDisabled = false,
   confirmingRemoval = false,
   onConfirmDiscard,
   onCancelDiscard,
 }: PositionRowProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const discardRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const wasConfirming = useRef(false);
@@ -91,7 +94,11 @@ export function PositionRow({
         ? "portfolio.claimAria"
         : "portfolio.claimBadgeAria";
   const sideLabel = position.side.toUpperCase();
-  const positionLabel = fallbackPositionLabel(position, sideLabel);
+  const { futures } = position;
+  const isLong = position.outcomeId === "HI";
+  const positionLabel = futures
+    ? FUTURES_SIDE_TERM[isLong ? "hi" : "lo"]
+    : fallbackPositionLabel(position, sideLabel);
   const hasOutcomeLabel = Boolean(position.outcomeLabel?.trim());
   // The outcome color comes from the market read, so a loading row shows no swatch.
   const categoricalOutcomeLabel = marketLoading ? (
@@ -167,7 +174,27 @@ export function PositionRow({
             <p className={titleClassName}>{title}</p>
           )}
           <div className="flex flex-wrap items-center gap-2 mt-0.5">
-            {isWinner ? (
+            {futures ? (
+              <>
+                {futures.ended && (
+                  <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                    {t(futures.ended === "early" ? "market.earlyEndTitle" : "market.endTitle")}
+                  </span>
+                )}
+                <span
+                  className={`text-xs font-semibold px-1.5 py-0.5 rounded ${activeSideColors[isLong ? "yes" : "no"]}`}
+                >
+                  {positionLabel}
+                </span>
+                {futures.ended !== "early" && (
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {new Date(futures.facts.endsAt).toLocaleDateString(i18n.language, {
+                      dateStyle: "medium",
+                    })}
+                  </span>
+                )}
+              </>
+            ) : isWinner ? (
               <span className="text-xs font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                 {t("portfolio.won")}
                 <span aria-hidden="true">😋</span>
@@ -198,7 +225,8 @@ export function PositionRow({
                 {positionLabel}
               </span>
             )}
-            {hasOutcomeLabel &&
+            {!futures &&
+              hasOutcomeLabel &&
               (isWinner || isLoser || isPending) &&
               (position.side === "Outcome" ? (
                 categoricalOutcomeLabel
@@ -273,6 +301,17 @@ export function PositionRow({
           className={`flex items-center gap-2 sm:contents ${confirmingRemoval ? "min-w-0 w-full" : "ml-auto shrink-0"}`}
         >
           {/* Action Button */}
+          {futures?.next && position.canSell !== false && onMove && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onMove(position.id);
+              }}
+              className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 hover:bg-blue-200 dark:hover:bg-blue-800/40 transition-colors"
+            >
+              {t("futures.roll.title")}
+            </button>
+          )}
           {position.canSell !== false && position.status === "active" && onSell && (
             <button
               onClick={(e) => {

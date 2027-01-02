@@ -1,4 +1,4 @@
-import { requireValidCashuProofs } from './cashuProofAdmission.ts'
+import { deserializeCashuOutput, requireValidCashuProofs } from './cashuProofAdmission.ts'
 import {
   Amount,
   splitAmount,
@@ -897,7 +897,7 @@ export function createDurableCtfRangeRefundOperation(input: {
   const refundAsset = input.resolveKeysetAsset(input.refundKeysetId)
   if (refundAsset === undefined) throw new Error('CTF range refund keyset is unclassified')
   assertSameAsset(source.offerAsset, refundAsset)
-  const outputData = input.outputs.map((output) => OutputData.deserialize(output))
+  const outputData = input.outputs.map((output) => deserializeCashuOutput(output))
   assertRefundOutputs(source, input.refundKeysetId, outputData)
   const request = signPayToUnlockRefund(
     {
@@ -1007,7 +1007,7 @@ export function matchDeterministicDurableCtfRangeRefundProofLocators(input: {
   }
   const locatorsBySecret = new Map<string, DeterministicDurableCtfRangeRefundOutput['locator']>()
   for (const { output, locator } of input.outputs) {
-    const secret = new TextDecoder().decode(OutputData.deserialize(output).secret)
+    const secret = new TextDecoder().decode(deserializeCashuOutput(output).secret)
     if (locatorsBySecret.has(secret))
       throw new Error('CTF range refund output secret is duplicated')
     locatorsBySecret.set(secret, locator)
@@ -1536,7 +1536,7 @@ function decodeManifestEntry(value: unknown): CtfPoolEntry {
     throw new Error('CTF range output data is invalid')
   }
   const id = requireCtfRangeV2KeysetId(value.id, 'manifest keyset id')
-  const output = OutputData.deserialize(value.outputData as unknown as SerializedOutputData)
+  const output = deserializeCashuOutput(value.outputData as unknown as SerializedOutputData)
   if (
     output.blindedMessage.amount.toString() !== value.amount ||
     output.blindedMessage.id !== value.id ||
@@ -1890,7 +1890,7 @@ function manifestMaterial(operation: DurableCtfRangeOperation) {
       id: value.id,
       B_: value.B_,
     },
-    outputData: OutputData.deserialize(value.outputData),
+    outputData: deserializeCashuOutput(value.outputData),
   }))
 }
 
@@ -2682,7 +2682,7 @@ function toCustodyProof(proof: DurableCtfRangeProof) {
 }
 
 function toCustodyOutput(value: SerializedOutputData) {
-  return serializeDurableCustodyOutput(OutputData.deserialize(value))
+  return serializeDurableCustodyOutput(deserializeCashuOutput(value))
 }
 
 function serializeSignature(value: SerializedBlindedSignature): DurableCtfRangeSignature {

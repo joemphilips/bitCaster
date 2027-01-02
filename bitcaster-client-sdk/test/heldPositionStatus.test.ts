@@ -131,6 +131,32 @@ describe('deriveWinner', () => {
 })
 
 describe('classifyHeldPosition', () => {
+  test('numeric positions use the result, including zero, and never the live index', () => {
+    const numeric = { lower: 0, upper: 100 }
+    for (const [resultValue, hi, lo] of [
+      [null, 0, 0],
+      [0, 0, 4000],
+      [25, 1000, 3000],
+      [100, 4000, 0],
+    ] as const) {
+      const numericStatus = { resultValue, index: { value: 80 } }
+      for (const [outcomeCollection, claimableAmount] of [
+        ['HI', hi],
+        ['LO', lo],
+      ] as const) {
+        const result = resultValue === null ? 'pending' : claimableAmount ? 'winner' : 'loser'
+        assert.deepEqual(
+          classifyHeldPosition(held({ outcomeCollection }), {
+            state: 'closed',
+            numeric,
+            numericStatus,
+          }),
+          { closed: true, result, claimableAmount },
+        )
+      }
+    }
+  })
+
   test('a position in an open or unknown market is active', () => {
     const expected = { closed: false, result: 'active', claimableAmount: 0 }
     assert.deepEqual(classifyHeldPosition(held(), { state: 'open', finalOutcome: null }), expected)

@@ -8,7 +8,7 @@ sidebar:
 
 ## Order rules
 
-Choose a market, an outcome, and how many shares to buy or sell.
+For Futures, see [Numeric trading](/technical/reference/numeric-trading/). For order book trades, choose a market, an outcome and a share count.
 Review the quoted cost or sale proceeds and the separate fees before confirming.
 The order cannot buy for more, or sell for less, than the trade value you accept.
 Equal or better execution is allowed. If the current orders give a worse deal,
@@ -45,7 +45,7 @@ These limits do not remove wallet preparation or refund fees.
 Preparation can cost a fee even if no trade completes.
 
 The trade preview has one **Fees** summary with a collapsed breakdown.
-It shows one **Mint fee** row per asset. The **First-trade fee** row appears
+It shows one **Mint fee** row per asset. The **Prepaid fee** row appears
 only if confirmation requires a Participation Score purchase. The app includes
 the purchase amount in the sats subtotal and the Buy total. It subtracts the
 amount from gross Sell proceeds to show net proceeds. If prepaid Score covers
@@ -53,8 +53,8 @@ the order, the app omits the row. The preview does not show the capability
 tariff as a separate fee.
 
 Participation Score is an anti-spam fee. bitCaster charges a few sats of Score
-when your order uses the order book. If your Score balance cannot cover the fee,
-the app buys Score with ordinary sats from your wallet when you confirm.
+when your order uses the order book. If your Score balance is below the required
+balance, the app buys Score with ordinary sats from your wallet when you confirm.
 The purchase can exceed the shortfall. Unused Score stays in your balance for
 later orders. Score is not refundable. `bitcaster-cli score history` shows your recent Score changes,
 including a penalty. See [Participation Score](/technical/architecture/trading-model/#participation-score)
@@ -197,7 +197,7 @@ shows **Updating your wallet…**. This includes the refund of a failed trade.
 
 When bitCaster reports that the settlement of your order is confirmed, the
 wallet applies the result at once. Your balance, your positions, and the
-Portfolio Funds tab then update. You do not need to reload the page. If the
+**Funds** tab of My page then update. You do not need to reload the page. If the
 result is not ready yet, the wallet checks again after short delays, then at
 a longer interval.
 

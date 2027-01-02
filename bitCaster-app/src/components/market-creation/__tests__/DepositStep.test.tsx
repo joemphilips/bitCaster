@@ -237,8 +237,8 @@ describe("DepositStep", () => {
   };
 
   it.each([
-    ["creation", "en", "This payment was refused.", "Portfolio"],
-    ["detail", "ja", "この支払いは受け付けられませんでした。", "ポートフォリオ"],
+    ["creation", "en", "This payment was refused.", "My page"],
+    ["detail", "ja", "この支払いは受け付けられませんでした。", "マイページ"],
   ] as const)("shows one line and one link for a refused payment (%s, %s)", async (...texts) => {
     const [presentation, language, line, link] = texts;
     await i18n.changeLanguage(language);
@@ -284,7 +284,7 @@ describe("DepositStep", () => {
     readBrowserMarketFundingHeadId.mockResolvedValue("payment-2");
     executeBrowserMarketFundingDelivery.mockRejectedValue(new Error("offline"));
     view.rerender(stepTree({ presentation: "detail", conditionId: "b".repeat(64) }));
-    expect(await screen.findByText("offline")).toBeInTheDocument();
+    expect(await screen.findByText(/payment is not confirmed yet/)).toBeInTheDocument();
     expect(input).toBeDisabled();
   });
 
@@ -685,7 +685,7 @@ describe("DepositStep", () => {
     renderStep({ presentation: "detail" });
     await screen.findByText("Awaiting payment…");
     await act(async () => hub!.onConnected!());
-    expect(screen.getByRole("alert")).toHaveTextContent("Failed to submit ecash");
+    expect(screen.getByRole("alert")).toHaveTextContent("The payment is not confirmed yet.");
     expect(screen.getByRole("button", { name: "Retry wallet payment" })).toBeEnabled();
   });
 

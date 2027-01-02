@@ -1,8 +1,7 @@
+import { planCounters } from "./browserSeedCounterGuard";
+import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import Dexie, { liveQuery } from "dexie";
-import {
-  createSpeculativeCounterTranscript,
-  type SpeculativeCounterTranscript,
-} from "@bitcaster/client-sdk/speculativeCounterTranscript";
+import { type SpeculativeCounterTranscript } from "@bitcaster/client-sdk/speculativeCounterTranscript";
 import {
   BrowserWalletCounterDexieStore,
   BrowserWalletCounterSnapshotConflictError,
@@ -147,14 +146,14 @@ export async function createBrowserDurableBolt11MintQuote(
           return true;
         },
       });
-      const readSnapshot = () => counters.readSnapshotInContext({ mintUrl, unit }, pinned.id);
-      let snapshot = await readSnapshot();
+      const readSnapshot = () =>
+        planCounters(context.seed, counters, { mintUrl, unit }, pinned, wallet.mint);
+      let transcript = await readSnapshot();
       context.requireCapturedProfile();
       const mintQuote = await wallet.createMintQuote(amount);
       context.requireCapturedProfile();
       const quote = quoteFromMintResponse(mintUrl, unit, amount, mintQuote);
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const transcript = createSpeculativeCounterTranscript([snapshot]);
         const draftWallet = await createUncachedWalletForMnemonicUnit({
           mintUrl,
           unit,
@@ -200,7 +199,7 @@ export async function createBrowserDurableBolt11MintQuote(
           if (saved !== null) return { quote: saved, invoiceRequest: saved.invoiceRequest };
           if (!(error instanceof BrowserWalletCounterSnapshotConflictError) || attempt === 2)
             throw error;
-          snapshot = await readSnapshot();
+          transcript = await readSnapshot();
         }
       }
       throw new Error("BOLT11 mint preparation exhausted");
@@ -518,7 +517,7 @@ async function recoverObservedQuote(
   if (context.scopeId !== scopeId) {
     throw new Error("The wallet profile changed during mint recovery.");
   }
-  await recoverQuoteOnce(context, quoteRecordId, observed, Date.now());
+  await wakeOnUnfinished(scopeId, recoverQuoteOnce(context, quoteRecordId, observed, Date.now()));
   context.requireCapturedProfile();
 }
 
@@ -532,6 +531,8 @@ export async function recoverBrowserDurableBolt11MintQuotes(): Promise<{
 
 export async function recoverBrowserDurableBolt11MintQuotesInPass(input: {
   readonly passCutoffMs: number;
+  /** The app watches unpaid invoices separately. Then only the unfinished issue of a paid one counts as pending. */
+  readonly watchingInvoices?: boolean;
 }): Promise<{ pending: number; hasMore: boolean }> {
   requirePassCutoff(input.passCutoffMs);
   let context: CoordinatorContext;
@@ -544,7 +545,8 @@ export async function recoverBrowserDurableBolt11MintQuotesInPass(input: {
   context.requireCapturedProfile();
   let pending = 0;
   for (const row of page.rows) {
-    if (!(await recoverQuoteRow(context, row, input.passCutoffMs))) pending += 1;
+    const result = await recoverQuoteRow(context, row, input.passCutoffMs);
+    if (result === "retry" || (result === "waiting" && !input.watchingInvoices)) pending += 1;
   }
   return { pending, hasMore: page.hasMore };
 }
@@ -734,7 +736,7 @@ async function recoverQuoteRow(
   context: CoordinatorContext,
   row: BrowserMintQuoteRow,
   passCutoffMs: number,
-): Promise<boolean> {
+): Promise<"completed" | "waiting" | "retry"> {
   try {
     const quote = readQuoteRow(context.scopeId, row);
     const unit = requireUnit(quote.unit);
@@ -744,14 +746,19 @@ async function recoverQuoteRow(
     const observed = asNut04State((await wallet.checkMintQuote(quote.quoteId)).state);
     if (observed === null || observed === "UNPAID") {
       await markQuoteRecoveryAttempt(context, quote.quoteRecordId, passCutoffMs, observed);
-      if (observed !== "UNPAID" || !isPastExpiryGrace(quote, checkedAtMs)) return false;
-      return endOrRecoverExpiredQuote(context, wallet, quote.quoteRecordId, passCutoffMs);
+      if (observed === null || !isPastExpiryGrace(quote, checkedAtMs)) return "waiting";
+      return (await endOrRecoverExpiredQuote(context, wallet, quote.quoteRecordId, passCutoffMs))
+        ? "completed"
+        : "waiting";
     }
     await recoverQuoteOnce(context, quote.quoteRecordId, observed, passCutoffMs);
-    return true;
+    return "completed";
   } catch {
-    await markQuoteRecoveryAttempt(context, row.quoteRecordId, passCutoffMs, null).catch(() => {});
-    return false;
+    // A paid invoice is repeated soon. A failed check alone waits for the watcher or a new connection.
+    return await markQuoteRecoveryAttempt(context, row.quoteRecordId, passCutoffMs, null).then(
+      (saved) => (saved.observedState === "UNPAID" ? "waiting" : "retry"),
+      () => "waiting" as const,
+    );
   }
 }
 

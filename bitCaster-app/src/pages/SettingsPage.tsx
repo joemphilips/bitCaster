@@ -1,7 +1,8 @@
 import { useCallback, useEffect } from "react";
 import { useSearchParams, useNavigate, useLocation } from "react-router";
-import { useTranslation } from "react-i18next";
 import { DeferredSettings } from "@/components/settings/DeferredSettings";
+import { settingsPageOf } from "@/components/settings/settingsPages";
+import { PageTopBar } from "@/components/shell/PageTopBar";
 import { NostrLogoutConfirmModal } from "@/components/shared/NostrLogoutConfirmModal";
 import { useNostrLogout } from "@/hooks/useNostrLogout";
 import { useWalletStore, DEFAULT_MINT_URL } from "@/stores/wallet";
@@ -15,26 +16,15 @@ import {
   userRemoveMint,
   userRemoveRelay,
 } from "@/lib/walletOps";
-import type { SettingsState, MintConfig, SettingsCategory, ThemeOption } from "@/types/settings";
-
-const VALID_CATEGORIES: readonly SettingsCategory[] = ["general", "cashu", "nostr", "passkeys"];
-
-function isValidCategory(value: string | null): value is SettingsCategory {
-  return value !== null && (VALID_CATEGORIES as readonly string[]).includes(value);
-}
+import type { SettingsState, MintConfig, ThemeOption } from "@/types/settings";
 
 const APP_VERSION = "0.1.0";
 
 export function SettingsPage() {
-  const { t } = useTranslation();
   const walletStore = useWalletStore();
   const settingsStore = useSettingsStore();
   const navigate = useNavigate();
   const location = useLocation();
-  // Subscribe to the setter via a selector so we get the stable reference
-  // zustand guarantees for actions — avoids re-running the deep-link effect
-  // on every unrelated settings-store update.
-  const openCategory = useSettingsStore((s) => s.openCategory);
   const openLogin = useLoginDialogStore((s) => s.openLogin);
   const pendingExtension = useLoginDialogStore((s) => s.pendingExtension);
   function cancelExtension() {
@@ -44,17 +34,9 @@ export function SettingsPage() {
     useLoginDialogStore.setState({ pendingExtension: null });
   }
   const [searchParams] = useSearchParams();
-
-  // Allow other parts of the app (e.g. the market creation wizard) to
-  // deep-link to a specific category via /settings?category=nostr. Use
-  // `openCategory` (non-toggling) rather than `setActiveCategory`, because
-  // StrictMode double-invokes effects and a toggle cancels itself.
-  useEffect(() => {
-    const categoryParam = searchParams.get("category");
-    if (isValidCategory(categoryParam)) {
-      openCategory(categoryParam);
-    }
-  }, [searchParams, openCategory]);
+  // The address names the page: /settings is the list, and /settings?category=nostr is one
+  // page. So the back control of the browser works, and other pages can link to one page.
+  const page = settingsPageOf(searchParams.get("category"));
 
   useEffect(() => {
     let robotsMeta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
@@ -158,10 +140,18 @@ export function SettingsPage() {
 
   return (
     <>
+      {/* The shell shows no logo row and no bar on a phone here. A desktop keeps its header. */}
+      <div className="md:hidden">
+        <PageTopBar
+          fallback={
+            page === "passkeys" ? "/settings?category=security" : page ? "/settings" : "/portfolio"
+          }
+        />
+      </div>
       <DeferredSettings
         seedBackupRequest={location.state?.openSeedBackup ? location.key : undefined}
         keyBackupRequest={location.state?.openKeyBackup ? location.key : undefined}
-        activeCategory={settingsStore.activeCategory}
+        activeCategory={page}
         settings={settingsState}
         seedPhrase={walletStore.mnemonic}
         walletBackupState={walletStore.walletBackupState}
@@ -171,7 +161,10 @@ export function SettingsPage() {
             ? settingsStore.nsecSecret
             : null
         }
-        onCategoryToggle={settingsStore.setActiveCategory}
+        onCategoryChange={(category) =>
+          navigate(category ? `/settings?category=${category}` : "/settings")
+        }
+        onNavigate={navigate}
         onThemeChange={handleThemeChange}
         onTradeNotesChange={settingsStore.setTradeNotesEnabled}
         onProfileIndexerChange={settingsStore.setProfileIndexerEnabled}
@@ -180,6 +173,7 @@ export function SettingsPage() {
         onMintClick={handleMintClick}
         onLogin={openLogin}
         reconnect={!!walletStore.pairedPubkey}
+        hasAccount={!!walletStore.mnemonic || settingsStore.nostrSignerMode !== "none"}
         onCreateWallet={openLogin}
         onConfirmWalletBackup={walletStore.markWalletBackupConfirmed}
         onConfirmSignerBackup={() => settingsStore.setSignerBackupState("confirmed")}
@@ -188,15 +182,6 @@ export function SettingsPage() {
         onAddRelay={userAddRelay}
         onRemoveRelay={userRemoveRelay}
       />
-      {settingsState.nostr.connectionStatus === "disconnected" &&
-        (walletStore.mnemonic || settingsStore.nostrSignerMode !== "none") && (
-          <button
-            className="mx-auto block py-3 text-red-600"
-            onClick={() => handleDisconnectNostr()}
-          >
-            {t("nav.logout")}
-          </button>
-        )}
       {logoutConfirmation && <NostrLogoutConfirmModal {...logoutConfirmation} />}
     </>
   );

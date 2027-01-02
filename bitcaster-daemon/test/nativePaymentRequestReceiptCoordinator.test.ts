@@ -1,4 +1,5 @@
 import { createSpeculativeCounterTranscript } from '@bitcaster-market/client-sdk/speculativeCounterTranscript'
+import { WalletProofImportSqlite } from '../src/walletProofImportSqlite.ts'
 import { readDaemonCounterSnapshots } from '../src/state.ts'
 import { createDaemonStateSqliteSession } from '../src/stateSqlite.ts'
 import { readActivityRows } from './nativeActivityTestHelpers.ts'
@@ -198,7 +199,7 @@ test('concurrent reordered duplicate receipts replay once before fresh classific
     assert.equal(activity.length, 1)
     assert.equal(activity[0]?.item.type, 'deposit')
     assert.equal(activity[0]?.item.amountSubunits, 2)
-    assert.deepEqual(f.counts, { resolved: 1, prepared: 1, complete: 1, checked: 0 })
+    assert.deepEqual(f.counts, { resolved: 1, prepared: 1, complete: 1, checked: 2 })
     const counters = await f.query((db) =>
       db.prepare('SELECT * FROM custody_keyset_counters').all(),
     )
@@ -219,7 +220,7 @@ test('concurrent reordered duplicate receipts replay once before fresh classific
       f.service().receive(message([REGULAR[0]!, REGULAR[0]!])),
       /duplicate proofs/,
     )
-    assert.deepEqual(f.counts, { resolved: 1, prepared: 1, complete: 1, checked: 0 })
+    assert.deepEqual(f.counts, { resolved: 1, prepared: 1, complete: 1, checked: 2 })
   } finally {
     await f.close()
   }
@@ -280,14 +281,21 @@ for (const remaining of [
       f.control.failMint = false
       f.control.state = remaining
       const status = await f.service().recover('request')
-      assert.equal(status.state, remaining === CheckStateEnum.UNSPENT ? 'credited' : 'pending')
+      assert.equal(
+        status.state,
+        remaining === CheckStateEnum.UNSPENT
+          ? 'credited'
+          : remaining === CheckStateEnum.SPENT
+            ? 'failed'
+            : 'pending',
+      )
       assert.equal(await f.targetCount(), remaining === CheckStateEnum.UNSPENT ? 2 : 0)
       assert.equal(f.counts.prepared, 1)
       assert.equal(f.counts.resolved, 1)
       if (remaining === CheckStateEnum.SPENT)
         assert.equal(
           (await f.service().status('request')).state,
-          'pending',
+          'failed',
           'recipient-spent must not be credited',
         )
     } finally {
@@ -344,15 +352,16 @@ for (const remaining of [
     const f = await fixture()
     try {
       await f.create()
+      await saveLegacyReceipt(f)
       let commits = 0
       await assert.rejects(
         f
           .service({
             importFault: (phase) => {
-              if (phase === 'before-commit' && ++commits === 5) throw new Error('page crash')
+              if (phase === 'before-commit' && ++commits === 2) throw Error('page crash')
             },
           })
-          .receive(message(CONDITIONAL_PROOFS)),
+          .recover('request'),
         /page crash/,
       )
       const saved = await f.query((db) => ({
@@ -403,12 +412,28 @@ for (const remaining of [
         )
         await f.service().recover('request')
         assert.deepEqual(await readActivityRows(f.directory), activity)
+      } else if (remaining === CheckStateEnum.SPENT) {
+        const failed = await f.service().recover('request')
+        assert.deepEqual(failed, {
+          requestId: 'request',
+          state: 'failed',
+          amountMsat: 32,
+          error:
+            'Part of the token was received. Another part was already spent. Keep the token. The rest can still be in it.',
+        })
+        assert.deepEqual(await f.service().recover('request'), failed)
+        assert.equal(await f.service().hasUncreditedRequests(), false)
+        await assert.rejects(f.service().receive(message(REGULAR)), /different receipt/)
+        assert.deepEqual(
+          (await readActivityRows(f.directory)).map((r) => r.item.amountSubunits),
+          [32],
+        )
       } else {
         await assert.rejects(f.service().recover('request'), /not spendable|state response/)
         assert.equal((await f.service().status('request')).state, 'pending')
         assert.equal(await f.targetCount(), 0)
       }
-      assert.equal(f.counts.resolved, 1)
+      assert.equal(f.counts.resolved, 0)
       assert.equal(f.counts.prepared, 0)
     } finally {
       await f.close()
@@ -416,14 +441,14 @@ for (const remaining of [
   })
 }
 
-test('complete conditional acceptance rolls back source roots, page links, and receipt together', async () => {
+test('conditional acceptance rolls back counters, swaps and receipt together', async () => {
   const f = await fixture()
   try {
     await f.create()
     await assert.rejects(
       f
         .service({
-          importFault: (phase) => {
+          receiveFault: (phase) => {
             if (phase === 'before-commit') throw new Error('accept crash')
           },
         })
@@ -437,9 +462,10 @@ test('complete conditional acceptance rolls back source roots, page links, and r
         'wallet_proof_import_roots',
         'wallet_proof_import_pages',
         'custody_operations',
+        'custody_keyset_counters',
       ].map((table) => db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n),
     )
-    assert.deepEqual(counts, [0, 0, 0, 0, 0])
+    assert.deepEqual(counts, [0, 0, 0, 0, 0, 0])
     assert.equal((await f.service().status('request')).state, 'awaiting')
   } finally {
     await f.close()
@@ -522,6 +548,8 @@ async function fixture() {
     failMint: false,
     state: CheckStateEnum.UNSPENT as CheckStateEnum,
     missingStates: false,
+    spentLast: false,
+    batches: [] as number[],
     restoreOutputs: false,
     invalidMetadata: false,
   }
@@ -533,6 +561,11 @@ async function fixture() {
     loadMint: async () => {},
     receive: async () => [],
     send: async () => ({ keep: [], send: [] }),
+    completeConditionalSwap: async ({
+      outputDataByLabel,
+    }: {
+      outputDataByLabel: { receive: OutputData[] }
+    }) => ({ receive: outputDataByLabel.receive.map(sign) }),
     completeSwap: async () => {
       counts.complete++
       if (control.failMint) throw new Error('mint unavailable')
@@ -540,6 +573,7 @@ async function fixture() {
     },
     checkProofsStates: async (proofs: readonly Pick<Proof, 'id' | 'secret'>[]) =>
       states(proofs, control.state),
+    mint: { restore: async () => ({ outputs: [] }) },
     getKeyset: () => ({ id: REGULAR_ID, unit: 'msat', keys: KEYS, fee: 0, verify: () => true }),
   }
   const service = (
@@ -597,7 +631,10 @@ async function fixture() {
         walletFor: async () => wallet,
         checkProofsStates: async (_mint, proofs) => {
           counts.checked += proofs.length
-          return control.missingStates ? [] : states(proofs, control.state)
+          control.batches.push(proofs.length)
+          const answer = states(proofs, control.state)
+          if (control.spentLast) answer.at(-1)!.state = CheckStateEnum.SPENT
+          return control.missingStates ? [] : answer
         },
         prepareRegular: async ({ proofs }) => {
           counts.prepared++
@@ -688,6 +725,86 @@ function sign(output: OutputData): Proof {
   )
 }
 
+for (const phase of ['before-commit', 'after-commit'] as const)
+  test('failed conditional receipt waits for every group ' + phase, async (t) => {
+    const f = await fixture()
+    t.after(f.close)
+    await f.create()
+    await saveLegacyReceipt(f)
+    f.control.state = CheckStateEnum.SPENT
+    let commits = 0
+    await assert.rejects(
+      f
+        .service({
+          importFault: (p) => {
+            if (p === phase && ++commits === 2) throw Error('stop')
+          },
+        })
+        .recover('request'),
+      /stop/,
+    )
+    const before = phase === 'before-commit'
+    const service = f.service()
+    assert.equal((await service.status('request')).state, before ? 'pending' : 'failed')
+    assert.equal(await service.hasUncreditedRequests(), before)
+    f.counts.checked = 0
+    const status = await service.recover('request')
+    assert.deepEqual(status, {
+      requestId: 'request',
+      state: 'failed',
+      amountMsat: 0,
+      error: 'The token was already spent, so nothing was received.',
+    })
+    assert.equal(f.counts.checked, Number(before))
+    assert.equal(await service.hasUncreditedRequests(), false)
+    assert.deepEqual(await readActivityRows(f.directory), [])
+  })
+
+for (const [kind, proofs] of [
+  ['regular', REGULAR],
+  ['outcome', [CONDITIONAL_PROOFS[0]!, CONDITIONAL_PROOFS.at(-1)!]],
+] as const)
+  for (const other of [CheckStateEnum.SPENT, CheckStateEnum.UNSPENT, CheckStateEnum.PENDING])
+    test(`spent token leaves request awaiting (${kind}, ${other})`, async (t) => {
+      const f = await fixture()
+      t.after(f.close)
+      await f.create()
+      f.control.state = other
+      f.control.spentLast = true
+      await assert.rejects(f.service().receive(message(proofs)), {
+        message:
+          other !== CheckStateEnum.SPENT
+            ? 'The mint reports 1 spent proof. Keep the token. Ask the sender to resend the rest.'
+            : 'The token was already spent, so nothing was received.',
+      })
+      assert.deepEqual(f.control.batches, [2])
+      assert.equal(f.counts.prepared, 0)
+      assert.equal((await f.service().status('request')).state, 'awaiting')
+      assert.deepEqual(
+        await f.query((db) =>
+          [
+            'native_payment_request_receipts',
+            'wallet_proof_import_roots',
+            'wallet_proof_import_pages',
+            'custody_operations',
+            'custody_proofs',
+            'target_keyset_counters',
+          ].map((table) => db.prepare(`SELECT count(*) n FROM ${table}`).get()!.n),
+        ),
+        [0, 0, 0, 0, 0, 0],
+      )
+      f.control.spentLast = false
+      f.control.state = CheckStateEnum.UNSPENT
+      const good = proofs.map(({ id }, i) => proof(id, 'fresh-' + i))
+      assert.deepEqual(await f.service().receive(message(good)), {
+        state: 'credited',
+        requestId: 'request',
+        amountMsat: 2,
+        proofCount: 2,
+      })
+      assert.equal(await f.targetCount(), 2)
+    })
+
 for (const first of ['request', 'import']) {
   test('one conditional token cannot credit another request after ' + first, async (t) => {
     const f = await fixture()
@@ -734,5 +851,64 @@ for (const first of ['request', 'import']) {
     assert.equal((await f.service().status('other')).state, 'awaiting')
     assert.deepEqual(await counts(), before)
     assert.equal(await f.targetCount(), 2)
+  })
+}
+
+test('spent conditional receipt precedes a conflicting local proof', async (t) => {
+  const f = await fixture()
+  t.after(f.close)
+  const { nprofile } = await f.create()
+  await f.service().receive(message(CONDITIONAL_PROOFS.slice(0, 1)))
+  await f.service().create({ requestId: 'other', nprofile })
+  f.control.state = CheckStateEnum.SPENT
+  await assert.rejects(
+    f.service().receive(message(CONDITIONAL_PROOFS.slice(0, 2), { id: 'other' })),
+    { message: 'The token was already spent, so nothing was received.' },
+  )
+  assert.equal((await f.service().status('other')).state, 'awaiting')
+})
+
+// Save the old page manifests before the first page is applied.
+async function saveLegacyReceipt(f: Awaited<ReturnType<typeof fixture>>) {
+  const { scopeId } = f.fence
+  for (const k of CONDITIONAL) {
+    const importer = new DurableWalletProofImportCoordinator(
+      f.directory,
+      () => f.fence,
+      Date.now,
+      (p) => {
+        if (p === 'after-commit') throw Error('manifest saved')
+      },
+    )
+    await assert.rejects(
+      importer.importOutcomeProofs({
+        mintUrl: MINT,
+        asset: {
+          kind: 'Outcome',
+          conditionId: k.identity.conditionId,
+          outcomeSetId: 'YES',
+          baseAsset: 'sat',
+          unit: 'msat',
+        },
+        keysets: [k],
+        proofs: CONDITIONAL_PROOFS.filter((p) => p.id === k.id),
+        checkProofsStates: async (p) => states(p, CheckStateEnum.UNSPENT),
+      }),
+      /manifest saved/,
+    )
+  }
+  await f.query((db) => {
+    const roots = db
+      .prepare('SELECT root_id FROM wallet_proof_import_roots ORDER BY proof_count DESC')
+      .all()
+    new NativePaymentRequestReceiptSqlite(db).bindConditional(
+      paymentRequestReceiptBinding({
+        scopeId,
+        requestId: 'request',
+        mintUrl: MINT,
+        proofs: CONDITIONAL_PROOFS,
+      }),
+      roots.map((row) => new WalletProofImportSqlite(db).load(scopeId, String(row.root_id))!),
+    )
   })
 }

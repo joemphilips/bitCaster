@@ -1,6 +1,16 @@
 import { createHash } from 'node:crypto'
 import {
   MAX_CONDITION_REGISTRATION_FEE_SUBUNITS,
+  prepareNumericMarket,
+  MintError,
+  isRegistrationFeeRefusal,
+  EngineClientError,
+  CreateMarketError,
+  verifyNumericCreationMint,
+  requireNumericMarketRegistration,
+  readMarketCreationMintRegistration,
+  registerCtfCondition,
+  createMarketViaEngine,
   deriveDurableCustodyScopeId,
   deriveDurableCustodyWalletId,
   normalizeMarketCreationInput,
@@ -11,6 +21,11 @@ import {
   validateMarketCreateEngineUrl,
 } from '@bitcaster-market/client-sdk'
 import { WalletOperationTooLargeError } from '@bitcaster-market/client-sdk/walletOperationSize'
+import { NUMERIC_OUTCOMES } from '@bitcaster-market/client-sdk/ctfNumericCondition'
+import {
+  currentNativeRegistrationFee,
+  prepareNativeConditionRegistrationFee,
+} from './nativeConditionRegistrationFee.ts'
 import { COMBINE_PROOFS } from './walletOperationAdvice.ts'
 import { ApprovedWalletDebitExceededError } from './approvedWalletDebit.ts'
 import { createAuthenticatedBitcasterEngineClient } from './engineClient.ts'
@@ -30,15 +45,18 @@ import { createNativeOracleHelperAdapter } from './nativeOracleHelper.ts'
 import { normalizeOracleRelayUrls } from './nativeOraclePublication.ts'
 import type { NativeMarketCreationInput } from './nativeMarketOracle.ts'
 import { readMarketThumbnailFile } from '@bitcaster-market/client-sdk/marketThumbnailFile'
-import { profileDir, readProfile } from './profile.ts'
-import { readSecrets, readSelectedDaemonSigner } from './secrets.ts'
+import { profileDir, readProfile, type DaemonProfile } from './profile.ts'
+import { readSecrets, readSelectedDaemonSigner, type DaemonSecrets } from './secrets.ts'
 import { createWallet, type WalletOpsDependencies } from './walletOps.ts'
 import type { DaemonCommand, DaemonResponse } from './protocol.ts'
+
+const creating = new Map<string, Promise<DaemonResponse>>()
 
 type CreationCommand = Extract<
   DaemonCommand,
   {
     method:
+      | 'market.create-numeric'
       | 'market.create-native'
       | 'market.creation-resume'
       | 'market.creation-status'
@@ -63,7 +81,9 @@ export async function dispatchNativeMarketCreation(
         ok: false,
         code: 'market-creation-debit-exceeded',
         error:
-          'The registration fee exceeds the approved wallet debit. Check creation-status. Use creation-quote before approving a registration fee, then retry the same creation ID.',
+          command.method === 'market.create-numeric'
+            ? 'The fee exceeds the approved debit.'
+            : 'The registration fee exceeds the approved wallet debit. Check creation-status. Use creation-quote before approving a registration fee, then retry the same creation ID.',
       }
     if (error instanceof WalletOperationTooLargeError)
       return { ok: false, code: error.code, error: `${error.message} ${COMBINE_PROOFS}` }
@@ -72,7 +92,9 @@ export async function dispatchNativeMarketCreation(
       ok: false,
       code: 'market-creation-incomplete',
       error:
-        'Market creation did not complete. Check creation-status and retry the same creation ID. Use creation-quote before approving a registration fee.',
+        command.method === 'market.create-numeric'
+          ? 'Retry numeric creation with the same inputs.'
+          : 'Market creation did not complete. Check creation-status and retry the same creation ID. Use creation-quote before approving a registration fee.',
     }
   }
 }
@@ -111,8 +133,7 @@ async function runNativeMarketCreationCommand(
             },
     }
   }
-  const selectedSigner = await readSelectedDaemonSigner()
-  if (!selectedSigner.enabled && command.method === 'market.create-native')
+  if (command.method === 'market.create-native' && !(await readSelectedDaemonSigner()).enabled)
     return { ok: false, error: 'Application signer is disconnected.' }
   const validation = validateMarketCreateEngineUrl(profile.engineBaseUrl, true)
   if (!validation.ok) return { ok: false, error: validation.error, code: validation.code }
@@ -129,6 +150,8 @@ async function runNativeMarketCreationCommand(
       ))
     },
   }
+  if (command.method === 'market.create-numeric')
+    return createNumeric(command.params, profile, secrets, deps, payment.coordinator)
   if (command.method === 'market.creation-quote') {
     const registration = await readRegistrationPolicy(profile.mintUrl, command.params.outcomes)
     if (registration.requiredFeeMsat === 0)
@@ -239,6 +262,8 @@ async function runNativeMarketCreationCommand(
         return payment.coordinator
       },
       wallet,
+      readFee: async (outcomes) =>
+        (await readRegistrationPolicy(profile.mintUrl, outcomes)).requiredFeeMsat,
       createWallet: (source) =>
         createWallet(profile.mintUrl, secrets, deps, 'sat', 'msat', undefined, source),
       seed: Buffer.from(secrets.walletSeedHex, 'hex'),
@@ -295,4 +320,168 @@ async function readRegistrationPolicy(mintUrl: string, outcomes: readonly string
       ? { outcomeCollections: requiredMarketCreationOutcomeCollections(outcomes) }
       : {}),
   }
+}
+
+async function createNumeric(
+  params: Extract<CreationCommand, { method: 'market.create-numeric' }>['params'],
+  profile: DaemonProfile,
+  secrets: DaemonSecrets,
+  deps: WalletOpsDependencies,
+  coordinator: DaemonDurableOutgoingCashuCoordinator,
+): Promise<DaemonResponse> {
+  let market: ReturnType<typeof prepareNumericMarket>
+  try {
+    if (
+      (params.step !== 'mint' && params.step !== 'engine') ||
+      !Number.isSafeInteger(params.maxWalletDebitMsat) ||
+      params.maxWalletDebitMsat < 0
+    )
+      throw new Error()
+    market = prepareNumericMarket(params)
+  } catch {
+    return { ok: false, code: 'invalid-numeric-creation', error: 'Invalid numeric market request.' }
+  }
+  const { conditionId, metadata } = market
+  const ended = () => Date.now() >= params.maturityEpoch * 1000
+  const result = (state: 'absent' | 'mint' | 'engine' | 'uncertain', code?: string) => ({
+    ok: true as const,
+    result: { conditionId, state, ...(code && { code }) },
+  })
+  const seed = Buffer.from(secrets.walletSeedHex, 'hex')
+  const walletId = deriveDurableCustodyWalletId(seed)
+  const scopeId = deriveDurableCustodyScopeId({ scopeKind: 'wallet', walletId })
+  if (deps.getCustodyFence!().scopeId !== scopeId)
+    return { ok: false, error: 'Market creation requires the selected wallet.' }
+  const { mintUrl, engineBaseUrl } = profile
+  const walletFor = (source?: import('@cashu/cashu-ts').CounterSource) =>
+    createWallet(mintUrl, secrets, deps, 'sat', 'msat', undefined, source)
+  const fetchStep: typeof fetch = (url, init) =>
+    fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(10000) })
+  const lookup = () => readMarketCreationMintRegistration(mintUrl, conditionId, fetchStep)
+  // The daemon owns the profile. Concurrent calls must look again after the first write.
+  const run = (creating.get(conditionId) ?? Promise.resolve()).then(step, step)
+  creating.set(conditionId, run)
+  try {
+    return await run
+  } finally {
+    if (creating.get(conditionId) === run) creating.delete(conditionId)
+  }
+
+  async function step() {
+    let reason = 'mint-unavailable'
+    try {
+      let record = await lookup()
+      reason = 'fee-pending'
+      const { attempt, transferId, saved, costs } = await currentNativeRegistrationFee(
+        coordinator,
+        conditionId,
+        mintUrl,
+      )
+      const maxWalletDebitMsat = params.maxWalletDebitMsat - costs
+      if (saved && saved.mintUrl !== mintUrl) return result('uncertain', 'different-mint')
+      let wallet: ReturnType<typeof walletFor> | undefined
+      if (record === null) {
+        if (saved?.deliveryState === 'reclaim-prepared') {
+          wallet = walletFor()
+          await wallet.loadMint()
+          await coordinator.reclaim({ transferId, wallet })
+          return result('absent', '13044')
+        }
+        if (params.step === 'engine') return result('absent', 'missing-condition')
+        if (ended()) return result('absent', 'ended')
+        const requiredFeeMsat = saved
+          ? Number(saved.requestedAmount)
+          : (await readRegistrationPolicy(mintUrl, NUMERIC_OUTCOMES)).requiredFeeMsat
+        if (requiredFeeMsat > maxWalletDebitMsat)
+          throw new ApprovedWalletDebitExceededError('Numeric fee exceeds the approved debit.')
+        if (ended()) return result('absent', 'ended')
+        if (requiredFeeMsat) {
+          wallet = walletFor()
+          await wallet.loadMint()
+        }
+        const fee = await prepareNativeConditionRegistrationFee(
+          { coordinator },
+          {
+            creationId: conditionId,
+            mintUrl,
+            requiredFeeMsat,
+            seed,
+            wallet,
+            createWallet: walletFor,
+            maxWalletDebitMsat,
+            attempt,
+          },
+        )
+        if (fee.kind === 'pending' || fee.kind === 'already-spent')
+          return result('uncertain', 'fee-' + fee.kind)
+        if (ended()) return result('absent', 'ended')
+        let refusal: unknown
+        reason = await registerCtfCondition(
+          {
+            ...market,
+            collateral: 'msat',
+            ...(fee.kind === 'prepared' ? { fee: fee.feeProofs } : {}),
+          },
+          { fetch: fetchStep, endpoint: mintUrl.replace(/\/+$/, '') + '/v1/conditions' },
+        ).then(
+          () => 'mint-unconfirmed',
+          (error) => {
+            refusal = error
+            return creationCode(error)
+          },
+        )
+        record = await lookup()
+        if (record === null) {
+          if (isRegistrationFeeRefusal(refusal) && fee.kind === 'prepared') {
+            const id = fee.transferId
+            await coordinator.reclaimRegistrationFee(seed, id, mintUrl, wallet!, walletFor)
+          }
+          return result('absent', reason)
+        }
+      }
+      reason = 'different-condition'
+      const condition = verifyNumericCreationMint(market, mintUrl, record)
+      reason = 'fee-pending'
+      if (wallet || saved?.deliveryState === 'delivery-pending') {
+        if (!wallet) {
+          wallet = walletFor()
+          await wallet.loadMint()
+        }
+        await coordinator.classifyBearerTransfer({ transferId, wallet })
+      }
+      if (params.step === 'mint') return result('mint')
+      const engine = createAuthenticatedBitcasterEngineClient({
+        baseUrl: engineBaseUrl,
+        fetchImpl: fetchStep,
+        nostrSecretKeyHex: secrets.nostrSecretKeyHex,
+      })
+      reason = 'engine-unavailable'
+      let registration = await engine.getMarketRegistration(conditionId)
+      if (registration === null) {
+        if (ended()) return result('mint', 'ended')
+        reason = await createMarketViaEngine(engine, conditionId, metadata).then(
+          () => 'engine-unconfirmed',
+          creationCode,
+        )
+        registration = await engine.getMarketRegistration(conditionId)
+      }
+      if (registration === null) return result('mint', reason)
+      reason = 'different-registration'
+      requireNumericMarketRegistration(registration, conditionId, condition)
+      return result('engine')
+    } catch (error) {
+      if (error instanceof ApprovedWalletDebitExceededError) throw error
+      if (error instanceof WalletOperationTooLargeError) throw error
+      return result('uncertain', creationCode(error, reason))
+    }
+  }
+}
+
+function creationCode(error: unknown, fallback = 'unconfirmed') {
+  if (error instanceof MintError) {
+    if (Number.isSafeInteger(error.code) && error.code > 0) return String(error.code)
+  } else if (error instanceof EngineClientError || error instanceof CreateMarketError) {
+    if (error.code && /^[a-z][a-z0-9_-]{0,63}$/.test(error.code)) return error.code
+  } else return fallback
+  return error.status && error.status >= 400 ? String(error.status) : fallback
 }

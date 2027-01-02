@@ -78,11 +78,13 @@ export async function withDaemonStateSqliteTransaction<T>(
 }
 
 export function configureDaemonStateSqlite(database: DatabaseSync): void {
+  // The wait time comes first: the next statement reads the file, and another process can hold its lock.
   database.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
     PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 5000;
+    PRAGMA temp_store = MEMORY; -- a read-only container has no temporary folder
   `)
 }
 

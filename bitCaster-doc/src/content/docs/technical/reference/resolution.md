@@ -24,7 +24,7 @@ submits the attestation through the matching engine, which sends it to the
 mint. The CLI submits it to the mint directly. Nostr relays carry messages;
 they do not decide which result is valid.
 
-After the mint accepts the result, winning tokens can be redeemed for their
+[Numeric markets](/technical/architecture/numeric-markets/) pay proportionally. Once the mint records a named outcome, it redeems winning tokens at their
 face value, subject to mint fees and the redemption period. Losing tokens do
 not receive the winning payout. In an ordinary YES/NO market, only tokens
 for the attested outcome win.
@@ -198,7 +198,7 @@ A restored refusal record can lack verified losing evidence. The wallet keeps
 these conditional tokens and shows their retained amount. You cannot claim,
 sell, or remove tokens in this retained, unverified state.
 
-Open Portfolio and select Cash out for a winning position. A claim can finish
+Open My page and select Cash out for a winning position. A claim can finish
 in parts. Each completed payout stays in your wallet if another part fails.
 
 If the claim is pending, keep the wallet data and select Cash out again. The pending

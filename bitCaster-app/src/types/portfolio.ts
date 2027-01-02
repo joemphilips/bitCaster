@@ -1,5 +1,5 @@
 import type { WalletRecoveryHoldingsRead } from "@bitcaster/client-sdk/walletRecoveryStatus";
-import type { NostrProfileFetchStatus } from "./settings";
+import type { NumericFacts } from "@/lib/numericMarket";
 
 // =============================================================================
 // Wallet & Currency Types
@@ -24,16 +24,6 @@ export interface PLChartData {
   "1W": PLChartDataPoint[];
   "1M": PLChartDataPoint[];
   ALL: PLChartDataPoint[];
-}
-
-// =============================================================================
-// User Profile Types
-// =============================================================================
-
-export interface UserProfile {
-  displayName: string;
-  avatarUrl: string | null;
-  bio?: string;
 }
 
 // =============================================================================
@@ -100,6 +90,13 @@ export interface Position {
   outcomeLabel?: string;
   /** Persisted accent for one primitive categorical outcome. */
   outcomeColor?: string;
+  /** Set for a token of a numeric market. It gives the title, the direction, the badge, and the end date. */
+  futures?: {
+    facts: Pick<NumericFacts, "feed" | "unit" | "slot" | "endsAt">;
+    ended: "early" | "on-time" | null;
+    /** The next market of the series is open. */
+    next: boolean;
+  };
   canClaimPayout?: boolean;
   /** Retained conditional face amount; excluded from action and value amounts. */
   retainedUnverifiedAmountSubunits?: number;
@@ -204,7 +201,11 @@ import type { ActivityItem as RecordedActivityItem } from "@bitcaster/client-sdk
 /** Catalogue display metadata. Never persist this projection as activity facts. */
 export interface ActivityDisplayItem extends RecordedActivityItem {
   onchain?: boolean;
-  activityMarket?: { title: string | null; outcomes: readonly string[] };
+  activityMarket?: {
+    title: string | null;
+    outcomes: readonly string[];
+    numeric?: Pick<NumericFacts, "feed" | "unit" | "slot">;
+  };
 }
 
 // =============================================================================
@@ -255,7 +256,7 @@ export type CreatedMarket = CreatedMarketDisplay &
 /** Completed claim feedback. This snapshot is not custody or an actionable holding. */
 export interface ClaimCelebration {
   id: string;
-  position: Pick<Position, "id" | "marketTitle" | "baseAsset">;
+  position: Pick<Position, "id" | "marketTitle" | "baseAsset" | "futures">;
   /** The user's own ecash came back. Nothing was earned. */
   isOwnFunding?: boolean;
   creditedAmountSubunits: number;
@@ -272,10 +273,6 @@ export interface PortfolioProps {
   /** Currently selected P/L time range */
   selectedTimeRange: PLTimeSelector;
 
-  /** User profile information */
-  profile: UserProfile;
-  profileFetchStatus?: NostrProfileFetchStatus;
-
   /** Estimated portfolio-value history for each time range */
   plChartData: PLChartData;
 
@@ -284,6 +281,12 @@ export interface PortfolioProps {
 
   /** Portfolio statistics */
   stats: PortfolioStats;
+
+  /**
+   * The sats of all mints that the wallet can spend now, in msat. Null: the wallet
+   * recovery has not settled it.
+   */
+  spendableMsat?: number | null;
 
   /** User's positions in markets */
   positions: Position[];
@@ -333,6 +336,9 @@ export interface PortfolioProps {
   /** Called when user clicks Sell on a position */
   onSellPosition?: (positionId: string) => void;
 
+  /** Moves a position of a numeric market to the next market of its series. */
+  onMovePosition?: (positionId: string) => void;
+
   /** Called when user clicks to view position details */
   onViewPosition?: (positionId: string) => void;
 
@@ -376,8 +382,8 @@ export interface PortfolioProps {
   onDismissAssetPageError?: () => void;
 
   /**
-   * No Nostr signer is connected. The page shows the login action beneath
-   * ProfileCard and the reason that values are missing.
+   * No Nostr signer is connected. The page shows the login action and the
+   * reason that values are missing.
    */
   showConnectNostrCta?: boolean;
   nostrConnectionPending?: boolean;

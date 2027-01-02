@@ -49,7 +49,9 @@ const ORDER: Notification = {
   marketTitle: "Title A",
 };
 
-function engine(options: { catalogueDown?: boolean; holdNotices?: Promise<void> } = {}) {
+function engine(
+  options: { catalogueDown?: boolean; holdNotices?: Promise<void>; notices?: object[] } = {},
+) {
   const requests: Array<{ path: string; signed: boolean; ids?: string[] }> = [];
   vi.stubGlobal(
     "fetch",
@@ -61,7 +63,7 @@ function engine(options: { catalogueDown?: boolean; holdNotices?: Promise<void> 
       requests.push({ path: url.pathname, signed, ...(ids ? { ids } : {}) });
       if (url.pathname === "/api/v1/account/notices") {
         await options.holdNotices;
-        return Response.json({ notices: NOTICES });
+        return Response.json({ notices: options.notices ?? NOTICES });
       }
       if (url.pathname === "/api/v1/nostr-profiles")
         return Response.json({
@@ -72,7 +74,9 @@ function engine(options: { catalogueDown?: boolean; holdNotices?: Promise<void> 
         });
       if (url.pathname === "/api/v1/markets/query" && !options.catalogueDown)
         return Response.json({
-          markets: (ids ?? []).map((conditionId) => ({ conditionId, title: TITLES[conditionId] })),
+          markets: (ids ?? [])
+            .filter((id) => id !== RESOLVED || url.searchParams.get("numeric") === "include")
+            .map((conditionId) => ({ conditionId, title: TITLES[conditionId] })),
           nextCursor: null,
         });
       return Response.json({ code: "unavailable" }, { status: 503 });
@@ -122,6 +126,49 @@ describe("readAccountNotices", () => {
     expect(screen.getByText("Resolved: Title B")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Carol created “Title A”"));
     expect(navigate).toHaveBeenCalledWith(`/markets/${CREATED}`);
+  });
+
+  it("says that a Futures market ended and that the next one opened", async () => {
+    const notice = (id: string, kind: string, slot: string, facts: object = {}) => ({
+      noticeId: `${id.repeat(64)}-${kind}`,
+      kind,
+      conditionId: id.repeat(64),
+      feed: "usd1",
+      slot,
+      occurredAt: `2026-12-1${id}T10:00:00Z`,
+      ...facts,
+    });
+    const end = new Date(new Date().getFullYear() + 1, 0, 8, 12);
+    const fake = engine({
+      notices: [
+        notice("6", "successor", "n10", { previousEndsAt: end.toISOString() }),
+        notice("5", "successor", "n20", { previousEndsAt: null }),
+        notice("4", "successor", "w202706251500", { previousEndsAt: "2026-12-14T10:00:01Z" }),
+        notice("3", "ended", "n10", { reason: "knock-out" }),
+        notice("2", "ended", "n20", { reason: "end-date" }),
+        notice("1", "ended", "w202703261500", { reason: null }),
+      ],
+    });
+    const signer = new NDKPrivateKeySigner(SIGNER_KEY);
+    getNdk().signer = signer;
+
+    await readAccountNotices(signer);
+
+    expect(texts()).toEqual([
+      "US dollar 10x ends Jan 8, 12:00 PM. Positions can now be extended.",
+      "The next US dollar 5x market opened",
+      "The next US dollar 1x market opened",
+      "US dollar 10x ended early",
+      "US dollar 5x ended",
+      "US dollar 1x ended",
+    ]);
+    // The asset and the range name the market. No list read is needed.
+    expect(fake.requests.map(({ path }) => path)).toEqual(["/api/v1/account/notices"]);
+    const navigate = vi.fn();
+    render(<NotificationBell onNavigate={navigate} />);
+    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+    fireEvent.click(screen.getByText("The next US dollar 1x market opened"));
+    expect(navigate).toHaveBeenCalledWith(`/markets/${"4".repeat(64)}`);
   });
 
   it("names the creator only when the name is known", () => {

@@ -10,6 +10,8 @@ import {
   type DurableProofOperationFacts,
   type DurableProofOperationKeysetFactsInput,
 } from './durableCustody.ts'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import { deserializeCashuOutput } from './cashuProofAdmission.ts'
 import { amountToNumber } from './proofSelection.ts'
 
 export type DurableCustodyProofOperationKind =
@@ -97,21 +99,18 @@ export function serializeDurableCustodyOutput(output: OutputDataLike): DurableCu
 }
 
 export function deserializeDurableCustodyOutput(output: DurableCustodyPlannedOutput): OutputData {
-  const rebuilt = OutputData.createSingleData(
-    amountToNumber(output.blindedMessage.amount),
-    output.blindedMessage.id,
-    output.secret,
-    BigInt(output.blindingFactor),
-  )
-  if (rebuilt.blindedMessage.B_ !== output.blindedMessage.B_) {
+  const { amount, id, B_ } = output.blindedMessage
+  const blindedMessage = { amount: amountToNumber(amount).toString(), id, B_ }
+  const secret = bytesToHex(new TextEncoder().encode(output.secret))
+  try {
+    if (B_ !== B_.toLowerCase()) throw new Error('Noncanonical B_')
+    const blindingFactor = BigInt(output.blindingFactor).toString()
+    const rebuilt = deserializeCashuOutput({ blindedMessage, secret, blindingFactor })
+    rebuilt.ephemeralE = output.ephemeralE
+    return rebuilt
+  } catch {
     throw new Error('custody blinded output does not match its exact private material')
   }
-  return new OutputData(
-    rebuilt.blindedMessage,
-    rebuilt.blindingFactor,
-    rebuilt.secret,
-    output.ephemeralE,
-  )
 }
 
 export type DurableCustodyMintKeyResolver = (

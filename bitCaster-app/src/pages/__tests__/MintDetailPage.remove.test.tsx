@@ -125,7 +125,7 @@ describe("MintDetailPage removal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove Mint" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This mint has an unfinished transfer. Wait for it, or take the Ecash back in your Portfolio first.",
+      "This mint has an unfinished transfer. Wait for it, or take the Ecash back on My page first.",
     );
     expect(mocks.removeMint).not.toHaveBeenCalled();
   });
@@ -157,7 +157,7 @@ describe("MintDetailPage removal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The wallet operation could not start. Try again.",
+      "We could not confirm that this finished. Check your balance before you try again.",
     );
     expect(mocks.removeMint).not.toHaveBeenCalled();
   });

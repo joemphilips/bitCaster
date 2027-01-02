@@ -54,6 +54,9 @@
     --font-heading: 'Inter', sans-serif;
     --font-body: 'Inter', sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
+
+    /* Space at the bottom that the floating navigation of a phone covers */
+    --shell-nav-space: calc(4.25rem + env(safe-area-inset-bottom));
   }
 
   body {
@@ -101,6 +104,49 @@
   }
 }
 
+@layer components {
+  /* A button, a row or a card gives way a little under a finger. */
+  .press {
+    @apply transition-transform duration-100 ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100;
+  }
+  /* The first eight items of a list come up one after the other, all within a third of
+     a second. The items after them stand at once, so a long list starts few movements. */
+  .enter-list > :nth-child(-n + 8) {
+    @apply animate-enter-rise;
+    animation-duration: 220ms;
+  }
+  .enter-list > :nth-child(2) {
+    animation-delay: 15ms;
+  }
+  .enter-list > :nth-child(3) {
+    animation-delay: 30ms;
+  }
+  .enter-list > :nth-child(4) {
+    animation-delay: 45ms;
+  }
+  .enter-list > :nth-child(5) {
+    animation-delay: 60ms;
+  }
+  .enter-list > :nth-child(6) {
+    animation-delay: 75ms;
+  }
+  .enter-list > :nth-child(7) {
+    animation-delay: 90ms;
+  }
+  .enter-list > :nth-child(8) {
+    animation-delay: 105ms;
+  }
+}
+
+/* A user who asked for less motion sees each part at once in its place. */
+@media (prefers-reduced-motion: reduce) {
+  [class*='animate-enter-'],
+  [class*='animate-enter-']::backdrop,
+  .enter-list > * {
+    animation: none !important;
+  }
+}
+
 /* One thin app scroll bar in the product neutral tokens, for the page and for
    each scrolling panel. No element shows the default scroll bar of the browser. */
 @layer base {
@@ -144,4 +190,44 @@
       }
     }
   }
+}
+
+/* The amount slider of an order form: a wide track with a round handle. */
+.trade-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 2.25rem;
+  border-radius: 9999px;
+  box-shadow: inset 0 0 0 1px rgb(148 163 184 / 0.35);
+  background-color: rgb(148 163 184 / 0.12);
+  touch-action: pan-y;
+}
+.trade-slider:disabled {
+  opacity: 0.5;
+}
+.trade-slider::-webkit-slider-runnable-track {
+  height: 2.25rem;
+  background: transparent;
+}
+.trade-slider::-moz-range-track {
+  height: 2.25rem;
+  background: transparent;
+}
+.trade-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 9999px;
+  border: 3px solid rgb(148 163 184 / 0.5);
+  background: rgb(241 245 249);
+}
+.trade-slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 9999px;
+  border: 3px solid rgb(148 163 184 / 0.5);
+  background: rgb(241 245 249);
 }

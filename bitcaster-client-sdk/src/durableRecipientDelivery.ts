@@ -1,3 +1,4 @@
+import { retryEngineRead } from './engineRead.ts'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { decodeCanonicalMintOrigin } from './durableCustody.ts'
@@ -90,7 +91,7 @@ export interface DurableRecipientDeliveryClient {
 
 /**
  * Read recipient state before posting an exact stored token. A pending POST or
- * ambiguous POST failure always gets one status read before this returns or fails.
+ * ambiguous POST failure always gets a status check before this returns or fails.
  */
 export async function reconcileDurableRecipientDelivery(input: {
   readonly onSubmissionFailure?: () => void
@@ -102,7 +103,9 @@ export async function reconcileDurableRecipientDelivery(input: {
     assertDurableRecipientDeliveryStatusAuthority({ expected: submission, status })
     return status
   }
-  const existing = await input.client.getDurableRecipientDeliveryStatus(submission.deliveryId)
+  const status = () =>
+    retryEngineRead(() => input.client.getDurableRecipientDeliveryStatus(submission.deliveryId))
+  const existing = await status()
   if (existing !== null) {
     const verified = verify(existing)
     if (verified.state !== 'pending') return verified
@@ -113,16 +116,14 @@ export async function reconcileDurableRecipientDelivery(input: {
   } catch (error) {
     if (error instanceof MarketFundingRejectedError) throw error
     input.onSubmissionFailure?.()
-    const recovered = await input.client
-      .getDurableRecipientDeliveryStatus(submission.deliveryId)
-      .catch((failure) => {
-        if (failure instanceof MarketFundingRejectedError) throw failure
-        return null
-      })
+    const recovered = await status().catch((failure) => {
+      if (failure instanceof MarketFundingRejectedError) throw failure
+      return null
+    })
     if (recovered !== null) return verify(recovered)
     throw error
   }
-  const refreshed = await input.client.getDurableRecipientDeliveryStatus(submission.deliveryId)
+  const refreshed = await status()
   return refreshed === null ? null : verify(refreshed)
 }
 

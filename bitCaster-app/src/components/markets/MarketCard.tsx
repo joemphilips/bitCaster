@@ -3,6 +3,9 @@ import { Droplet, TrendingUp, ChevronUp, ChevronDown, Heart, ChevronRight } from
 import { useTranslation } from "react-i18next";
 import { getMarketThumbnail } from "@/lib/markets";
 import { useBookmarkStore } from "@/stores/bookmarks";
+import { useChangeFlash } from "@/hooks/useChangeFlash";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { play } from "@/lib/motion";
 import { assertNever } from "@/lib/enumDiscipline";
 import { OUTCOME_TERM, outcomeDisplayName } from "@/lib/outcomeTerms";
 import { marketResolutionState } from "@/lib/marketResolution";
@@ -42,7 +45,7 @@ function MarketThumbnail({ market }: { market: { id: string; title: string; imag
   const src = getMarketThumbnail(market);
   return (
     <div
-      className="relative w-12 h-12 flex-shrink-0 rounded-lg overflow-hidden bg-gradient-to-br from-slate-200 to-slate-300 dark:from-slate-800 dark:to-slate-700"
+      className="relative h-10 w-10 sm:h-12 sm:w-12 flex-shrink-0 rounded-lg overflow-hidden bg-gradient-to-br from-slate-200 to-slate-300 dark:from-slate-800 dark:to-slate-700"
       data-testid="market-thumbnail"
     >
       {src ? (
@@ -65,6 +68,86 @@ function MarketThumbnail({ market }: { market: { id: string; title: string; imag
   );
 }
 
+const PHONE_YES =
+  "bg-emerald-500/15 text-emerald-700 active:bg-emerald-500/25 dark:text-emerald-400";
+const PHONE_NO = "bg-rose-500/15 text-rose-700 active:bg-rose-500/25 dark:text-rose-400";
+
+function OutcomePrice({
+  outcome,
+  divisibility,
+  priceAuthorityUnavailable,
+}: {
+  outcome: Outcome;
+  divisibility: ProductMarketDivisibility;
+  priceAuthorityUnavailable: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <span
+      aria-label={
+        outcome.odds == null
+          ? t(priceAuthorityUnavailable ? "trade.priceUnavailable" : "trade.noTrades")
+          : undefined
+      }
+    >
+      {formatNullablePrice(outcome.odds, divisibility)}
+    </span>
+  );
+}
+
+/**
+ * The phone card of a market with several outcomes: the three most likely
+ * ones, each in one line. The market page lists all of them.
+ */
+function CategoricalSummary({
+  outcomes,
+  divisibility,
+  priceAuthorityUnavailable,
+  onSideClick,
+}: {
+  outcomes: Outcome[];
+  divisibility: ProductMarketDivisibility;
+  priceAuthorityUnavailable: boolean;
+  onSideClick: (side: "yes" | "no", outcomeId: string) => void;
+}) {
+  const top = [...outcomes].sort((a, b) => (b.odds ?? -1) - (a.odds ?? -1)).slice(0, 3);
+  const rest = outcomes.length - top.length;
+  const side = (value: "yes" | "no", outcomeId: string) => (
+    <button
+      onClick={(e) => {
+        e.stopPropagation();
+        onSideClick(value, outcomeId);
+      }}
+      className={`h-7 shrink-0 rounded-md px-2.5 text-xs font-bold transition-colors ${value === "yes" ? PHONE_YES : PHONE_NO}`}
+    >
+      {OUTCOME_TERM[value]}
+    </button>
+  );
+  return (
+    <div className="flex flex-col gap-1.5" data-testid="market-card-outcomes">
+      {top.map((outcome) => (
+        <div key={outcome.id} className="flex items-center gap-1.5">
+          <OutcomeLabel
+            outcome={outcome}
+            className="min-w-0 flex-1 text-[13px] font-medium"
+            labelClassName="truncate text-slate-700 dark:text-slate-300"
+          />
+          <span className="mr-1 text-sm font-bold text-slate-900 dark:text-slate-100">
+            <OutcomePrice
+              outcome={outcome}
+              divisibility={divisibility}
+              priceAuthorityUnavailable={priceAuthorityUnavailable}
+            />
+          </span>
+          {side("yes", outcome.id)}
+          {side("no", outcome.id)}
+        </div>
+      ))}
+      {rest > 0 && <p className="text-xs text-slate-500 dark:text-slate-400">+{rest}</p>}
+    </div>
+  );
+}
+
 function CategoricalOutcomes({
   outcomes,
   divisibility,
@@ -76,7 +159,6 @@ function CategoricalOutcomes({
   priceAuthorityUnavailable: boolean;
   onSideClick: (side: "yes" | "no", outcomeId: string) => void;
 }) {
-  const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollUp, setCanScrollUp] = useState(false);
   const [canScrollDown, setCanScrollDown] = useState(false);
@@ -138,15 +220,11 @@ function CategoricalOutcomes({
                 labelClassName="truncate text-slate-600 dark:text-slate-400"
               />
               <div className="text-sm font-bold text-slate-900 dark:text-slate-100 ml-2">
-                <span
-                  aria-label={
-                    outcome.odds == null
-                      ? t(priceAuthorityUnavailable ? "market.priceUnavailable" : "trade.noTrades")
-                      : undefined
-                  }
-                >
-                  {formatNullablePrice(outcome.odds, divisibility)}
-                </span>
+                <OutcomePrice
+                  outcome={outcome}
+                  divisibility={divisibility}
+                  priceAuthorityUnavailable={priceAuthorityUnavailable}
+                />
               </div>
             </div>
             <div className="flex gap-1.5">
@@ -209,7 +287,7 @@ function SecondaryMarketsExpander({
       </button>
 
       {isExpanded && (
-        <div className="mt-2 space-y-1 animate-in fade-in-0 slide-in-from-top-2 duration-200">
+        <div className="mt-2 animate-enter-drop space-y-1">
           {secondaryMarketInfos.map((info) => (
             <button
               key={info.id}
@@ -242,9 +320,16 @@ export function MarketCard({
 }: MarketCardProps) {
   const { t } = useTranslation();
   const [isSecondaryExpanded, setIsSecondaryExpanded] = useState(false);
+  // One column of cards. Each card is as tall as its content.
+  const phone = useMediaQuery("(max-width: 639px)");
   const isBookmarked = useBookmarkStore((s) => s.markets.includes(market.id));
   const toggleBookmark = useBookmarkStore((s) => s.toggle);
   const resolutionState = marketResolutionState(market.state, market.finalOutcome);
+  const yesNo = market.type === "yesno" ? (market as YesNoMarket) : null;
+  const chanceFlash = useChangeFlash<HTMLSpanElement>(
+    yesNo?.currentOdds.yes,
+    yesNo ? formatNullablePrice(yesNo.currentOdds.yes, yesNo.divisibility) : "",
+  );
 
   const handleCardClick = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest("a")) return;
@@ -278,11 +363,12 @@ export function MarketCard({
 
   const handleBookmark = (e: React.MouseEvent) => {
     e.stopPropagation();
+    play(e.currentTarget.firstElementChild, "beat");
     void toggleBookmark(market.id);
   };
 
   const renderAwaitingResolutionView = () => (
-    <div className="flex-1 flex items-center justify-center py-6 text-center">
+    <div className="flex-1 flex items-center justify-center py-3 sm:py-6 text-center">
       <div className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400">
         {t("marketStatus.awaitingResolution")}
       </div>
@@ -304,7 +390,7 @@ export function MarketCard({
         : "text-slate-900 dark:text-slate-100";
 
     return (
-      <div className="flex-1 flex flex-col items-center justify-center py-6 text-center">
+      <div className="flex-1 flex flex-col items-center justify-center py-2 sm:py-6 text-center">
         <div className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500 dark:text-slate-400 mb-2">
           {t("marketStatus.resolved")}
         </div>
@@ -314,18 +400,34 @@ export function MarketCard({
               label: market.finalOutcome?.trim() || resolvedOutcome,
               color: matchedCategoricalOutcome?.color,
             }}
-            className="text-4xl font-black tracking-tight"
+            className="text-2xl sm:text-4xl font-black tracking-tight"
             labelClassName="text-slate-900 dark:text-slate-100"
             swatchClassName="h-3.5 w-3.5"
           />
         ) : (
-          <div className={`text-4xl font-black tracking-tight ${outcomeColor}`}>
+          <div className={`text-2xl sm:text-4xl font-black tracking-tight ${outcomeColor}`}>
             {resolvedOutcome}
           </div>
         )}
       </div>
     );
   };
+
+  const chance = yesNo && (
+    <span
+      aria-label={
+        yesNo.currentOdds.yes == null
+          ? t(
+              yesNo.latestConfirmedTradesValid === false
+                ? "trade.priceUnavailable"
+                : "trade.noTrades",
+            )
+          : undefined
+      }
+    >
+      {formatNullablePrice(yesNo.currentOdds.yes, yesNo.divisibility)}
+    </span>
+  );
 
   const renderNormalView = () => {
     switch (resolutionState) {
@@ -340,27 +442,33 @@ export function MarketCard({
     }
 
     if (market.type === "yesno") {
-      const yesNoMarket = market as YesNoMarket;
+      if (phone) {
+        // The chance stands beside the title.
+        return (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              onClick={handleSideClick("yes")}
+              className={`h-9 rounded-lg text-[13px] font-semibold transition-colors ${PHONE_YES}`}
+            >
+              {t("trade.buySide", { side: OUTCOME_TERM.yes })}
+            </button>
+            <button
+              onClick={handleSideClick("no")}
+              className={`h-9 rounded-lg text-[13px] font-semibold transition-colors ${PHONE_NO}`}
+            >
+              {t("trade.buySide", { side: OUTCOME_TERM.no })}
+            </button>
+          </div>
+        );
+      }
       return (
         <div className="flex-1 flex flex-col justify-end">
           <div className="flex items-center justify-center gap-2 py-2 flex-1">
             <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
               {t("market.chance")}
             </span>
-            <span className="text-2xl font-bold text-blue-600 dark:text-blue-400">
-              <span
-                aria-label={
-                  yesNoMarket.currentOdds.yes == null
-                    ? t(
-                        yesNoMarket.latestConfirmedTradesValid === false
-                          ? "market.priceUnavailable"
-                          : "trade.noTrades",
-                      )
-                    : undefined
-                }
-              >
-                {formatNullablePrice(yesNoMarket.currentOdds.yes, yesNoMarket.divisibility)}
-              </span>
+            <span ref={chanceFlash} className="text-2xl font-bold text-blue-600 dark:text-blue-400">
+              {chance}
             </span>
           </div>
 
@@ -382,8 +490,9 @@ export function MarketCard({
       );
     } else if (market.type === "categorical") {
       const categoricalMarket = market as CategoricalMarket;
+      const Outcomes = phone ? CategoricalSummary : CategoricalOutcomes;
       return (
-        <CategoricalOutcomes
+        <Outcomes
           outcomes={categoricalMarket.outcomes}
           divisibility={categoricalMarket.divisibility}
           priceAuthorityUnavailable={categoricalMarket.latestConfirmedTradesValid === false}
@@ -400,13 +509,13 @@ export function MarketCard({
     <div
       onClick={handleCardClick}
       data-testid={`market-card-${market.id}`}
-      style={{ height: `${expandedHeight}px` }}
-      className="group relative bg-white dark:bg-slate-900 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 transition-all duration-300 flex flex-col shadow-md hover:shadow-xl hover:scale-[1.01] cursor-pointer"
+      style={phone ? undefined : { height: `${expandedHeight}px` }}
+      className="group relative bg-white dark:bg-slate-900 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 transition-all duration-300 flex flex-col shadow-sm sm:shadow-md hover:shadow-xl hover:scale-[1.01] cursor-pointer"
     >
-      <div className="flex items-start gap-3 p-4 pb-2 flex-shrink-0">
+      <div className="flex items-start gap-3 p-3 pb-0 sm:p-4 sm:pb-2 flex-shrink-0">
         <MarketThumbnail market={market} />
         <div className="flex-1 min-w-0">
-          <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 line-clamp-2">
+          <h3 className="text-[15px] font-semibold leading-snug sm:text-base sm:font-bold sm:leading-6 text-slate-900 dark:text-slate-100 line-clamp-2">
             <a
               href={`/markets/${market.id}`}
               onClick={handleTitleLinkClick}
@@ -424,14 +533,27 @@ export function MarketCard({
             />
           )}
         </div>
+        {phone && chance && resolutionState === "open" && (
+          <div className="shrink-0 text-right">
+            <span
+              ref={chanceFlash}
+              className="block text-xl font-bold leading-6 text-blue-600 dark:text-blue-400"
+            >
+              {chance}
+            </span>
+            <span className="block text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+              {t("market.chance")}
+            </span>
+          </div>
+        )}
       </div>
 
-      <div className="px-4 pb-4 flex-1 flex flex-col min-h-0">
-        <div className="flex-1 flex flex-col justify-between mt-3 min-h-0">
+      <div className="px-3 pb-3 sm:px-4 sm:pb-4 flex-1 flex flex-col min-h-0">
+        <div className="flex-1 flex flex-col justify-between mt-2.5 sm:mt-3 min-h-0">
           {renderNormalView()}
         </div>
 
-        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400 pt-2 mt-auto border-t border-slate-200 dark:border-slate-700 flex-shrink-0">
+        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400 pt-2 mt-2.5 sm:mt-auto border-t border-slate-200 dark:border-slate-700 flex-shrink-0">
           <MetricExplanation
             className="flex min-w-0 items-center gap-1 font-mono font-semibold text-amber-600 dark:text-amber-400"
             label={t("market.volume")}

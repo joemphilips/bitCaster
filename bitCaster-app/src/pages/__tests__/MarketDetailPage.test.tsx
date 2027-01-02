@@ -5,14 +5,13 @@ import "fake-indexeddb/auto";
 import * as marketDetailComponents from "@/components/market-detail";
 import type { ComponentProps } from "react";
 import i18n from "@/i18n";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Amount } from "@cashu/cashu-ts";
 import { createDurableCustodyProofMaterialRecord } from "@bitcaster/client-sdk/durableCustodyProofMaterial";
 import type { CtfRangeMintMetadata } from "@bitcaster/client-sdk/ctfRangeMintMetadata";
 import type { PriceHistory } from "@/types/market-detail";
 import {
-  assertMarketAcceptsOrders,
   booksByOutcomeSetFromDetail,
   buildPendingTopUpOrderIntent,
   composeMarketDetail,
@@ -48,6 +47,7 @@ import { db } from "@/stores/proof-db";
 import { usePendingTradesStore } from "@/stores/pendingTrades";
 import { useOrderSettlementObservations } from "@/stores/orderSettlementObservations";
 import { requestTradeRetry, useTradeRetryRequest } from "@/stores/tradeRetryRequest";
+import { useOrderUnitStore } from "@/stores/orderUnit";
 import en from "@/i18n/locales/en.json";
 import {
   joinMarket,
@@ -539,16 +539,7 @@ function reviewedRangeMintFacts(
       conditionId: conditionId,
       canonicalParentCollectionId: null,
       unit: "msat" as const,
-      eventId: "browser-fixture-event",
       outcomes: ["Yes", "No"],
-      threshold: 1,
-      oracles: [
-        {
-          oraclePublicKey: "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
-          noncePoint: "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
-          announcementIdentity: "aa".repeat(32),
-        },
-      ],
     },
     regular: [
       {
@@ -696,7 +687,7 @@ function observeRealRangeFeePreview() {
 function insufficientExactFundsError() {
   return new BrowserCtfRangeOrderError(
     "insufficient-funds",
-    "The wallet does not have enough exact funds for this order.",
+    en.walletRecovery.errors["insufficient-funds"],
     "offered",
   );
 }
@@ -908,6 +899,9 @@ function getFeeBreakdownRow(testId: string): HTMLElement {
   return row;
 }
 
+// These tests state an order in shares. The order form has its own tests of a purchase in sats.
+beforeEach(() => useOrderUnitStore.setState({ unit: "shares" }));
+
 describe("fetchMarketDetailWithBooks", () => {
   beforeEach(() => {
     vi.mocked(fetchMarketDetail).mockReset();
@@ -954,8 +948,31 @@ describe("fetchMarketDetailWithBooks", () => {
   });
 });
 
+/**
+ * The test window matches no query, so the page shows the layout of a phone: the
+ * order form is a sheet. This one is as wide as a desktop, with the form in the page.
+ */
+function wideWindow() {
+  return vi.spyOn(window, "matchMedia").mockImplementation(
+    (query) =>
+      ({
+        matches: query === "(min-width: 1024px)",
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+      }) as unknown as MediaQueryList,
+  );
+}
+
 describe("MarketDetailPage live market status", () => {
+  // These tests read the order form in the page, which is the layout of a wide window.
+  // "MarketDetailPage on a phone" below covers the order sheet.
+  let windowWidth: ReturnType<typeof wideWindow>;
+  afterEach(() => {
+    windowWidth.mockRestore();
+  });
   beforeEach(() => {
+    windowWidth = wideWindow();
     mocks.getParticipationScore.mockReset().mockResolvedValue({ enabled: false, balance: 0 });
     mocks.previewBrowserCtfRangeOrderScore.mockReset().mockResolvedValue({ requiredScore: 2 });
     vi.mocked(signTradeComment).mockClear();
@@ -1611,7 +1628,8 @@ describe("MarketDetailPage live market status", () => {
     expect(await screen.findByText("Market Closed")).toBeInTheDocument();
     expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
     expect(screen.queryByTestId("trade-confirm")).not.toBeInTheDocument();
-    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    // The tabs of the parts of the page stay. The tabs of the order form go.
+    expect(screen.queryByRole("tablist", { name: "Trade" })).not.toBeInTheDocument();
     expect(screen.queryByTestId("trade-tab-buy")).not.toBeInTheDocument();
     expect(screen.queryByTestId("trade-tab-sell")).not.toBeInTheDocument();
     expect(screen.queryByTestId("trade-tab-liquidity")).not.toBeInTheDocument();
@@ -2822,10 +2840,12 @@ describe("MarketDetailPage live market status", () => {
       });
       if (change.startsWith("wallet") || change.startsWith("signer") || change === "route") {
         expect(screen.queryByText("Order completed.")).not.toBeInTheDocument();
-        expect(screen.queryByText("Submission refused")).not.toBeInTheDocument();
+        expect(screen.queryByText(en.trade.orderFailedUnknown)).not.toBeInTheDocument();
       } else if (change === "rejected") {
         await waitFor(() =>
-          expect(screen.getByTestId("trade-submit-status")).toHaveTextContent("Submission refused"),
+          expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
+            en.trade.orderFailedUnknown,
+          ),
         );
       } else {
         await waitFor(() =>
@@ -2849,7 +2869,7 @@ describe("MarketDetailPage live market status", () => {
     },
   );
 
-  it.each(["cancel", "empty-book", "unmount", "route", "signer"] as const)(
+  it.each(["cancel", "clear", "empty-book", "unmount", "route", "signer"] as const)(
     "stops quote waiting on %s without starting another order",
     async (action) => {
       mocks.walletState.setupComplete = true;
@@ -2883,7 +2903,7 @@ describe("MarketDetailPage live market status", () => {
         await waitFor(() => expect(screen.getAllByTestId("trade-confirm")[0]).toBeEnabled());
         fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
         const waiting = await screen.findByTestId("trade-quotes-refreshing");
-        expect(waiting).toHaveTextContent("Waiting for the order book");
+        expect(waiting).toHaveTextContent("Waiting for a new price");
         expect(screen.getAllByTestId("trade-confirm")[0]).toBeDisabled();
         expect(submissionSignal?.aborted).toBe(false);
         if (action === "empty-book") {
@@ -2912,6 +2932,8 @@ describe("MarketDetailPage live market status", () => {
         } else if (action === "cancel") {
           fireEvent.click(within(waiting).getByRole("button", { name: "Stop waiting" }));
           expect(waiting).toHaveTextContent("Stopping the wait");
+        } else if (action === "clear") {
+          fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
         } else if (action === "unmount") view.unmount();
         else if (action === "signer") {
           mocks.signerRevision += 1;
@@ -2954,14 +2976,16 @@ describe("MarketDetailPage live market status", () => {
       vi.mocked(fetchOrderBook).mockImplementation(async (marketId) =>
         marketId === "condition-yesno-Yes" ? askBook(400) : emptyBook,
       );
-      const refusal = "The engine rejected the order. It will not retry.";
+      const refusal = en.walletRecovery.errors["order-submission-rejected"];
       let finish: (() => void) | undefined;
       vi.mocked(submitBrowserCtfRangeOrder).mockImplementation(async (input) => {
         input.onQuotesRefreshing?.({ attempt: 1, remainingMs: 50_000 });
         await new Promise<void>((resolve) => {
           finish = resolve;
         });
-        throw new BrowserCtfRangeOrderError("order-submission-rejected", refusal);
+        throw new BrowserCtfRangeOrderError("order-submission-rejected", refusal, null, {
+          stopCause: stop ? "user-cancelled" : null,
+        });
       });
       render(<MarketDetailPage />);
       await screen.findByRole("heading", { name: "Will it happen?" });
@@ -3046,7 +3070,7 @@ describe("MarketDetailPage live market status", () => {
 
     mocks.routeParams.id = "condition-other";
     view.rerender(<MarketDetailPage />);
-    expect(screen.getByText("Loading market...")).toBeInTheDocument();
+    expect(screen.getByText(en.common.loading)).toBeInTheDocument();
     await waitFor(() =>
       expect(vi.mocked(fetchMarketDetail)).toHaveBeenCalledWith("condition-other"),
     );
@@ -3071,7 +3095,7 @@ describe("MarketDetailPage live market status", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Market not found")).not.toBeInTheDocument();
     expect(
-      screen.queryByText("Failed to load market. Please check that the mint is running."),
+      screen.queryByText("The market could not be loaded. Check your connection and try again."),
     ).not.toBeInTheDocument();
     expect(fetchOrderBook).not.toHaveBeenCalled();
   });
@@ -3122,11 +3146,11 @@ describe("MarketDetailPage live market status", () => {
         }),
       );
       render(<MarketDetailPage />);
-      expect(screen.getByRole("status")).toHaveTextContent("Loading market...");
+      expect(screen.getByRole("status")).toHaveTextContent(en.common.loading);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(2_000);
       });
-      expect(screen.getByRole("status")).toHaveTextContent("Loading market...");
+      expect(screen.getByRole("status")).toHaveTextContent(en.common.loading);
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
       await act(async () => {
         resolveDetail(yesNoMarket({ title: "Revisited market" }));
@@ -3206,7 +3230,7 @@ describe("MarketDetailPage live market status", () => {
         await Promise.resolve();
       });
       expect(
-        screen.getByText("Failed to load market. Please check that the mint is running."),
+        screen.getByText("The market could not be loaded. Check your connection and try again."),
       ).toBeInTheDocument();
       expect(fetchMarketDetail).toHaveBeenCalledTimes(1);
 
@@ -3216,7 +3240,7 @@ describe("MarketDetailPage live market status", () => {
 
       expect(screen.getByRole("heading", { name: "Recovered market" })).toBeInTheDocument();
       expect(
-        screen.queryByText("Failed to load market. Please check that the mint is running."),
+        screen.queryByText("The market could not be loaded. Check your connection and try again."),
       ).not.toBeInTheDocument();
       expect(fetchMarketDetail).toHaveBeenCalledTimes(2);
     } finally {
@@ -3335,7 +3359,7 @@ describe("MarketDetailPage live market status", () => {
       });
       expect(fetchMarketDetail).toHaveBeenCalledTimes(6);
       expect(
-        screen.getByText("Failed to load market. Please check that the mint is running."),
+        screen.getByText("The market could not be loaded. Check your connection and try again."),
       ).toBeInTheDocument();
     } finally {
       vi.clearAllTimers();
@@ -3438,9 +3462,9 @@ describe("MarketDetailPage live market status", () => {
     );
     expect(screen.queryByRole("heading", { name: "Old market" })).not.toBeInTheDocument();
     expect(
-      screen.queryByText("Failed to load market. Please check that the mint is running."),
+      screen.queryByText("The market could not be loaded. Check your connection and try again."),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText("Loading market...")).not.toBeInTheDocument();
+    expect(screen.queryByText(en.common.loading)).not.toBeInTheDocument();
   });
 
   it("preserves a loaded page when an optional background refresh fails", async () => {
@@ -3463,14 +3487,8 @@ describe("MarketDetailPage live market status", () => {
     await waitFor(() => expect(vi.mocked(fetchMarketDetail)).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("heading", { name: "Loaded market" })).toBeInTheDocument();
     expect(
-      screen.queryByText("Failed to load market. Please check that the mint is running."),
+      screen.queryByText("The market could not be loaded. Check your connection and try again."),
     ).not.toBeInTheDocument();
-  });
-
-  it("throws from the submit guard when the market is closed", () => {
-    expect(() => assertMarketAcceptsOrders(yesNoMarket({ state: "closed" }))).toThrow(
-      "This market is closed and no longer accepts orders.",
-    );
   });
 
   it.each(["confirmed", "needs_backup"] as const)(
@@ -3516,7 +3534,7 @@ describe("MarketDetailPage live market status", () => {
 
   it.each([
     { result: "success", message: "Order completed.", remainsVisible: false },
-    { result: "error", message: "The order was refused.", remainsVisible: true },
+    { result: "error", message: en.trade.orderFailedUnknown, remainsVisible: true },
     ...(
       [
         "score-top-up-required",
@@ -3540,10 +3558,10 @@ describe("MarketDetailPage live market status", () => {
       );
       mockAcceptedOrder();
       if (result === "error") {
-        vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(new Error(message));
+        vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(new Error("internal detail"));
       } else if (result !== "success") {
         vi.mocked(submitBrowserCtfRangeOrder).mockRejectedValueOnce(
-          new BrowserCtfRangeOrderError(result, "Participation Score diagnostic"),
+          new BrowserCtfRangeOrderError(result, message),
         );
       }
 
@@ -3780,6 +3798,39 @@ describe("MarketDetailPage live market status", () => {
     },
   );
 
+  it("opens the sale of the held token that My page names, and waits for the amount", async () => {
+    mocks.walletState.setupComplete = true;
+    mocks.walletState.activeMintUrl = "https://mint.example";
+    mocks.settingsState.nostrSignerMode = "nsec";
+    vi.mocked(fetchMarketDetail).mockResolvedValue(fundedSatYesNoMarket({ state: "open" }));
+    vi.mocked(fetchOrderBook).mockResolvedValue(book(400));
+    // The request is older than the page: My page wrote it and then changed the address.
+    requestTradeRetry({
+      conditionId: "condition-yesno",
+      heldOutcomeSetId: "No",
+      side: "Sell",
+      amountSubunits: 0,
+    });
+    render(<MarketDetailPage />);
+    await screen.findByRole("heading", { name: "Will it happen?" });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("trade-tab-sell")).toHaveAttribute("aria-selected", "true"),
+    );
+    expect(useTradeRetryRequest.getState().request).toBeNull();
+    expect(screen.getByTestId("trade-amount-input")).toHaveValue(null);
+    fireEvent.change(screen.getByTestId("trade-amount-input"), { target: { value: "3" } });
+    // The NO token of a Yes/No market sells on the route of YES.
+    await waitFor(() =>
+      expect(mocks.previewFokOrder.mock.calls.at(-1)?.[0]).toMatchObject({
+        marketId: "condition-yesno-Yes",
+        side: "Sell",
+        tokenSide: "Complement",
+        faceAmountSubunits: 3_000,
+      }),
+    );
+  });
+
   it("leaves the Liquidity tab for the trade form of a retried order", async () => {
     mocks.walletState.setupComplete = true;
     mocks.walletState.activeMintUrl = "https://mint.example";
@@ -3932,7 +3983,7 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getByTestId("trade-confirm"));
     await waitFor(() =>
       expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Could not refresh market status before submitting",
+        en.trade.orderCheckFailed,
       ),
     );
     expect(screen.queryByTestId("trade-attempt-fees")).not.toBeInTheDocument();
@@ -4192,6 +4243,7 @@ describe("MarketDetailPage live market status", () => {
       });
       expect(screen.getByTestId("trade-confirm")).toBeEnabled();
       const original = vi.mocked(previewBrowserCtfRangeOrderFees).mock.calls[0]![0];
+      if (original.market.type !== "yesno") throw new Error("Expected a yes/no market");
       const changed = {
         ...original.market,
         outcomes: original.market.outcomes!.map((outcome) =>
@@ -4474,7 +4526,7 @@ describe("MarketDetailPage live market status", () => {
 
   async function confirmRefreshedScorePurchase(purchase: number) {
     await screen.findAllByText(
-      "The first-trade fee increased. Review the updated fee and confirm again.",
+      "The prepaid fee increased. Review the updated fee and confirm again.",
     );
     expect(vi.mocked(submitBrowserCtfRangeOrder).mock.calls[0][0].reviewedPurchaseScore).toBe(0);
     const fees = await screen.findAllByTestId("trade-first-trade-fee");
@@ -5011,7 +5063,7 @@ describe("MarketDetailPage live market status", () => {
       feeFactsChanged = true;
       throw new BrowserCtfRangeOrderError(
         "source-preparation-failed",
-        "Wallet proof fees changed. Review the updated trade cost and try again.",
+        "The mint fees changed. No order was placed. Check the new cost and confirm again.",
       );
     });
 
@@ -5030,7 +5082,7 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
     await waitFor(() =>
       expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Wallet proof fees changed. Review the updated trade cost and try again.",
+        "The mint fees changed. No order was placed. Check the new cost and confirm again.",
       ),
     );
     expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1);
@@ -5104,7 +5156,7 @@ describe("MarketDetailPage live market status", () => {
       fireEvent.click(screen.getByTestId("trade-confirm"));
       await waitFor(() =>
         expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-          "Refresh the preview and confirm again.",
+          en.trade.numericRefusal.moved,
         ),
       );
       expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
@@ -5159,7 +5211,7 @@ describe("MarketDetailPage live market status", () => {
 
     await waitFor(() =>
       expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "The order is no longer fillable at the confirmed terms. Refresh the preview and confirm again.",
+        "The price moved before your order. Check the new price and try again.",
       ),
     );
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
@@ -5329,9 +5381,7 @@ describe("MarketDetailPage live market status", () => {
     vi.mocked(previewBrowserCtfRangeOrderFees).mockResolvedValue(rangeFeeFacts());
     fireEvent.click(screen.getByTestId("top-up-success"));
     await waitFor(() =>
-      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Wallet fee facts changed. Review the updated trade cost and retry.",
-      ),
+      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.feesChanged),
     );
     expect(
       mocks.previewFokOrder.mock.calls.slice(previewCallsBeforeTopUp).map(([request]) => request),
@@ -5430,9 +5480,7 @@ describe("MarketDetailPage live market status", () => {
 
     fireEvent.click(screen.getByTestId("top-up-success"));
     await waitFor(() =>
-      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Wallet fee facts changed. Review the updated trade cost and retry.",
-      ),
+      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.feesChanged),
     );
     expect(mocks.previewFokOrder.mock.calls.at(-1)?.[0]).toEqual(
       expect.objectContaining({ price: 400 }),
@@ -5617,9 +5665,7 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getByTestId("top-up-success"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "Wallet fee facts changed. Review the updated trade cost and retry.",
-      ),
+      expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.feesChanged),
     );
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
     await waitFor(() =>
@@ -5809,12 +5855,12 @@ describe("MarketDetailPage live market status", () => {
     fireEvent.click(screen.getAllByTestId("trade-confirm")[0]);
 
     await screen.findByTestId("insufficient-balance-top-up");
-    const scoreDialog = screen.getByRole("dialog", { name: "Top up for the first-trade fee" });
+    const scoreDialog = screen.getByRole("dialog", { name: "Top up the prepaid fee" });
     expect(
-      within(scoreDialog).getByRole("heading", { name: "Top up for the first-trade fee" }),
+      within(scoreDialog).getByRole("heading", { name: "Top up the prepaid fee" }),
     ).toBeInTheDocument();
     expect(
-      within(scoreDialog).getByRole("button", { name: "About the first-trade fee" }),
+      within(scoreDialog).getByRole("button", { name: "About the prepaid fee" }),
     ).toBeInTheDocument();
     expect(screen.getByText("3.201 sats")).toBeInTheDocument();
     expect(screen.getByText("1.6 sats")).toBeInTheDocument();
@@ -5822,11 +5868,11 @@ describe("MarketDetailPage live market status", () => {
 
     fireEvent.click(screen.getByTestId("insufficient-balance-top-up"));
     expect(
-      await screen.findByText("Amount must be at least 1.601 sats to cover the first-trade fee."),
+      await screen.findByText("Amount must be at least 1.601 sats to cover the prepaid fee."),
     ).toBeInTheDocument();
     expect(
       within(screen.getByRole("dialog", { name: "Top Up Wallet" })).getByRole("button", {
-        name: "About the first-trade fee",
+        name: "About the prepaid fee",
       }),
     ).toBeInTheDocument();
     expect(mocks.topUpOverlayProps).toEqual({
@@ -6012,11 +6058,11 @@ describe("MarketDetailPage live market status", () => {
     expect(screen.queryByTestId("insufficient-balance-cancel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("insufficient-balance-top-up")).not.toBeInTheDocument();
     expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-      "The first-trade fee top-up was cancelled. The order was not submitted.",
+      "The prepaid fee top-up was cancelled. No order was placed.",
     );
     expect(
       within(screen.getByTestId("trade-submit-status")).getByRole("button", {
-        name: "About the first-trade fee",
+        name: "About the prepaid fee",
       }),
     ).toBeInTheDocument();
     const retainedFees = await screen.findByTestId("trade-attempt-fees");
@@ -6059,11 +6105,334 @@ describe("MarketDetailPage live market status", () => {
 
     await waitFor(() =>
       expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-        "The wallet does not have enough exact funds for this order.",
+        en.walletRecovery.errors["insufficient-funds"],
       ),
     );
     expect(previewBrowserCtfRangeOrderFees).toHaveBeenCalledTimes(2);
     expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
+  });
+
+  describe("on a phone", () => {
+    // The order form is a sheet, closed until an action at the bottom opens it.
+    const sheet = () => screen.getByTestId("trading-panel-responsive");
+    const expectSheet = (state: "open" | "closed") => {
+      const closed = ["max-lg:invisible", "max-lg:translate-y-full"];
+      if (state === "open") {
+        expect(sheet()).not.toHaveClass(...closed);
+        expect(screen.getByTestId("trade-sheet-backdrop")).toBeInTheDocument();
+        expect(screen.queryByTestId("market-actions")).not.toBeInTheDocument();
+      } else {
+        expect(sheet()).toHaveClass(...closed);
+        expect(screen.queryByTestId("trade-sheet-backdrop")).not.toBeInTheDocument();
+      }
+    };
+
+    beforeEach(() => {
+      // The window of the unit tests, which matches no query.
+      windowWidth.mockRestore();
+      mocks.walletState.setupComplete = true;
+      mocks.walletState.activeMintUrl = "https://mint.example";
+      mocks.settingsState.nostrSignerMode = "nsec";
+      vi.mocked(fetchMarketDetail).mockResolvedValue(fundedSatYesNoMarket({ state: "open" }));
+      vi.mocked(fetchOrderBook).mockResolvedValue(book(400));
+    });
+
+    it("says in the sheet that a market without funding has nothing to trade against", async () => {
+      vi.mocked(fetchMarketDetail).mockResolvedValue(yesNoMarket({ state: "open" }));
+      vi.mocked(fetchOrderBook).mockResolvedValue(emptyBook);
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+
+      // The action of the page opens the sheet with its side.
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+
+      expectSheet("open");
+      for (const side of ["buy", "sell"]) {
+        fireEvent.click(screen.getByTestId(`trade-tab-${side}`));
+        expect(await screen.findByTestId("empty-trade-liquidity")).toHaveTextContent(
+          "Refresh the market",
+        );
+        expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("number-pad")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("trade-confirm")).not.toBeInTheDocument();
+      }
+      const before = vi.mocked(fetchMarketDetail).mock.calls.length;
+      fireEvent.click(screen.getByTestId("empty-book-refresh"));
+      await waitFor(() =>
+        expect(vi.mocked(fetchMarketDetail).mock.calls.length).toBeGreaterThan(before),
+      );
+      fireEvent.click(screen.getByTestId("trade-tab-liquidity"));
+      expect(screen.getByTestId("trade-tab-liquidity")).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("opens the order sheet on the pressed side and orders the shares of the keypad", async () => {
+      mockAcceptedOrder();
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      expectSheet("closed");
+
+      fireEvent.click(await screen.findByTestId("market-action-no"));
+
+      expectSheet("open");
+      expect(screen.getByTestId("trade-tab-buy")).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByTestId("trade-outcome-no")).toHaveClass("border-red-500");
+      const amount = screen.getByTestId("trade-amount-input");
+      expect(amount).toHaveAttribute("inputmode", "none");
+      expect(amount).toHaveValue("");
+
+      fireEvent.click(screen.getByTestId("number-pad-3"));
+
+      expect(amount).toHaveValue("3");
+      await waitFor(() =>
+        expect(mocks.previewFokOrder.mock.calls.at(-1)?.[0]).toMatchObject({
+          marketId: "condition-yesno-Yes",
+          side: "Buy",
+          tokenSide: "Complement",
+          faceAmountSubunits: 3_000,
+        }),
+      );
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Buy 3 NO shares");
+      fireEvent.click(screen.getByTestId("trade-confirm"));
+
+      await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1));
+      expect(submitBrowserCtfRangeOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ticket: expect.objectContaining({
+            request: expect.objectContaining({
+              side: "Buy",
+              tokenSide: "Complement",
+              amountSubunits: 3_000,
+            }),
+          }),
+        }),
+      );
+      // The engine accepted the order: the sheet gives way to the page.
+      await waitFor(() => expectSheet("closed"));
+    });
+
+    it("orders the shares that the typed sats buy", async () => {
+      useOrderUnitStore.setState({ unit: "sats" });
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+      expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("number-pad-2"));
+
+      expect(screen.getByTestId("trade-spend-input")).toHaveValue("2");
+      // Two sats at the best price of the book, 0.4 sats a share.
+      await waitFor(() =>
+        expect(mocks.previewFokOrder.mock.calls.at(-1)?.[0]).toMatchObject({
+          marketId: "condition-yesno-Yes",
+          side: "Buy",
+          tokenSide: "Outcome",
+          faceAmountSubunits: 5_000,
+        }),
+      );
+      expect(screen.getByTestId("trade-unit-switch")).toHaveTextContent("5 shares");
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Buy 2 sats of YES");
+      fireEvent.click(screen.getByTestId("trade-confirm"));
+
+      await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1));
+      expect(submitBrowserCtfRangeOrder).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ticket: expect.objectContaining({
+            request: expect.objectContaining({ side: "Buy", amountSubunits: 5_000 }),
+          }),
+        }),
+      );
+    });
+
+    it("keeps the order sheet open when the accepted order ended without a trade", async () => {
+      vi.mocked(submitBrowserCtfRangeOrder).mockResolvedValue({
+        orderId: "cancelled-order",
+        status: "cancelled",
+        remainingAmountSubunits: 1_000,
+        fills: [],
+        baseAsset: "sat",
+        divisibility: 1_000,
+        activeSettlementGroup: null,
+      });
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+      fireEvent.click(screen.getByTestId("number-pad-1"));
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      fireEvent.click(screen.getByTestId("trade-confirm"));
+
+      await waitFor(() =>
+        expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.fokCancelled),
+      );
+      // The person can try again from the same form.
+      expectSheet("open");
+    });
+
+    it("keeps the sheet and a draft that the person typed while the order was sent", async () => {
+      type Accepted = Awaited<ReturnType<typeof submitBrowserCtfRangeOrder>>;
+      let accept: (order: Accepted) => void = () => {};
+      vi.mocked(submitBrowserCtfRangeOrder).mockImplementation(
+        () => new Promise<Accepted>((resolve) => (accept = resolve)),
+      );
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+      fireEvent.click(screen.getByTestId("number-pad-1"));
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      fireEvent.click(screen.getByTestId("trade-confirm"));
+      await waitFor(() => expect(submitBrowserCtfRangeOrder).toHaveBeenCalledTimes(1));
+
+      // The next order, before the answer of the engine.
+      fireEvent.click(screen.getByTestId("number-pad-2"));
+      expect(screen.getByTestId("trade-amount-input")).toHaveValue("12");
+      await act(async () =>
+        accept({
+          orderId: "order-sent-first",
+          status: "filled",
+          remainingAmountSubunits: 0,
+          fills: [],
+          baseAsset: "sat",
+          divisibility: 1_000,
+          activeSettlementGroup: null,
+        }),
+      );
+
+      await waitFor(() =>
+        expect(screen.getByTestId("trade-confirm")).not.toHaveTextContent("Submitting order..."),
+      );
+      expectSheet("open");
+      expect(screen.getByTestId("trade-amount-input")).toHaveValue("12");
+    });
+
+    it("keeps the draft of a closed sheet and shows it again", async () => {
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      fireEvent.click(await screen.findByTestId("market-action-yes"));
+      fireEvent.click(screen.getByTestId("number-pad-1"));
+      fireEvent.click(screen.getByTestId("number-pad-2"));
+      expect(screen.getByTestId("trade-amount-input")).toHaveValue("12");
+
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      expectSheet("closed");
+      fireEvent.click(screen.getByTestId("market-action-yes"));
+
+      expectSheet("open");
+      expect(screen.getByTestId("trade-outcome-yes")).toHaveClass("border-emerald-500");
+      expect(screen.getByTestId("trade-amount-input")).toHaveValue("12");
+    });
+
+    it("opens the Sell tab from the position above the actions and sells a part of it", async () => {
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      // The wallet can sell 10,000 subunits of each side: ten shares.
+      const position = await screen.findByTestId("market-position-yes");
+      expect(position).toHaveTextContent("10 shares");
+      expect(screen.getByTestId("market-position-no")).toHaveTextContent("10 shares");
+
+      fireEvent.click(position);
+
+      expectSheet("open");
+      expect(screen.getByTestId("trade-tab-sell")).toHaveAttribute("aria-selected", "true");
+      expect(screen.queryByTestId("number-pad")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+      const slider = await screen.findByTestId("trade-sell-slider");
+      await waitFor(() => expect(slider).toBeEnabled());
+      // The slider has one place for each of the ten shares.
+      fireEvent.change(slider, { target: { value: "5" } });
+
+      expect(screen.getByTestId("trade-sell-value")).toHaveTextContent(/^5$/);
+      expect(screen.getByTestId("trade-sell-part")).toHaveTextContent("5 / 10");
+      await waitFor(() =>
+        expect(mocks.previewFokOrder.mock.calls.at(-1)?.[0]).toMatchObject({
+          marketId: "condition-yesno-Yes",
+          side: "Sell",
+          tokenSide: "Outcome",
+          faceAmountSubunits: 5_000,
+        }),
+      );
+      await waitFor(() => expect(screen.getByTestId("trade-confirm")).toBeEnabled());
+      expect(screen.getByTestId("trade-confirm")).toHaveTextContent("Sell 5 YES shares");
+      expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
+    });
+
+    it("removes the actions and the order form when a push closes the market", async () => {
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      expect(await screen.findByTestId("market-actions")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("market-action-yes"));
+      fireEvent.click(screen.getByTestId("number-pad-1"));
+
+      await waitFor(() => expect(mocks.liveStatusHandlers.length).toBeGreaterThan(0));
+      vi.mocked(fetchMarketDetail).mockResolvedValue(fundedSatYesNoMarket({ state: "closed" }));
+      act(() => {
+        mocks.liveStatusHandlers.at(-1)?.({
+          conditionId: "condition-yesno",
+          state: "closed",
+          closedAt: "2026-06-24T00:00:00Z",
+        });
+      });
+
+      expect(await screen.findByText("Market Closed")).toBeInTheDocument();
+      expect(screen.queryByTestId("market-actions")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("market-action-yes")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("number-pad")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("trade-amount-input")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("trade-confirm")).not.toBeInTheDocument();
+      expect(screen.queryByRole("tablist", { name: "Trade" })).not.toBeInTheDocument();
+    });
+
+    it("opens the order sheet when the person pressed a side on a market card", async () => {
+      mocks.routeLocation.state = { tradeSelection: { side: "no" } };
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      // The page took the side of the card.
+      await waitFor(() =>
+        expect(screen.getByTestId("trade-outcome-no")).toHaveClass("border-red-500"),
+      );
+
+      // The sheet opens one render after the page took the side.
+      await waitFor(() => expectSheet("open"));
+    });
+
+    it("opens the order sheet for a retried order", async () => {
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+
+      act(() =>
+        requestTradeRetry({
+          conditionId: "condition-yesno",
+          orderRouteId: "condition-yesno-Yes",
+          tokenSide: "Outcome",
+          side: "Buy",
+          amountSubunits: 3_000,
+        }),
+      );
+      // The form has the retried order.
+      await waitFor(() => expect(screen.getByTestId("trade-amount-input")).toHaveValue("3"));
+
+      expectSheet("open");
+    });
+
+    it("shows one part of the page for each tab", async () => {
+      render(<MarketDetailPage />);
+      await screen.findByRole("heading", { name: "Will it happen?" });
+      const tabs = screen
+        .getAllByRole("tab")
+        .filter((tab) => tab.getAttribute("data-testid")?.startsWith("market-tab-"));
+      expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual(
+        tabs.map((tab) => String(tab.getAttribute("data-testid") === "market-tab-overview")),
+      );
+      const book = screen.getByTestId("order-book-section");
+      expect(book).toHaveClass("max-lg:hidden");
+
+      fireEvent.click(screen.getByTestId("market-tab-book"));
+
+      expect(book).not.toHaveClass("max-lg:hidden");
+      expect(screen.getByTestId("market-tab-book")).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByTestId("market-tab-overview")).toHaveAttribute("aria-selected", "false");
+    });
   });
 
   describe("the first order of an empty wallet", () => {
@@ -6090,7 +6459,7 @@ describe("MarketDetailPage live market status", () => {
       const success = await openTopUp();
       const { price } = vi.mocked(mocks.estimateBrowserCtfRangeOrderFees).mock.calls[0]![0].ticket
         .request;
-      // One share at its worst price, 65 msat of mint fees, and the first-trade fee.
+      // One share at its worst price, 65 msat of mint fees, and the prepaid fee.
       expect(mocks.topUpOverlayProps?.deficit).toBe(price + 65 + 20_000);
       const exact = { ...rangeFeeFacts(), sourcePreparationFeeSubunits: "3" };
       vi.mocked(previewBrowserCtfRangeOrderFees).mockResolvedValue(exact);
@@ -6111,14 +6480,12 @@ describe("MarketDetailPage live market status", () => {
       fireEvent.click(success);
 
       await waitFor(() =>
-        expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(
-          "Wallet fee facts changed. Review the updated trade cost and retry.",
-        ),
+        expect(screen.getByTestId("trade-submit-status")).toHaveTextContent(en.trade.feesChanged),
       );
       expect(submitBrowserCtfRangeOrder).not.toHaveBeenCalled();
     });
 
-    it("offers a top-up when the balance covers the shares but not the first-trade fee", async () => {
+    it("offers a top-up when the balance covers the shares but not the prepaid fee", async () => {
       mocks.walletState.setupComplete = true;
       mocks.walletState.activeMintUrl = "https://mint.example";
       mocks.settingsState.nostrSignerMode = "nsec";
@@ -6500,40 +6867,6 @@ describe("marketDetailDataReducer", () => {
     if (view?.type === "categorical") {
       expect(view.outcomes.map((outcome) => outcome.odds)).toEqual([null, null, null]);
     }
-  });
-
-  it("keeps composed numeric current value unavailable without a native trade representation", () => {
-    const numericMarket = {
-      ...yesNoMarket(),
-      type: "numeric" as const,
-      outcomes: [
-        { id: "HI", label: "HI", odds: null },
-        { id: "LO", label: "LO", odds: null },
-      ],
-      registeredPrimitiveOutcomeIds: ["HI", "LO"],
-      currentPrice: 75,
-      loBound: 0,
-      hiBound: 100,
-      precision: 2,
-      unit: "USD",
-      latestConfirmedTradesValid: true,
-      latestConfirmedTrades: [
-        {
-          primitiveOutcomeId: "HI",
-          fillId: "00000000-0000-0000-0000-000000000011",
-          executedAt: "2026-08-18T00:00:00Z",
-          eventOrder: "0001",
-          priceTick: 750,
-          divisibility: 1_000,
-          faceAmountSubunits: 100,
-        },
-      ],
-    } as unknown as MarketDetail;
-
-    const composed = composeMarketDetail(createMarketDetailDataState(numericMarket), "7d");
-
-    expect(composed?.type).toBe("numeric");
-    expect(composed && composed.type === "numeric" ? composed.currentPrice : null).toBeNull();
   });
 
   it("preserves categorical histories and comments across lifecycle refresh", () => {

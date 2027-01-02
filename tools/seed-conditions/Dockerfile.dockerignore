@@ -7,9 +7,7 @@
 
 !bitcaster-client-sdk/
 !bitcaster-client-sdk/src/
-!bitcaster-client-sdk/src/ctfRegistration.ts
-!bitcaster-client-sdk/src/outcomeSets.ts
-!bitcaster-client-sdk/src/proofSelection.ts
+!bitcaster-client-sdk/src/*.ts
 
 !bitcaster-daemon/
 !bitcaster-daemon/scripts/

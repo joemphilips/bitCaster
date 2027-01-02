@@ -1,6 +1,9 @@
 import { DEFAULT_SAT_MARKET_DIVISIBILITY } from "@bitcaster/client-sdk/marketUnits";
+import i18n from "@/i18n";
+import { formatClockTime } from "@/lib/format";
 import { formatAmount } from "@/lib/formatAmount";
 import { splitMarketId } from "@/lib/orderStatus";
+import { futuresFeedTitle } from "@/lib/numericMarket";
 import type { Notification } from "@/stores/notifications";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -18,6 +21,18 @@ function depositTextKey(kind: Notification["kind"]): string | null {
   return kind === "deposit_received" ? "notification.depositReceived" : null;
 }
 
+function futuresTextKey(kind: Notification["kind"]): string | null {
+  if (kind === "futures_ended_early") return "notification.futuresEndedEarly";
+  if (kind === "futures_ended") return "notification.futuresEnded";
+  return kind === "futures_next" ? "notification.futuresNext" : null;
+}
+
+/** The end of the market whose position can still move to the market of `n`, or null. */
+export function moveUntil(n: Notification): number | null {
+  const end = n.kind === "futures_next" ? Date.parse(n.futures?.previousEndsAt ?? "") : NaN;
+  return end > Date.now() ? end : null;
+}
+
 /**
  * Text of one notification in the active language. The bell and the order
  * toast use it, so the same event reads the same in both places.
@@ -25,6 +40,19 @@ function depositTextKey(kind: Notification["kind"]): string | null {
 export function formatNotificationText(n: Notification, t: Translate): string {
   const depositKey = depositTextKey(n.kind);
   if (depositKey) return t(depositKey, { amount: formatAmount(n.filledAmountSubunits, "sat") });
+  const futuresKey = futuresTextKey(n.kind);
+  if (futuresKey) {
+    // A feed that this version does not know has no name.
+    const name = n.futures && futuresFeedTitle(n.futures, t);
+    if (!name) return t("notification.futuresNews");
+    const end = moveUntil(n);
+    return end === null
+      ? t(futuresKey, { market: name })
+      : t("notification.futuresMove", {
+          market: name,
+          time: formatClockTime(end, Date.now(), i18n.resolvedLanguage ?? "en"),
+        });
+  }
   const market = notificationMarketName(n);
   // Order amounts are share face subunits. Order entries stored before the
   // denominator was kept all come from sat markets with D = 1,000.

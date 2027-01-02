@@ -3,6 +3,8 @@ import { formatPricePercentage } from "@bitcaster/client-sdk/marketUnits";
 import { Heart } from "lucide-react";
 import { HorizontalPager } from "@/components/common/HorizontalPager";
 import { useLikedMarkets } from "@/hooks/useLikedMarkets";
+import { isMarketClosed } from "@/lib/marketResolution";
+import { futuresTitle } from "@/lib/numericMarket";
 import type { Market } from "@/types/market";
 
 interface LikedMarketsProps {
@@ -23,11 +25,7 @@ export function LikedMarkets({ onViewMarket }: LikedMarketsProps) {
   const { markets, loading, error, refetch } = useLikedMarkets();
 
   return (
-    <section
-      aria-labelledby="liked-markets-heading"
-      data-testid="liked-markets"
-      className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5"
-    >
+    <section aria-labelledby="liked-markets-heading" data-testid="liked-markets">
       <div className="flex items-center gap-2 mb-3">
         <Heart className="w-4 h-4 text-rose-500" />
         <h3
@@ -80,10 +78,10 @@ export function LikedMarkets({ onViewMarket }: LikedMarketsProps) {
 }
 
 function LikedMarketCard({ market, onClick }: { market: Market; onClick: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const formatNullablePrice = (price: number | null) => {
     if (market.latestConfirmedTradesValid !== true) {
-      return <span aria-label={t("market.priceUnavailable")}>—</span>;
+      return <span aria-label={t("trade.priceUnavailable")}>—</span>;
     }
     if (price == null) return <span aria-label={t("trade.noTrades")}>—</span>;
     return formatPricePercentage(price, market.divisibility);
@@ -104,8 +102,18 @@ function LikedMarketCard({ market, onClick }: { market: Market; onClick: () => v
       </div>
       <div className="p-3 space-y-1">
         <p className="text-sm font-medium text-slate-900 dark:text-white line-clamp-2">
-          {market.title}
+          {(market.numeric && futuresTitle(market.numeric, t)) ?? market.title}
         </p>
+        {market.numeric && (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {isMarketClosed(market.state)
+              ? t("market.endTitle")
+              : market.closingDate &&
+                new Date(market.closingDate).toLocaleDateString(i18n.language, {
+                  dateStyle: "medium",
+                })}
+          </p>
+        )}
         {market.type === "yesno" && (
           <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
             {formatNullablePrice(market.currentOdds.yes)} /{" "}

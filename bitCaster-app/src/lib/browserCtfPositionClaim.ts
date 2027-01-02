@@ -1,3 +1,4 @@
+import type { CtfNumericResult } from "@bitcaster/client-sdk/ctfNumericPayout";
 import type { BrowserWalletCounterDexieStore } from "../stores/browser-wallet-counter-db";
 import type { MintKeys } from "@cashu/cashu-ts";
 import {
@@ -8,6 +9,7 @@ import {
 } from "@bitcaster/client-sdk/durableCustody";
 import {
   buildKeysetRedeemOperationId,
+  UneconomicCtfRedeemError,
   type AuthenticatedCtfRedeemTerminalEvidence,
   type RedeemWallet,
   type RestoreOutputGroups,
@@ -77,6 +79,7 @@ export interface BrowserCanonicalCtfPositionClaimContext {
 export interface BrowserCanonicalCtfPositionClaimPreparation {
   readonly regularKeyset: MintKeys;
   readonly oracleWitness: string;
+  readonly numericResult?: CtfNumericResult;
   readonly oracleResolutionContext?: ConditionOracleResolutionContext;
   readonly oracleEvidence?: ConditionOracleEvidenceSummary;
 }
@@ -345,6 +348,7 @@ async function claimWhileLocked(
               conditionId: input.position.conditionId,
               outcomeCollection: input.position.outcomeCollection,
               oracleWitness: preparation.oracleWitness,
+              numericResult: preparation.numericResult,
               oracleResolutionContext: preparation.oracleResolutionContext,
               leg,
               regularKeyset: preparation.regularKeyset,
@@ -356,6 +360,14 @@ async function claimWhileLocked(
             });
             operationRef = bound.operation.operationId;
           } catch (error) {
+            if (error instanceof UneconomicCtfRedeemError) {
+              // The payout is not more than the mint fee. The page stays in the wallet.
+              markTargetCovered(
+                exact,
+                leg.rows.map((row) => row.proofId),
+              );
+              continue;
+            }
             if (
               !(error instanceof BrowserCtfClaimBoundaryError) ||
               error.category !== "persisted-recovery"

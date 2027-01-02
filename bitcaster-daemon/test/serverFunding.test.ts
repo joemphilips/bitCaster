@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { numericRegistration } from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
 import { bootstrapFreshDaemonProfile } from '../src/profileBootstrap.ts'
 import { claimCustodyScopeLease } from '../src/profileFencing.ts'
 import { dispatch, type DispatchDependencies, type EngineClientLike } from '../src/server.ts'
@@ -22,7 +23,7 @@ const MARKET = {
   outcomes: ['Yes', 'No'],
 }
 
-async function fundingFixture() {
+async function fundingFixture(expectedId = CONDITION_ID) {
   const directory = await mkdtemp(join(tmpdir(), 'bitcaster-daemon-funding-rpc-'))
   const previousHome = process.env.BITCASTER_DAEMON_HOME
   process.env.BITCASTER_DAEMON_HOME = directory
@@ -40,6 +41,7 @@ async function fundingFixture() {
   })
   const calls = {
     market: 0,
+    registration: 0,
     quote: 0,
     head: 0,
     deliver: [] as Array<{
@@ -68,8 +70,18 @@ async function fundingFixture() {
     },
     getMarket: async (conditionId) => {
       calls.market++
-      assert.equal(conditionId, CONDITION_ID)
+      assert.equal(conditionId, expectedId)
+      if (marketResponse instanceof Error) throw marketResponse
       return marketResponse
+    },
+    getMarketRegistration: async () => {
+      calls.registration++
+      return {
+        ...MARKET,
+        creatorPubkey: null,
+        thumbnailUrl: null,
+        outcomeDetails: [{ name: 'Yes' }, { name: 'No' }],
+      }
     },
     getDurableRecipientDeliveryStatus: async () => null,
     submitDurableRecipientDelivery: async () => {
@@ -98,7 +110,13 @@ async function fundingFixture() {
         assert.equal(input.accountSubject, profile.nostrPublicKeyHex)
         assert.equal(input.conditionId, CONDITION_ID)
         assert.equal(input.divisibility, 1_000)
-        return { transferId: FIRST_ID, revision: 1, token: 'must-not-cross-rpc' }
+        return {
+          transferId: FIRST_ID,
+          revision: 1,
+          deliveryState: 'delivery-pending',
+          createdAtMs: 123,
+          token: 'must-not-cross-rpc',
+        }
       },
       deliver: async (input) => {
         calls.deliver.push(input)
@@ -113,6 +131,7 @@ async function fundingFixture() {
   }
   return {
     profile,
+    client,
     deps,
     calls,
     setMarket: (value: unknown) => {
@@ -156,7 +175,15 @@ test('funding RPC uses market and signer authority for quote, head, begin, and r
         },
         fixture.deps,
       ),
-      { ok: true, result: { transferId: FIRST_ID, revision: 1 } },
+      {
+        ok: true,
+        result: {
+          transferId: FIRST_ID,
+          revision: 1,
+          deliveryState: 'delivery-pending',
+          createdAtMs: 123,
+        },
+      },
     )
     const begin = await dispatch(
       {
@@ -186,6 +213,7 @@ test('funding RPC uses market and signer authority for quote, head, begin, and r
     assert.equal(fixture.calls.quote, 1)
     assert.equal(fixture.calls.head, 1)
     assert.equal(fixture.calls.market, 4)
+    assert.equal(fixture.calls.registration, 0)
     assert.equal(fixture.calls.deliver.length, 2)
     assert.equal(fixture.calls.deliver[0]?.accountSubject, fixture.profile.nostrPublicKeyHex)
     assert.equal(fixture.calls.deliver[0]?.conditionId, CONDITION_ID)
@@ -339,4 +367,66 @@ test('funding RPC rejects malformed requests and custody-not-ready before I/O', 
   )
   assert.equal(malformed.code, 'invalid-market-funding')
   assert.equal(marketReads, 0)
+})
+
+test('ordinary funding cannot bypass a missing or unavailable catalogue through registration', async (t) => {
+  const f = await fundingFixture()
+  t.after(f.close)
+  const commands = [
+    { method: 'market.funding.head', params: { conditionId: CONDITION_ID } },
+    {
+      method: 'market.fund',
+      params: { conditionId: CONDITION_ID, attempt: BEGIN, maxWalletDebitMsat: 8000 },
+    },
+    {
+      method: 'market.funding.quote',
+      params: { conditionId: CONDITION_ID, requestedAmountMsat: 8000 },
+    },
+  ] as const
+  f.setMarket(new Error('unavailable'))
+  for (const cmd of commands)
+    assert.equal((await dispatch(cmd, f.deps)).code, 'market-funding-unavailable')
+  assert.equal(f.calls.registration, 0)
+  f.setMarket(null)
+  for (const cmd of commands) assert.equal((await dispatch(cmd, f.deps)).code, 'market-not-found')
+  assert.equal(f.calls.registration, 3)
+  assert.equal(f.calls.market, 6)
+  assert.equal(f.calls.quote + f.calls.head + f.calls.deliver.length, 0)
+})
+
+test('numeric quote enforces minimum and increments before asking the wallet', async (t) => {
+  const registration = numericRegistration()
+  const { conditionId } = registration
+  const f = await fundingFixture(conditionId)
+  t.after(f.close)
+  f.setMarket(null)
+  f.client.getMarketRegistration = async () => registration
+  const quoted: number[] = []
+  f.deps.marketFundingOps!.quote = async ({ requestedAmountMsat: amount }) => {
+    quoted.push(amount)
+    return {
+      grossFundingMsat: amount,
+      sendPreparationFeeMsat: 0,
+      estimatedRecipientReceiveFeeMsat: 0,
+      totalWalletDebitMsat: amount,
+      netFundingMsat: amount,
+    }
+  }
+  const quote = (requestedAmountMsat: number) =>
+    dispatch(
+      { method: 'market.funding.quote', params: { conditionId, requestedAmountMsat } },
+      f.deps,
+    )
+  for (const amount of [9_000_000, 10_000_001])
+    assert.equal((await quote(amount)).code, 'market-funding-refused')
+  for (const amount of [10_000_000, 11_000_000]) assert.equal((await quote(amount)).ok, true)
+  assert.deepEqual(quoted, [10_000_000, 11_000_000])
+
+  delete f.client.getMarket
+  delete f.client.getMarketRegistration
+  f.client.queryMarkets = async ({ numeric }) => ({
+    markets: numeric === 'include' ? [registration] : [],
+    nextCursor: null,
+  })
+  assert.equal((await quote(10_000_000)).ok, true)
 })

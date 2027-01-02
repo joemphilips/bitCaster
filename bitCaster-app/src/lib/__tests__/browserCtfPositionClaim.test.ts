@@ -206,6 +206,35 @@ describe("browser canonical CTF position claim", () => {
     expect(prepareNewLegAuthority).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "keeps a page worth its fee and pays the other pages (exact %s)",
+    async (exact) => {
+      const entry = await fixture({ amounts: [1, 1, 2] });
+      const result = await claimBrowserCanonicalCtfPosition({
+        position: { conditionId: CONDITION, outcomeCollection: OUTCOME },
+        context: context(entry),
+        targets: exact
+          ? entry.proofs.map(({ proofId, revision, proofFingerprint }) => ({
+              proofId,
+              revision,
+              proofFingerprint,
+            }))
+          : undefined,
+      });
+      expect(result).toMatchObject({
+        kind: "completed",
+        committedPayoutAmount: 2,
+        committedLegs: 2,
+        losingLegs: 0,
+      });
+      expect(
+        (await entry.database.custodyProofs.toArray()).find(
+          (row) => row.proofId === entry.proofs[1]!.proofId,
+        )?.selectability,
+      ).toBe("selectable");
+    },
+  );
+
   it("prepares once when several new legs need binding", async () => {
     const entry = await fixture({ amounts: [1, 2] });
     const oracle = browserD4OracleEvidence(entry.scope.scopeId, MINT, "Alpha");
@@ -814,3 +843,6 @@ describe("browser canonical CTF position claim", () => {
     },
   );
 });
+vi.mock("../browserCtfRangeOrderOutputCheck", () => ({
+  browserSeedCounterRestoreClient: () => ({ restore: async () => ({ outputs: [] }) }),
+}));

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { Amount } from '@cashu/cashu-ts'
 
@@ -63,6 +64,44 @@ test('condition registration omits absent optional payment fields', async () => 
       },
     },
   )
+})
+
+test('numeric registration sends its type and a range that the oracle can sign', async () => {
+  const { markets } = JSON.parse(
+    readFileSync(new URL('../../test-vectors/numeric-oracle-v1.json', import.meta.url), 'utf8'),
+  ) as { markets: { announcement: string; lo_bound: number; hi_bound: number }[] }
+  const { announcement, lo_bound, hi_bound } = markets[0]!
+  const requests: unknown[] = []
+  const register = (hiBound: number) =>
+    registerCtfCondition(
+      {
+        tags: [],
+        announcementHex: announcement,
+        collateral: 'msat',
+        numericRange: { loBound: lo_bound, hiBound, precision: 0 },
+      },
+      {
+        endpoint: '/v1/conditions',
+        fetch: async (_url, init) => {
+          requests.push(JSON.parse(String(init?.body)))
+          return Response.json({ condition_id: 'condition-1', keysets: { HI: '01', LO: '02' } })
+        },
+      },
+    )
+  await assert.rejects(register(2 ** 32), /does not match the announcement/)
+  assert.deepEqual(requests, [])
+  await register(hi_bound)
+  assert.deepEqual(requests, [
+    {
+      tags: [],
+      announcements: [announcement],
+      condition_type: 'numeric',
+      lo_bound,
+      hi_bound,
+      precision: 0,
+      collateral: 'msat',
+    },
+  ])
 })
 
 for (const [body, code, detail] of [

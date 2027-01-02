@@ -1,3 +1,4 @@
+import { wakeOnUnfinished } from "./browserCtfRangeOrderRecoveryWake";
 import { refreshPlanKeyset } from "./browserMintKeysetPin";
 import Dexie from "dexie";
 import { requireSupportedCashuKeysetId } from "@bitcaster/client-sdk";
@@ -148,7 +149,7 @@ export async function executeBrowserDurableOutgoingCashuTransfer(
     await input.preflightFundedAsset();
     input.context.requireCapturedProfile();
   }
-  return withBrowserOutgoingScope(input.context, scope.scopeId, async (owner) => {
+  const attempt = withBrowserOutgoingScope(input.context, scope.scopeId, async (owner) => {
     input.context.requireCapturedProfile();
     const existing = await findReusableRecipientTransfer(input, scope.scopeId);
     input.context.requireCapturedProfile();
@@ -221,6 +222,11 @@ export async function executeBrowserDurableOutgoingCashuTransfer(
     }
     throw new Error("browser outgoing counter preparation did not commit");
   });
+  return wakeOnUnfinished(
+    scope.scopeId,
+    attempt,
+    (result) => mintRecoveryState(result) === "pending",
+  );
 }
 
 async function findReusableRecipientTransfer(
@@ -674,18 +680,20 @@ export async function listBrowserDurableOutgoingCashuDueMints(input: {
     .where("[scopeId+mintRecoveryState+dueAtMs+mintUrl+transferId]")
     .between(
       [input.scopeId, "pending", 0, "", ""],
-      [input.scopeId, "pending", input.dueBeforeMs, CURSOR_HIGH, CURSOR_HIGH],
+      [input.scopeId, "pending", Dexie.maxKey],
       true,
       true,
     )
     .limit(DUE_MINT_DISCOVERY_KEY_LIMIT + 1)
     .eachKey((key) => {
+      if (!Array.isArray(key) || typeof key[2] !== "number") return;
       keyCount += 1;
-      if (keyCount > DUE_MINT_DISCOVERY_KEY_LIMIT) {
+      // A transfer in backoff still needs a later pass, even when none is due now.
+      if (keyCount > DUE_MINT_DISCOVERY_KEY_LIMIT || key[2] > input.dueBeforeMs) {
         hasMore = true;
         return;
       }
-      if (Array.isArray(key) && typeof key[3] === "string") mints.add(key[3]);
+      if (typeof key[3] === "string") mints.add(key[3]);
     });
   return { mints: [...mints], hasMore };
 }
@@ -869,7 +877,22 @@ async function runBrowserOutgoingCoordinator(input: {
   return runDurableOutgoingCashuTransfer({
     mode: input.mode,
     transfer: request,
-    wallet: input.wallet,
+    wallet: {
+      checkProofsStates: (proofs) => input.wallet.checkProofsStates(proofs),
+      completeSwap: async (preview) => {
+        try {
+          return await input.wallet.completeSwap(preview);
+        } catch (error) {
+          void input.adapter.checkFreeProofsAfterMintRefusal(
+            request.walletScopeId,
+            request.mintUrl,
+            error,
+            (proofs) => input.wallet.checkProofsStates(proofs),
+          );
+          throw error;
+        }
+      },
+    },
     restoreExactOutputs: input.restoreExactOutputs,
     preMint: {
       prepare: async () => input.transfer,

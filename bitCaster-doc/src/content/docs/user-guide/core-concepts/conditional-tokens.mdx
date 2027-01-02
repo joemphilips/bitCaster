@@ -5,6 +5,7 @@ sidebar:
   order: 1
 ---
 
+import MarketChart from '../../../../components/MarketChart.astro';
 import TokenLayers from '../../../../components/TokenLayers.astro';
 
 A **conditional token** is a share in a market. It behaves like any other ecash token, so you can hold it, send it, and trade it. The difference is that it can be exchanged for ordinary tokens only if one specific outcome comes true. If another outcome wins, no exchange is possible, so the token is essentially worthless.
@@ -29,7 +30,11 @@ Each layer has its trade-offs. Bitcoin is ideal for holding wealth but too heavy
 
 A winning share pays 1 sat, and a losing share pays nothing. So the price of a share, shown as a percentage, is what the market thinks its chances are.
 
-Say you buy 100 Yes shares at 30%. You pay 30 sats plus fees. To deter spam, bitCaster charges a non-refundable first-trade fee, usually only on your first trade. Prepaid fees reduce what you need to pay. The app may also prepay fees for later trades. The preview shows the first-trade fee only if your wallet needs to pay it at confirmation. If Yes wins, you collect 100 sats. If it loses, you collect nothing. And if the price climbs to 60% along the way, you can sell for about 60 sats without waiting for the result.
+<MarketChart show="price" />
+
+Say you buy 100 Yes shares at 30%. You pay 30 sats plus fees. If Yes wins, you collect 100 sats. If it loses, you collect nothing. And if the price climbs to 60% along the way, you can sell for about 60 sats without waiting for the result.
+
+The fees include a **prepaid fee** against spam. You pay it in advance when its balance is too low, usually for several trades at once, and each trade uses a little of it. It is not refundable.
 
 You can try it on any [open market](https://bitcaster.market/markets).
 

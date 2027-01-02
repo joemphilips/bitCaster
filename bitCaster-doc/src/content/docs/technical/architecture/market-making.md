@@ -7,7 +7,7 @@ sidebar:
 
 # AMM Liquidity for New Markets
 
-bitCaster is built around a central limit order book (CLOB): traders and market
+Predictions use a central limit order book (CLOB). Traders and market
 makers place real bids and asks, and matching happens against that book. That is
 the long-term shape we want, because active human market makers can compete on
 spread, size, and judgement.

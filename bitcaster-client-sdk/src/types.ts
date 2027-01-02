@@ -42,5 +42,7 @@ export interface SdkSubmitOrderRequest {
   maxQuotePaymentSubunits?: number | null
   minQuotePaymentSubunits?: number | null
   amountSubunits: number
+  /** Set by the ticket of a numeric market: the whole amount. */
+  minimumFillAmountSubunits?: number
   timeInForce: 'FOK'
 }

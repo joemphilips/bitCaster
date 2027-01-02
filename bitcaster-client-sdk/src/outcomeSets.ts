@@ -109,9 +109,7 @@ export function resolveOutcomeSets(
   const tokenSide =
     (market.type === 'yesno' || market.type === 'categorical') && selection.side === 'no'
       ? 'Complement'
-      : selection.side === 'lo'
-        ? 'Complement'
-        : 'Outcome'
+      : 'Outcome'
   const selectedOutcomeSetId =
     tokenSide === 'Complement' ? complementOutcomeSetId(universe, primitiveSetId) : primitiveSetId
   if (!selectedOutcomeSetId) return null
@@ -142,24 +140,18 @@ function selectedPrimitiveOutcome(
     )
   }
 
+  if (market.type === 'numeric') {
+    return selection.side === 'hi' || selection.side === 'lo'
+      ? findOutcomeByName(universe, selection.side)
+      : null
+  }
+
   if (selection.side === 'yes') {
     return findOutcomeByName(universe, 'yes')
   }
 
   if (selection.side === 'no') {
-    if (market.type === 'yesno') {
-      return findOutcomeByName(universe, 'yes') ?? universe[0] ?? null
-    }
-    return (
-      findOutcomeByName(universe, 'no') ??
-      universe.find((outcome) => outcome.toLowerCase() !== 'yes') ??
-      universe[0] ??
-      null
-    )
-  }
-
-  if (selection.side === 'hi' || selection.side === 'lo') {
-    return findOutcomeByName(universe, selection.side)
+    return findOutcomeByName(universe, 'yes') ?? universe[0] ?? null
   }
 
   return null

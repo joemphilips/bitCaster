@@ -18,6 +18,8 @@ import {
   MELT_FAILURE_ANSWER_SCHEMA,
   MELT_SCHEMA,
   ONCHAIN_SCHEMA,
+  ROLL_SCHEMA,
+  ABORT_REASON_SCHEMA,
   FINAL_PROFILE_SCHEMA_VERSION,
   getFinalProfileSchemaManifest,
   profileSchemaMarkerTableSql,
@@ -103,13 +105,15 @@ function previousOutgoingTransfersTableSql(version: number): string {
   return version === 20 ? v20 : v20.replaceAll(REFUSED_STATE, '')
 }
 
-/** The complete version 16 to 20 schema. Its manifest digest proves the reconstruction. */
+/** The complete version 16 to 21 schema. Its manifest digest proves the reconstruction. */
 export function release5aProfileSchemaSql(version = 16): readonly string[] {
   const finalMarker = profileSchemaMarkerTableSql(FINAL_PROFILE_SCHEMA_VERSION)
   const finalTable = finalRangePreparationsTableSql()
   const finalOutgoingTable = finalStatement(`CREATE TABLE ${OUTGOING_TRANSFERS_TABLE} (`)
   const previous = FINAL_PROFILE_SCHEMA_SQL.filter(
     (sql) =>
+      sql !== ROLL_SCHEMA &&
+      sql !== ABORT_REASON_SCHEMA &&
       (version >= 20 || !MELT_FAILURE_ANSWER_SCHEMA.includes(sql)) &&
       (version >= 19 || !MELT_SCHEMA.includes(sql)) &&
       (version >= 18 || !ONCHAIN_SCHEMA.includes(sql)),
@@ -119,7 +123,17 @@ export function release5aProfileSchemaSql(version = 16): readonly string[] {
       return profileSchemaMarkerTableSql(version)
     }
     if (version === 16 && statement === finalTable) return release5aRangePreparationsTableSql()
-    if (statement === finalOutgoingTable) return previousOutgoingTransfersTableSql(version)
+    if (version < 21 && statement === finalOutgoingTable)
+      return previousOutgoingTransfersTableSql(version)
+    if (statement.startsWith('CREATE TABLE wallet_proof_import_roots ('))
+      return statement.replace(", 'aborted'", '').replace(/    spent_count INTEGER.*\n/, '')
+    if (statement.startsWith('CREATE TRIGGER wallet_proof_import_complete '))
+      return statement
+        .replace(
+          "OLD.state <> 'active' OR NEW.state = 'active' OR (NEW.state = 'complete' AND",
+          "OLD.state = 'complete' OR NEW.state <> 'complete' OR",
+        )
+        .replace(' <> NEW.page_count)', ' <> NEW.page_count')
     return statement
   })
 }
@@ -152,6 +166,7 @@ export function getRelease5aProfileSchemaManifest(version = 16): ProfileSchemaMa
     })
     const digest = createHash('sha256').update(JSON.stringify(captured)).digest('hex')
     const expected = {
+      21: 'ac1c693f1254bc4c3257aef5d118756675ad78fd364469f63a4e7112e83a1ade',
       16: RELEASE_5A_PROFILE_SCHEMA_MANIFEST_DIGEST,
       17: '233feceb8902a49f393e9e80a51dd6656a06a2f5d3199a0d6b997e1e33184dbb',
       18: 'b5b2ffaf061f5e5c35da878235f28ed2832a8fa251dd4622929e68108bf19c6a',
@@ -181,7 +196,7 @@ export async function assertUpgradeableProfile(
     )
     if (!wal?.isFile()) throw error
   }
-  for (const version of [16, 17, 18, 19, 20, FINAL_PROFILE_SCHEMA_VERSION]) {
+  for (const version of [16, 17, 18, 19, 20, 21, FINAL_PROFILE_SCHEMA_VERSION]) {
     try {
       return await withValidatedDaemonProfileReadSnapshot(
         directory,
@@ -220,10 +235,10 @@ function checkpoint(database: DatabaseSync) {
     throw new Error('daemon profile upgrade checkpoint did not complete')
 }
 
-/** Upgrade versions 16 through 20 or finish a committed upgrade under the daemon run lock. */
+/** Upgrade versions 16 through 21 or finish a committed upgrade under the daemon run lock. */
 export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 'upgraded' {
   const version = readUserVersion(database)
-  if (version < 16 || version > 20) {
+  if (version < 16 || version > 21) {
     validateOpenProfileDatabase(database, getFinalProfileSchemaManifest())
     checkpoint(database)
     return 'current'
@@ -239,10 +254,13 @@ export function upgradeOpenProfileDatabase(database: DatabaseSync): 'current' | 
       validateOpenProfileDatabase(database, getRelease5aProfileSchemaManifest(version))
       rebuildProfileSchemaMarker(database)
       if (version === 16) rebuildTable(database, RANGE_PREPARATIONS_TABLE)
-      rebuildTable(database, OUTGOING_TRANSFERS_TABLE)
+      rebuildTable(database, 'wallet_proof_import_roots')
+      database.exec(ROLL_SCHEMA)
+      if (version < 21) rebuildTable(database, OUTGOING_TRANSFERS_TABLE)
       if (version < 18) for (const sql of ONCHAIN_SCHEMA) database.exec(sql)
       if (version < 19) for (const sql of MELT_SCHEMA) database.exec(sql)
       if (version < 20) for (const sql of MELT_FAILURE_ANSWER_SCHEMA) database.exec(sql)
+      database.exec(ABORT_REASON_SCHEMA)
       // Versions 16 to 19 stored the NUT-02 seconds for proof imports only.
       if (version < 20)
         database.exec(`UPDATE custody_operations SET keyset_expiry_ms = keyset_expiry_ms * 1000
@@ -302,12 +320,17 @@ function rebuildTable(database: DatabaseSync, table: string): void {
   if (copied.changes !== count.count) throw new Error('profile table upgrade lost a row')
   // Dropping the old table drops its indexes, so the final indexes can take their names.
   database.exec(`DROP TABLE ${table}_previous`)
-  const index = new RegExp(`^CREATE (UNIQUE )?INDEX \\w+\\s+ON ${table} \\(`)
-  for (const sql of FINAL_PROFILE_SCHEMA_SQL) if (index.test(sql)) database.exec(sql)
+  const index = new RegExp(`^CREATE (UNIQUE )?INDEX \\w+\\s+ON ${table}\\s*\\(`)
+  for (const sql of FINAL_PROFILE_SCHEMA_SQL)
+    if (
+      index.test(sql) ||
+      (sql.startsWith('CREATE TRIGGER ') && sql.includes(' ON ' + table + ' '))
+    )
+      database.exec(sql)
 }
 
 /**
- * Upgrades the profile database of `directory` when it holds version 16 to 20. A
+ * Upgrades the profile database of `directory` when it holds version 16 to 21. A
  * missing database is left to the validator. The caller holds the run lock.
  */
 export async function upgradeDaemonProfileSchema(
@@ -321,7 +344,7 @@ export async function upgradeDaemonProfileSchema(
   }
   const database = new DatabaseSync(path, { allowExtension: false })
   try {
-    database.exec('PRAGMA busy_timeout = 5000')
+    database.exec('PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY')
     return upgradeOpenProfileDatabase(database)
   } finally {
     database.close()

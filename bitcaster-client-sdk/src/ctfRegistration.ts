@@ -1,6 +1,11 @@
 import type { Proof, SerializedBlindedMessage, SerializedBlindedSignature } from '@cashu/cashu-ts'
 import { parseOutcomeSetId } from './outcomeSets.ts'
 import { encodeMintOutcomeCollection } from './ctfConditionRegistration.ts'
+import {
+  type CtfNumericRange,
+  requireNumericRange,
+  verifyCtfNumericAnnouncement,
+} from './ctfNumericCondition.ts'
 import { amountToNumber } from './proofSelection.ts'
 
 export const MAX_CONDITION_REGISTRATION_FEE_SUBUNITS = 1_000_000
@@ -8,6 +13,8 @@ export const MAX_CONDITION_REGISTRATION_FEE_SUBUNITS = 1_000_000
 export interface CtfConditionRegistrationRequest {
   tags: string[][]
   announcementHex: string
+  /** Set for a numeric condition. Its keysets are always `HI` and `LO`. */
+  numericRange?: CtfNumericRange
   collateral?: string
   outcomeCollections?: readonly string[]
   fee?: readonly Proof[]
@@ -23,12 +30,14 @@ export interface CtfConditionRegistrationResponse {
 export class MintError extends Error {
   readonly code: number
   readonly detail: string
+  readonly status?: number
 
-  constructor(code: number, detail: string) {
+  constructor(code: number, detail: string, status?: number) {
     super(`[Mint] ${detail}`)
     this.name = 'MintError'
     this.code = code
     this.detail = detail
+    this.status = status
   }
 }
 
@@ -36,12 +45,22 @@ export async function registerCtfCondition(
   params: CtfConditionRegistrationRequest,
   options: { endpoint: string; fetch?: typeof globalThis.fetch },
 ): Promise<CtfConditionRegistrationResponse> {
+  if (params.numericRange)
+    requireNumericRange(verifyCtfNumericAnnouncement(params.announcementHex), params.numericRange)
   const response = await (options.fetch ?? globalThis.fetch)(options.endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       tags: params.tags,
       announcements: [params.announcementHex],
+      ...(params.numericRange
+        ? {
+            condition_type: 'numeric',
+            lo_bound: params.numericRange.loBound,
+            hi_bound: params.numericRange.hiBound,
+            precision: params.numericRange.precision,
+          }
+        : {}),
       ...(params.collateral ? { collateral: params.collateral } : {}),
       ...(params.outcomeCollections ? { outcome_collections: params.outcomeCollections } : {}),
       ...(params.fee ? { fee: params.fee.map(toWireAmountBearing) } : {}),
@@ -67,7 +86,7 @@ async function parseConditionRegistrationError(response: Response): Promise<Mint
   } catch {
     // A failed body read does not prove that the mint refused registration.
   }
-  return new MintError(code, detail)
+  return new MintError(code, detail, response.status)
 }
 
 export type CtfDefaultKeysetCreation = 'none' | 'one-vs-rest' | 'all'

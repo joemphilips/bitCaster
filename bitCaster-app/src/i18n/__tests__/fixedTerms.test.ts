@@ -5,7 +5,7 @@ const locales = import.meta.glob<Record<string, Record<string, string>>>("../loc
   import: "default",
 });
 
-// YES and NO are fixed terms: see src/lib/outcomeTerms.ts.
+// YES and NO, and Long and Short, are fixed terms: see src/lib/outcomeTerms.ts.
 describe.each(Object.entries(locales))("fixed terms in %s", (_path, locale) => {
   it("does not translate YES and NO", () => {
     expect(locale.common).not.toHaveProperty("yes");
@@ -15,5 +15,9 @@ describe.each(Object.entries(locales))("fixed terms in %s", (_path, locale) => {
     expect(locale.marketCreation.yesNoSummaryLabel).toBe("YES / NO");
     expect(locale.trade.sellSide).toContain("{{side}}");
     expect(locale.trade.buySide).toContain("{{side}}");
+  });
+
+  it("does not translate Long and Short", () => {
+    expect(JSON.stringify(locale)).not.toMatch(/ロング|ショート|"(long|short)":/);
   });
 });

@@ -1,10 +1,11 @@
+import { deserializeCashuOutput } from './cashuProofAdmission.ts'
 import { reconstructCtfRangePreparation } from './ctfRangeOrderCounterPreparation.ts'
 import { completeCtfRangeOrderAuthorization } from './ctfRangeOrderPreparation.ts'
 import {
   decodePersistedCtfRangeOrderPreparation,
   ctfRangeOrderPreparationKeysetLookup,
 } from './ctfRangeOrderProtocol.ts'
-import { OutputData, type ProofState } from '@cashu/cashu-ts'
+import { type ProofState } from '@cashu/cashu-ts'
 import {
   assertDurableCtfRangeCustodyAuthority,
   requireDurableCtfRangeOperationFromCustody,
@@ -307,7 +308,7 @@ function normalizeSuccessorProof(
 function manifestProofIndexes(operation: DurableCtfRangeOperation): ReadonlyMap<string, number> {
   const indexes = new Map<string, number>()
   for (const [manifestIndex, entry] of operation.manifest.entries.entries()) {
-    const secret = new TextDecoder().decode(OutputData.deserialize(entry.outputData).secret)
+    const secret = new TextDecoder().decode(deserializeCashuOutput(entry.outputData).secret)
     if (indexes.has(secret)) throw new Error('CTF range manifest output secret is duplicated')
     indexes.set(secret, manifestIndex)
   }

@@ -39,7 +39,7 @@ describe("ToastContainer", () => {
     act(() => void vi.advanceTimersByTime(10_000));
     expect(screen.getByText(message).className).not.toContain("line-clamp");
     const stack = screen.getByRole("status");
-    expect(stack).toHaveClass("bottom-[calc(4.5rem+env(safe-area-inset-bottom))]");
+    expect(stack).toHaveClass("bottom-[calc(var(--shell-nav-space)+0.5rem)]");
   });
 
   it("names the close control in Japanese", async () => {

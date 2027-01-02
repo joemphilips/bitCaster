@@ -31,6 +31,34 @@ export function outgoingCashuRecoveryStatus(input: {
   }
 }
 
+interface PagedRecoveryResult extends StartupRecoveryResult {
+  readonly pendingCount: number
+  readonly hasMore: boolean
+}
+
+/**
+ * A pending receive holds only the proofs of its sender. The daemon retries it, but a token
+ * that the mint never accepts must not stop the funds of this wallet.
+ */
+export function nonRetirementRecoveryStatus(input: {
+  readonly wallet: StartupRecoveryResult
+  readonly receives: PagedRecoveryResult
+  readonly imports: PagedRecoveryResult
+  readonly positionClaims: StartupRecoveryResult
+  readonly others: ReadonlyArray<
+    { readonly blockingPending: boolean; readonly retryPending: boolean } | undefined
+  >
+}): { readonly blockingPending: boolean; readonly retryPending: boolean } {
+  const { wallet, receives, imports, positionClaims, others } = input
+  const paged = (result: PagedRecoveryResult) =>
+    result.pending.length > 0 || result.pendingCount > 0 || result.hasMore
+  const own = wallet.pending.length > 0 || paged(imports) || positionClaims.pending.length > 0
+  return {
+    blockingPending: own || others.some((other) => other?.blockingPending),
+    retryPending: own || paged(receives) || others.some((other) => other?.retryPending),
+  }
+}
+
 export interface NonRetirementCustodyRecoveryLoop {
   accept(result: NonRetirementCustodyRecoveryPass): void
   trigger(): void

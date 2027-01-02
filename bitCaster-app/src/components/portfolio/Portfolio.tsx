@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import type { PortfolioProps } from "@/types/portfolio";
-import { ProfileCard } from "./ProfileCard";
 import { PLChart } from "./PLChart";
 import { StatsRow, shownTotalValueKnown } from "./StatsRow";
 import { PositionsList } from "./PositionsList";
@@ -141,6 +141,10 @@ function LoadMoreAssets({
   );
 }
 
+// Deposit and withdraw under the balance. The arrows are those of the activity rows.
+const WALLET_ACTION =
+  "inline-flex h-11 items-center justify-center gap-1.5 rounded-xl px-5 text-sm font-semibold transition-[transform,background-color] duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-950 sm:min-w-36";
+
 export function Portfolio(props: PortfolioProps) {
   const { t } = useTranslation();
   const [mainTab, setMainTab] = useState<MainTab>("positions");
@@ -192,7 +196,7 @@ export function Portfolio(props: PortfolioProps) {
   }
 
   return (
-    <div className="max-w-3xl mx-auto px-4 py-6 space-y-6">
+    <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6">
       <MonitoringStatus
         monitoring={props.monitoring}
         onDismissError={props.onDismissMonitoringError}
@@ -202,40 +206,53 @@ export function Portfolio(props: PortfolioProps) {
         loginRequired={props.showConnectNostrCta}
       />
 
-      {/* Profile + Chart Section */}
-      <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Left: Profile */}
-          <div className="flex flex-col gap-3">
-            <ProfileCard profile={props.profile} status={props.profileFetchStatus} />
-            {props.nostrConnectionPending && (
-              <p role="status" className="text-sm text-slate-500 dark:text-slate-400">
-                {t("settings.nostrConnecting")}
-              </p>
-            )}
-            {/* A user without a Nostr identity logs in from here. */}
-            {props.showConnectNostrCta && (
+      {props.nostrConnectionPending && (
+        <p role="status" className="text-sm text-slate-500 dark:text-slate-400">
+          {t("settings.nostrConnecting")}
+        </p>
+      )}
+      {/* A user without a Nostr identity logs in from here. */}
+      {props.showConnectNostrCta && (
+        <button
+          type="button"
+          onClick={() => props.onConnectNostr?.()}
+          className="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-white dark:hover:bg-slate-800"
+        >
+          {t("portfolio.loginWithNostr")}
+        </button>
+      )}
+
+      {/* Balance and its chart */}
+      <div>
+        <PLChart
+          chartData={props.plChartData}
+          selectedTimeRange={props.selectedTimeRange}
+          totalValueMsat={props.stats.totalValueMsat}
+          totalValueKnown={shownTotalValueKnown(props.stats, positionsRestoring, zeroUnknown)}
+          totalValueLoading={props.stats.totalValueLoading}
+          loading={props.plChartLoading}
+          onTimeRangeChange={props.onTimeRangeChange}
+          actions={
+            <div className="mb-4 grid grid-cols-2 gap-2 sm:flex sm:gap-3">
               <button
                 type="button"
-                onClick={() => props.onConnectNostr?.()}
-                className="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-100 dark:border-slate-600 dark:text-white dark:hover:bg-slate-700"
+                onClick={() => props.onDeposit?.()}
+                className={`${WALLET_ACTION} bg-blue-600 text-white hover:bg-blue-700`}
               >
-                {t("portfolio.loginWithNostr")}
+                <ArrowDownLeft aria-hidden="true" className="size-4" />
+                {t("common.deposit")}
               </button>
-            )}
-          </div>
-
-          {/* Right: P/L Chart */}
-          <PLChart
-            chartData={props.plChartData}
-            selectedTimeRange={props.selectedTimeRange}
-            totalValueMsat={props.stats.totalValueMsat}
-            totalValueKnown={shownTotalValueKnown(props.stats, positionsRestoring, zeroUnknown)}
-            totalValueLoading={props.stats.totalValueLoading}
-            loading={props.plChartLoading}
-            onTimeRangeChange={props.onTimeRangeChange}
-          />
-        </div>
+              <button
+                type="button"
+                onClick={() => props.onWithdraw?.()}
+                className={`${WALLET_ACTION} bg-slate-200/70 text-slate-900 hover:bg-slate-300 dark:bg-white/10 dark:text-white dark:hover:bg-white/20`}
+              >
+                <ArrowUpRight aria-hidden="true" className="size-4" />
+                {t("common.withdraw")}
+              </button>
+            </div>
+          }
+        />
         {/* The unavailable notice already says that the kept estimate can be old. */}
         {props.monitoring?.stale && !props.monitoring.error && (
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
@@ -244,36 +261,31 @@ export function Portfolio(props: PortfolioProps) {
         )}
       </div>
 
-      {/* Stats Row */}
       <StatsRow
         stats={props.stats}
+        spendableMsat={props.spendableMsat}
         positionsRestoring={positionsRestoring}
         zeroUnknown={zeroUnknown}
       />
-
-      {/* Deposit / Withdraw Buttons */}
-      <div className="grid grid-cols-2 gap-3">
-        <button
-          onClick={() => props.onDeposit?.()}
-          className="py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors"
-        >
-          {t("common.deposit")}
-        </button>
-        <button
-          onClick={() => props.onWithdraw?.()}
-          className="py-3 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-900 dark:text-white font-semibold transition-colors border border-slate-200 dark:border-slate-600"
-        >
-          {t("common.withdraw")}
-        </button>
-      </div>
 
       <WalletRecoveryStatusRow display={recoveryDisplay} />
       {recoveryDisplay.state === "complete" && <SeedRestoreResult result={restoreResult} />}
       <WalletRestoreNotice status={recoveryStatus} holdings={props.holdings} />
 
       {/* Main Tabs: Positions | Funds | Activity */}
-      <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
-        <div className="flex border-b border-slate-200 dark:border-slate-700" role="tablist">
+      <div data-testid="portfolio-tabs">
+        <div
+          className="relative flex border-b border-slate-200 dark:border-white/10"
+          role="tablist"
+        >
+          {/* The line below the open tab. It slides to the tab that the user opens. */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-1/3 bg-blue-600 transition-transform duration-200 ease-out motion-reduce:transition-none dark:bg-blue-400"
+            style={{
+              transform: `translateX(${["positions", "funds", "activity"].indexOf(mainTab) * 100}%)`,
+            }}
+          />
           {(["positions", "funds", "activity"] as const).map((tab) => (
             <button
               key={tab}
@@ -287,14 +299,11 @@ export function Portfolio(props: PortfolioProps) {
               }`}
             >
               {t(`portfolio.${tab}`)}
-              {mainTab === tab && (
-                <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-400" />
-              )}
             </button>
           ))}
         </div>
 
-        <div className="p-4" role="tabpanel">
+        <div className="pt-4" role="tabpanel">
           {mainTab === "positions" && (
             <>
               <PositionsList
@@ -317,6 +326,7 @@ export function Portfolio(props: PortfolioProps) {
                 onConfirmDiscardLostPosition={props.onConfirmDiscardLostPosition}
                 onCancelDiscardLostPosition={props.onCancelDiscardLostPosition}
                 onViewPosition={props.onViewPosition}
+                onMovePosition={props.onMovePosition}
                 positionsRequest={pendingPositionsRequest}
                 onPositionsRequestHandled={setHandledPositionsRequestKey}
               />
@@ -345,12 +355,9 @@ export function Portfolio(props: PortfolioProps) {
         </div>
       </div>
 
-      {/* Liked / Bookmarked Markets (P5.1) */}
+      <MyMarkets markets={props.createdMarkets} onViewMarket={props.onViewMarket} />
       <LikedMarkets onViewMarket={props.onViewMarket} />
       <FollowedUsers />
-
-      {/* My Markets (Collapsible) */}
-      <MyMarkets markets={props.createdMarkets} onViewMarket={props.onViewMarket} />
     </div>
   );
 }

@@ -29,6 +29,8 @@ export function createNativePaymentRequestService(input: {
   readonly receiver: NativePaymentRequestReceiver
   readonly isCustodyReady: () => boolean
   readonly triggerCustodyRecovery: () => void
+  /** The wallet can hold new proofs of a payment. */
+  readonly onReceived?: () => void
   readonly deps?: WalletOpsDependencies
 }): NativePaymentRequestService {
   return new NativePaymentRequestService({
@@ -36,6 +38,7 @@ export function createNativePaymentRequestService(input: {
     receiver: input.receiver,
     isCustodyReady: input.isCustodyReady,
     triggerCustodyRecovery: input.triggerCustodyRecovery,
+    ...(input.onReceived === undefined ? {} : { onReceived: input.onReceived }),
   })
 }
 
@@ -48,6 +51,7 @@ export class NativePaymentRequestService {
   readonly #receiver: NativePaymentRequestReceiver
   readonly #isCustodyReady: () => boolean
   readonly #triggerCustodyRecovery: () => void
+  readonly #onReceived: (() => void) | undefined
   readonly #listeners = new Set<() => void>()
   readonly #watchClosers = new Set<() => void>()
   readonly #unsubscribeCommit: () => void
@@ -64,12 +68,14 @@ export class NativePaymentRequestService {
     readonly receiver: NativePaymentRequestReceiver
     readonly isCustodyReady: () => boolean
     readonly triggerCustodyRecovery: () => void
+    readonly onReceived?: () => void
     readonly directory?: string
   }) {
     this.#ops = input.ops
     this.#receiver = input.receiver
     this.#isCustodyReady = input.isCustodyReady
     this.#triggerCustodyRecovery = input.triggerCustodyRecovery
+    this.#onReceived = input.onReceived
     this.#unsubscribeCommit = subscribeToDaemonWalletHoldingsCommits(
       input.directory ?? profileDir(),
       () => this.#invalidate(),
@@ -101,6 +107,7 @@ export class NativePaymentRequestService {
     } finally {
       this.#invalidate()
       this.#triggerCustodyRecovery()
+      this.#onReceived?.()
     }
   }
 
@@ -182,7 +189,7 @@ export class NativePaymentRequestService {
             const fingerprint = JSON.stringify(status)
             if (fingerprint === previous) continue
             previous = fingerprint
-            if (status.state === 'credited') close()
+            if (status.state === 'credited' || status.state === 'failed') close()
             return {
               done: false,
               value: { type: 'event', event: 'wallet-request-status', data: status },
@@ -237,12 +244,13 @@ export class NativePaymentRequestService {
               return
             }
             try {
-              const received = await this.#ops.receive(content)
-              if (received !== null) this.#invalidate()
+              if ((await this.#ops.receive(content)) === null) return
             } catch {
-              this.#invalidate()
               this.#triggerCustodyRecovery()
             }
+            // A failed receive of several outcomes can have credited some of them.
+            this.#invalidate()
+            this.#onReceived?.()
           },
         }),
       )

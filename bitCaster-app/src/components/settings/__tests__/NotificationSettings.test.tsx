@@ -13,7 +13,7 @@ import {
 } from "@/test/pushTestBrowser";
 import type { SettingsState } from "@/types/settings";
 
-// ADR-059 decisions 4, 5 and 8: the notification part of Settings for a logged-in account.
+// ADR-059 decisions 4, 5 and 8: the notification page of Settings for a logged-in account.
 
 const BROWSER_SWITCH = "Notifications in this browser";
 const BLOCKED = "Notifications are blocked in your browser settings.";
@@ -41,7 +41,7 @@ function settingsState(): SettingsState {
 }
 
 const renderSettings = () =>
-  render(<Settings activeCategory="general" settings={settingsState()} />);
+  render(<Settings activeCategory="notifications" settings={settingsState()} />);
 const browserSwitch = () => screen.findByRole("switch", { name: BROWSER_SWITCH });
 const turnOnForTheAccount = () =>
   enablePushNotifications({

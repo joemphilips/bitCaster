@@ -10,7 +10,7 @@ const categoryTags: CategoryTag[] = [
 ];
 
 describe("TagBar", () => {
-  it("renders category tag chips (Row 2 — sort buttons live in SortBar)", () => {
+  it("renders category tag chips", () => {
     render(
       <TagBar
         categoryTags={categoryTags}
@@ -24,9 +24,10 @@ describe("TagBar", () => {
     expect(screen.getByText("Crypto")).toBeInTheDocument();
   });
 
-  it("does not render sort dimensions inside the tag chip row (T4.2.d)", () => {
+  it("puts the lead chips before the categories in the same scroll lane", () => {
     render(
       <TagBar
+        lead={<button type="button">Trending</button>}
         categoryTags={categoryTags}
         selectedTags={[]}
         filtersVisible={false}
@@ -34,9 +35,13 @@ describe("TagBar", () => {
       />,
     );
 
-    expect(screen.queryByText("Trending")).not.toBeInTheDocument();
-    expect(screen.queryByText("Popular")).not.toBeInTheDocument();
-    expect(screen.queryByText("New")).not.toBeInTheDocument();
+    const lane = screen.getByTestId("market-tag-scroller");
+    const lead = screen.getByText("Trending");
+    const first = screen.getByText("Sports");
+    expect(lane).toContainElement(lead);
+    expect(lead.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The switch stays in view while the chips scroll.
+    expect(lane).not.toContainElement(screen.getByTitle("Show filters"));
   });
 
   it("calls onTagSelect when a tag is clicked", async () => {

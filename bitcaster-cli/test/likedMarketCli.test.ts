@@ -32,7 +32,7 @@ const NOTICE = {
 }
 
 test('like and unlike send signed engine changes; liked reads the engine list with metadata', () =>
-  withFixture({ bookmarks: [B] }, async (f) => {
+  withFixture({ bookmarks: [B], numeric: B }, async (f) => {
     assert.deepEqual(JSON.parse((await f.run(['market', 'like', A])).stdout), {
       ok: true,
       result: { conditionId: A, liked: true },
@@ -121,8 +121,30 @@ test('account settings prints the three settings; set changes one with a signed 
     assert.equal((await f.requests()).length, 2)
   }))
 
+const NOTICES = [
+  NOTICE,
+  {
+    noticeId: `${A}-ended`,
+    kind: 'ended',
+    conditionId: A,
+    occurredAt: NOTICE.occurredAt,
+    feed: 'usd1',
+    slot: 'w202703261500',
+    reason: null,
+  },
+  {
+    noticeId: `${B}-successor`,
+    kind: 'successor',
+    conditionId: B,
+    occurredAt: NOTICE.occurredAt,
+    feed: 'usd1',
+    slot: 'w202706251500',
+    previousEndsAt: '2027-03-26T15:00:00+00:00',
+  },
+]
+
 test('account follow takes an npub or a hex key; follows and notices read the engine with the signer', () =>
-  withFixture({ notices: [NOTICE] }, async (f) => {
+  withFixture({ notices: NOTICES }, async (f) => {
     assert.deepEqual(JSON.parse((await f.run(['account', 'follow', npubEncode(CREATOR)])).stdout), {
       ok: true,
       result: { pubkey: CREATOR, following: true },
@@ -136,7 +158,7 @@ test('account follow takes an npub or a hex key; follows and notices read the en
     })
     assert.deepEqual((await f.state()).follows, [])
     assert.deepEqual(JSON.parse((await f.run(['account', 'notices'])).stdout), {
-      notices: [NOTICE],
+      notices: NOTICES,
     })
     assert.deepEqual(
       (await f.requests()).map(({ method, path, signed }) => ({ method, path, signed })),
@@ -148,7 +170,7 @@ test('account follow takes an npub or a hex key; follows and notices read the en
         { method: 'GET', path: FOLLOWS, signed: true },
         { method: 'GET', path: FOLLOWS, signed: true },
         { method: 'PUT', path: FOLLOWS, signed: true },
-        { method: 'GET', path: '/api/v1/account/notices', signed: true },
+        { method: 'GET', path: '/api/v1/account/notices?numeric=include', signed: true },
       ],
     )
   }))

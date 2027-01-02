@@ -40,3 +40,22 @@ export function BitCasterLogo({
     </svg>
   );
 }
+
+/** The Odds mark alone: the ring and the b. The b takes the text color. The class sets the size. */
+export function BitCasterMark({ className }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 100 100"
+      className={className}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d={RING_MAJOR_D} fill="none" stroke={RING_MAJOR_COLOR} strokeWidth="10" />
+      <path d={RING_MINOR_D} fill="none" stroke={RING_MINOR_COLOR} strokeWidth="10" />
+      <g transform={B_TRANSFORM} fill="none" stroke="currentColor" strokeWidth="9">
+        <path d="M38 24 V74" strokeLinecap="round" />
+        <circle cx="52" cy="60" r="13.5" />
+      </g>
+    </svg>
+  );
+}

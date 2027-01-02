@@ -41,13 +41,13 @@ const SCORE_KEYS = [
   "walletRecovery.errors.settlement-capability-score-required",
 ];
 
-describe("First-trade fee copy", () => {
+describe("Prepaid fee copy", () => {
   it.each([
     ["en", en],
     ["ja", ja],
-  ] as const)("%s has every first-trade fee string", (_locale, catalogue) => {
+  ] as const)("%s has every prepaid fee string", (_locale, catalogue) => {
     for (const key of SCORE_KEYS) {
-      expect(lookup(catalogue, key), key).toMatch(/first-trade fee|初回取引手数料/i);
+      expect(lookup(catalogue, key), key).toMatch(/prepaid fee|前払い手数料/i);
     }
   });
 
@@ -57,7 +57,7 @@ describe("First-trade fee copy", () => {
   ] as const)("%s uses fee wording in all values", (_locale, catalogue) => {
     expect(
       strings(catalogue).filter((value) =>
-        /score|スコア|trading fee|(?<!初回)取引手数料/i.test(value),
+        /score|スコア|trading fee|first-trade|取引手数料/i.test(value),
       ),
     ).toEqual([]);
     expect(lookup(catalogue, "trade.engineScoreFee")).toBeUndefined();

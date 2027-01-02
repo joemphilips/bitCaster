@@ -2,6 +2,12 @@ import { schnorr } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js'
 import {
+  ctfNumericConditionId,
+  verifyCtfNumericAttestation,
+  type VerifiedCtfNumericCondition,
+} from './ctfNumericCondition.ts'
+import type { CtfNumericResult } from './ctfNumericPayout.ts'
+import {
   decodeCanonicalMintOrigin,
   decodeDurableCustodyOperationId,
   decodeDurableCustodyScopeId,
@@ -163,6 +169,58 @@ export function verifyDlcConditionResolution(
     authorityId: fingerprintAuthority(authority),
     evidenceFingerprint: exact.fingerprint,
   })
+}
+
+/**
+ * Verify the digit signatures of a numeric result against the registered
+ * condition. The resolved outcome is the signed number as decimal text, as the
+ * mint records it. The witness is the canonical text of the signatures.
+ */
+export function verifyNumericConditionResolution(
+  expected: ManagedConditionInventoryBinding,
+  condition: VerifiedCtfNumericCondition,
+  oracleSigs: unknown,
+): {
+  readonly resolution: VerifiedConditionResolution
+  readonly oracleWitness: string
+  readonly numericResult: CtfNumericResult
+} {
+  const binding = decodeManagedConditionInventoryBinding(expected)
+  const { loBound, hiBound, precision } = condition
+  if (
+    binding.conditionId !== condition.conditionId ||
+    binding.unit !== condition.unit ||
+    binding.canonicalParentCollectionId !== null ||
+    ctfNumericConditionId(condition, { loBound, hiBound, precision }) !== condition.conditionId
+  )
+    throw new Error('managed condition inventory authority is foreign')
+  const attestedValue = verifyCtfNumericAttestation(condition, oracleSigs)
+  const [{ digit_sigs }] = oracleSigs as [{ digit_sigs: readonly string[] }]
+  const evidence = {
+    oracle_sigs: [{ oracle_pubkey: condition.oraclePublicKey, digit_sigs: [...digit_sigs] }],
+  }
+  return {
+    resolution: brandResolution({
+      schemaVersion: 1,
+      ...binding,
+      source: 'dlc-oracle-attestation',
+      conditionIdentity: artifactFingerprint({
+        eventId: condition.eventId,
+        range: [loBound, hiBound, precision],
+        noncePoints: condition.noncePoints,
+      }),
+      announcementIdentities: [condition.announcementIdentity],
+      attestationIdentity: artifactFingerprint({ attestedValue, digitSignatures: digit_sigs }),
+      resolvedOutcome: String(attestedValue),
+      authorityId: artifactFingerprint({
+        threshold: 1,
+        oraclePublicKeys: [condition.oraclePublicKey],
+      }),
+      evidenceFingerprint: artifactFingerprint(evidence),
+    }),
+    oracleWitness: JSON.stringify(evidence),
+    numericResult: { attestedValue, loBound, hiBound },
+  }
 }
 
 export function verifyDlcOracleResolution(

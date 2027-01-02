@@ -1,3 +1,22 @@
+import { dispatch } from '../src/server.ts'
+import { readSelectedDaemonSigner } from '../src/secrets.ts'
+import { releaseCustodyScopeLease } from '../src/profileFencing.ts'
+import { deriveNativeConditionRegistrationFeeTransferId } from '../src/nativeConditionRegistrationFee.ts'
+import {
+  NUMERIC_CONDITION_ID as numericId,
+  NUMERIC_MARKET as event,
+  NUMERIC_ORACLE_KEY,
+  numericConditionRecord,
+  numericRegistration,
+} from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
+
+import { BitcasterEngineClient } from '@bitcaster-market/client-sdk/engineClient'
+import {
+  OTHER_NUMERIC_CONDITION_ID as otherId,
+  OTHER_NUMERIC_MARKET as other,
+} from '../../bitcaster-client-sdk/test/support/numericMarketFixture.ts'
+import { outgoingCashuRecoveryStatus } from '../src/startupRecovery.ts'
+
 import { amountToNumber } from '@bitcaster-market/client-sdk/proofSelection'
 import { deriveDurableWalletOperationAuthority } from '@bitcaster-market/client-sdk/durableWalletOperation'
 import { prepareNativeConditionRegistrationFee } from '../src/nativeConditionRegistrationFee.ts'
@@ -145,6 +164,7 @@ function withTestSeed(
               input.prepareReceive ??
               ((encodedToken, operationId) =>
                 prepareSpeculativeWalletReceive({
+                  seed: TEST_SEED,
                   encodedToken,
                   operationId,
                   mintUrl: MINT_URL,
@@ -153,6 +173,7 @@ function withTestSeed(
                   getFence: reclaimContext.getFence,
                   createWallet: (source) => ({
                     ...input.wallet,
+                    mint: { restore: async () => ({ outputs: [] }) },
                     prepareSwapToReceive: async (token, config, output) => {
                       // Old fixtures inject output construction. Allocate their range through
                       // the new private source instead of pretending it was pre-reserved.
@@ -413,7 +434,7 @@ test('recipient delivery reads credited status before POST and atomically persis
         throw new Error('recipient delivery recovery must not use mint proof classification')
       },
     })
-    assert.equal(unavailableEngineRecovery.hasBlockingPending, true)
+    assert.equal(unavailableEngineRecovery.hasBlockingPending, false)
     assert.equal(unavailableEngineRecovery.pending.length, 1)
     assert.equal(unavailableEngineRecovery.pending[0]?.transferId, transfer.transferId)
     assert.deepEqual(await fixture.transfer(transfer.transferId), transfer)
@@ -3413,9 +3434,11 @@ test('native funding exact begin retry needs no new debit consent or mint swap',
     assert.equal(first.state, 'received')
     assert.equal(mintCalls, 1)
     assert.equal(posts, 1)
-    assert.deepEqual(await readMarketFundingHeadCashu(common), {
+    assert.partialDeepStrictEqual(await readMarketFundingHeadCashu(common), {
       transferId: attempt.newAttemptId,
       revision: 1,
+      deliveryState: 'recipient-acknowledged',
+      createdAtMs: await fixture.transferCreatedAt(attempt.newAttemptId),
     })
     const retry = await deliverMarketFundingCashu({ ...common, attempt })
     assert.deepEqual(retry, first)
@@ -3470,9 +3493,11 @@ test('native funding exact begin retry needs no new debit consent or mint swap',
     assert.equal(second.state, 'received')
     assert.equal(mintCalls, 2)
     assert.equal(posts, 2)
-    assert.deepEqual(await readMarketFundingHeadCashu(common), {
+    assert.partialDeepStrictEqual(await readMarketFundingHeadCashu(common), {
       transferId: secondAttempt.newAttemptId,
       revision: 2,
+      deliveryState: 'recipient-acknowledged',
+      createdAtMs: await fixture.transferCreatedAt(secondAttempt.newAttemptId),
     })
     assert.equal(
       (await fixture.transfer(attempt.newAttemptId))?.deliveryState,
@@ -3886,6 +3911,7 @@ async function createFixture(
           state,
           witness: null,
         })),
+      mint: { restore: async () => ({ outputs: [] }) },
       getKeyset: () => ({
         id: selectedKeysetId,
         unit,
@@ -4022,6 +4048,7 @@ async function createFixture(
           witness: null,
         }))
       },
+      mint: { restore: async () => ({ outputs: [] }) },
       getKeyset: () => ({ id: KEYSET_ID, unit: 'msat', keys: KEYS, fee: 0, verify: () => true }),
     }),
     preMintPersisted: async () => {
@@ -4072,7 +4099,13 @@ async function createFixture(
         DatabaseSync.prototype.exec = originalExec
       }
     },
-    installOutgoingTransferAbort: async (phase: 'insert' | 'update') => {
+    installOutgoingTransferAbort: async (
+      phase: 'insert' | 'update',
+      state:
+        | 'delivery-pending'
+        | 'recipient-acknowledged'
+        | 'recipient-rejected' = 'delivery-pending',
+    ) => {
       const name = `test_outgoing_transfer_${phase}_abort`
       const statement =
         phase === 'insert'
@@ -4081,7 +4114,7 @@ async function createFixture(
                BEGIN SELECT RAISE(ABORT, 'outgoing transfer insert fault'); END`
           : `CREATE TEMP TRIGGER ${name}
                BEFORE UPDATE ON daemon_outgoing_cashu_transfers
-               WHEN OLD.delivery_state = 'prepared' AND NEW.delivery_state = 'delivery-pending'
+               WHEN NEW.delivery_state = '${state}'
                BEGIN SELECT RAISE(ABORT, 'outgoing transfer update fault'); END`
       const originalExec = DatabaseSync.prototype.exec
       DatabaseSync.prototype.exec = function (sql: string) {
@@ -4685,4 +4718,817 @@ test('native registration fee forwards speculative authority and reuses the save
   } finally {
     await fixture.close()
   }
+})
+
+const numericInput = {
+  announcementHex: event.announcement,
+  oraclePubkey: NUMERIC_ORACLE_KEY,
+  eventId: event.event_id,
+  unit: event.unit,
+  maturityEpoch: event.end,
+  lower: event.lo_bound,
+  upper: event.hi_bound,
+  maxWalletDebitMsat: 5,
+}
+
+async function numericCreationScenario(t: import('node:test').TestContext, expire = false) {
+  t.mock.timers.enable({ apis: ['Date'], now: (event.end - (expire ? 1 : 1000)) * 1000 })
+  const f = await createFixture()
+  t.after(f.close)
+  const signer = await readSelectedDaemonSigner()
+  const original = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = original
+  })
+  const id = deriveNativeConditionRegistrationFeeTransferId(numericId)
+  let mint: (ReturnType<typeof numericConditionRecord> & { tags: string[][] }) | null = null
+  let engine: unknown = null
+  let fault = ''
+  let checkingRefusal = false
+  const calls: string[] = []
+  const posts: Record<string, unknown>[] = []
+  let enginePosts = 0,
+    swaps = 0
+  let authorization = ''
+  let metadata: unknown
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname
+    const action = path.endsWith(numericId + '/registration')
+      ? 'engine-read'
+      : path === '/api/v1/markets/' + numericId
+        ? 'engine-write'
+        : path === '/v1/conditions/' + numericId
+          ? 'mint-read'
+          : path === '/v1/conditions'
+            ? 'mint-write'
+            : path
+    calls.push(action)
+    if (fault === action) throw Error('before ' + action)
+    switch (action) {
+      case '/v1/info':
+        return Response.json({
+          name: 'Fixture',
+          pubkey: 'ab'.repeat(32),
+          version: 'test',
+          nuts: {
+            '4': { methods: [], disabled: false },
+            '5': { methods: [], disabled: false },
+            CTF: {
+              default_keyset_creation: 'none',
+              registration_fees: [
+                { unit: 'msat', registration_fee_base: 1, registration_fee_per_keyset: 2 },
+              ],
+            },
+          },
+        })
+      case '/v1/keysets':
+      case '/v1/keys':
+        return Response.json({ keysets: [] })
+      case 'mint-read':
+        if (fault === 'mint-down' || (mint && fault === 'lost-mint'))
+          return Response.json({ code: 13021 }, { status: 503 })
+        return mint ? Response.json(mint) : Response.json({ code: 13021 }, { status: 400 })
+      case 'mint-write': {
+        const body = JSON.parse(String(init?.body))
+        if (fault === 'mint-http') return new Response('private detail', { status: 502 })
+        if (fault === 'refused-fee') checkingRefusal = true
+        if (fault === 'refused-fee')
+          return Response.json({ code: 13044, detail: 'sensitive mint text' }, { status: 400 })
+        posts.push(body)
+        if (fault === 'before-mint-commit') throw Error()
+        mint = { ...numericConditionRecord(), tags: body.tags }
+        throw Error('lost mint reply')
+      }
+      case 'engine-read':
+        if (engine && fault === 'lost-engine') throw Error()
+        return engine ? Response.json(engine) : new Response(null, { status: 404 })
+      case 'engine-write': {
+        if (fault === 'forbidden')
+          return Response.json(
+            { code: 'unsafe problem text', detail: 'sensitive engine text' },
+            { status: 403 },
+          )
+        if (fault === 'problem')
+          return Response.json(
+            { code: 'numeric-market-refused', detail: 'sensitive engine text' },
+            { status: 403 },
+          )
+        enginePosts++
+        authorization = new Headers(init?.headers).get('Authorization') ?? ''
+        const form = await new Response(init?.body, { headers: init?.headers }).formData()
+        metadata = JSON.parse(String(form.get('metadata')))
+        engine = { ...numericRegistration(), creatorPubkey: signer.publicKeyHex }
+        throw Error('lost engine reply')
+      }
+      default:
+        throw Error('unexpected ' + path)
+    }
+  }
+  const wallet = f.wallet(async () => {
+    swaps++
+    if (expire) t.mock.timers.tick(1000)
+    return { send: f.sendProofs, keep: f.keepProofs }
+  })
+  const check = wallet.checkProofsStates
+  wallet.checkProofsStates = async (proofs) =>
+    (await check(proofs)).map((p) => ({
+      ...p,
+      state: checkingRefusal
+        ? CheckStateEnum.PENDING
+        : mint
+          ? CheckStateEnum.SPENT
+          : CheckStateEnum.UNSPENT,
+    }))
+  let sendFault = ''
+  const command = async (step: 'mint' | 'engine', change: Partial<typeof numericInput> = {}) =>
+    dispatch(
+      { method: 'market.create-numeric', params: { ...numericInput, step, ...change } },
+      {
+        getCustodyFence: () => f.fence,
+        injectSendFault(phase) {
+          if (sendFault === phase) throw Error(phase)
+        },
+        createCashuWallet(_url, _unit, source) {
+          if (source) testSendCounterSources.get(wallet)!(source)
+          return wallet
+        },
+      },
+    )
+  const run = async (step: 'mint' | 'engine', expected: string, code?: string) => {
+    assert.deepEqual(
+      await command(step),
+      { ok: true, result: { conditionId: numericId, state: expected, ...(code && { code }) } },
+      fault + ' ' + calls.join(','),
+    )
+  }
+  if (expire) {
+    await run('mint', 'absent', 'ended')
+    assert.equal(swaps, 1)
+    assert.ok(!calls.includes('mint-write'))
+    assert.equal((await f.transfer(id))?.deliveryState, 'delivery-pending')
+    return
+  }
+  for (const change of [
+    { step: 'other' },
+    { maxWalletDebitMsat: -1 },
+    { oraclePubkey: signer.publicKeyHex },
+    { upper: 2 ** 32 },
+    { announcementHex: 'ab' + event.announcement.slice(2) },
+  ])
+    assert.equal((await command('mint', change)).code, 'invalid-numeric-creation')
+  assert.equal(calls.length, 0)
+  await run('engine', 'absent', 'missing-condition')
+  fault = 'mint-down'
+  await run('mint', 'uncertain', '503')
+  assert.deepEqual(calls, ['mint-read', 'mint-read'])
+  for (fault of ['/v1/info', '/v1/keysets', '/v1/keys'])
+    await run('mint', 'uncertain', 'fee-pending')
+  fault = ''
+  const exceeded = await command('mint', { maxWalletDebitMsat: 4 })
+  assert.equal(exceeded.code, 'market-creation-debit-exceeded')
+  assert.doesNotMatch(exceeded.error, /creation-status/)
+  for (sendFault of ['counter-written', 'inputs-reserved', 'journal-bound', 'transfer-bound']) {
+    await run('mint', 'uncertain', 'fee-pending')
+    assert.equal(await f.transfer(id), null)
+    assert.equal(await f.counterNext(KEYSET_ID), undefined)
+    assert.equal(await f.custodySelectability(f.inputProof), 'selectable')
+  }
+  sendFault = ''
+  assert.equal(swaps, 0)
+  fault = 'before-mint-commit'
+  await Promise.all([run('mint', 'absent', 'unconfirmed'), run('mint', 'absent', 'unconfirmed')])
+  assert.equal(swaps, 1)
+  assert.equal((await f.transfer(id))?.deliveryState, 'delivery-pending')
+  fault = 'mint-http'
+  await run('mint', 'absent', '502')
+  fault = 'refused-fee'
+  await run('mint', 'absent', '13044')
+  assert.equal((await f.transfer(id))?.reclaim, null)
+  checkingRefusal = false
+  fault = 'lost-mint'
+  await Promise.all([run('mint', 'uncertain', '503'), run('mint', 'uncertain', '503')])
+  assert.equal(posts.length, 3)
+  assert.deepEqual(posts[1], posts[0])
+  assert.deepEqual(posts[2], posts[0])
+  assert.equal(posts[0].condition_type, 'numeric')
+  assert.deepEqual(posts[0].announcements, [event.announcement])
+  assert.equal(posts[0].lo_bound, event.lo_bound)
+  assert.equal(posts[0].hi_bound, event.hi_bound)
+  assert.equal(posts[0].precision, 0)
+  assert.equal(posts[0].collateral, 'msat')
+  assert.equal(posts[0].outcome_collections, undefined)
+  assert.equal(
+    posts[0].fee.reduce((a, p) => a + p.amount, 0),
+    5,
+  )
+  assert.ok(!calls.some((c) => c.startsWith('engine')))
+  fault = ''
+  await run('mint', 'mint')
+  assert.equal((await f.transfer(id))?.deliveryState, 'bearer-spent')
+  const good = mint!
+  mint = { ...good, tags: [] }
+  await run('engine', 'uncertain', 'different-condition')
+  assert.ok(!calls.some((c) => c.startsWith('engine')))
+  mint = good
+  fault = 'engine-read'
+  await run('engine', 'uncertain', 'engine-unavailable')
+  fault = 'engine-write'
+  await run('engine', 'mint', 'unconfirmed')
+  fault = 'forbidden'
+  await run('engine', 'mint', '403')
+  fault = 'problem'
+  await run('engine', 'mint', 'numeric-market-refused')
+  fault = 'lost-engine'
+  const lost = await Promise.all([command('engine'), command('engine')])
+  assert.deepEqual(lost.map((r) => r.result.code).sort(), ['engine-unavailable', 'unconfirmed'])
+  for (const r of lost) assert.equal(r.result.state, 'uncertain')
+  fault = ''
+  await run('engine', 'engine')
+  assert.equal(enginePosts, 1)
+  assert.match(authorization, /^Nostr /)
+  assert.deepEqual(metadata, {
+    title: event.event_id,
+    description: good.tags[1][1],
+    outcomes: [{ name: 'HI' }, { name: 'LO' }],
+    categoryTags: [],
+    baseAsset: 'sat',
+    outcomeType: 'numeric',
+    oracleAnnouncementHex: event.announcement,
+  })
+  engine = numericRegistration()
+  await run('engine', 'engine')
+  engine = { ...numericRegistration(), divisibility: 1000 }
+  await run('engine', 'uncertain', 'different-registration')
+  engine = null
+  t.mock.timers.tick(1000000)
+  // Use a fresh lease at maturity.
+  await releaseCustodyScopeLease(f.directory, f.fence, Date.now())
+  Object.assign(
+    f.fence,
+    await claimCustodyScopeLease(f.directory, {
+      scopeId: f.scopeId,
+      incarnationId: 'numeric-restart-test',
+      observedAtMs: Date.now(),
+    }),
+  )
+  await run('engine', 'mint', 'ended')
+  assert.equal(enginePosts, 1)
+  assert.equal(swaps, 1)
+  assert.equal(posts.length, 3)
+}
+test('OneConditionOneFee: paid numeric RPC restarts at each registration boundary', (t) =>
+  numericCreationScenario(t))
+test('EndDuringFee: expiry during preparation prevents registration', (t) =>
+  numericCreationScenario(t, true))
+
+const firstPayment = '11111111-1111-4111-8111-111111111111'
+const secondPayment = '22222222-2222-4222-8222-222222222222'
+const allocation = 10_000_000
+
+async function numericPayments(t: import('node:test').TestContext) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: (event.end - 1000) * 1000 })
+  const f = await createFixture()
+  t.after(f.close)
+  const keys = mintDenominationKeys(
+    PRIVATE_KEY,
+    Array.from({ length: 25 }, (_, i) => String(2 ** i)),
+  )
+  const keysetId = deriveKeysetId(keys, { unit: 'msat', versionByte: 1 })
+  const add = async (secret: string) =>
+    f.addAvailableProof(
+      MINT_URL,
+      signedProof(OutputData.createSingleData(2 ** 24, keysetId, secret, 99n), keys),
+    )
+  await add('first-input')
+  const paid = new Map<string, Proof>()
+  const spent = new Set<string>()
+  const swaps: string[][] = []
+  const posts: DurableRecipientDeliverySubmission[] = []
+  let fence = f.fence
+  let incarnation = 0
+  const restart = async () => {
+    await releaseCustodyScopeLease(f.directory, fence, Date.now())
+    fence = await claimCustodyScopeLease(f.directory, {
+      scopeId: f.scopeId,
+      incarnationId: 'payment-restart-' + ++incarnation,
+      observedAtMs: Date.now(),
+    })
+    Object.assign(f.fence, fence)
+  }
+  const behavior = {
+    sendFault: '',
+    reclaimFault: '',
+    rejectReclaim: '',
+    mode: 'credit',
+    ready: true,
+    offline: false,
+    loseSwap: false,
+    invalid: false,
+  }
+  const credited = new Map<string, DurableRecipientDeliverySubmission>()
+  const posted = Promise.withResolvers<void>()
+  const client = new BitcasterEngineClient({
+    baseUrl: 'https://engine.example',
+    authorization: async () => 'Nostr test',
+    durableRecipientDeliveryRequestTimeoutMs: 100,
+    fetchImpl: async (url, init) => {
+      const path = new URL(String(url)).pathname
+      if (path === '/api/v1/markets/query') return Response.json({ markets: [] })
+      if (path.endsWith('/registration')) {
+        const registration = numericRegistration()
+        if (behavior.invalid) registration.divisibility = 1000
+        if (path.includes(otherId))
+          return Response.json({
+            ...registration,
+            conditionId: otherId,
+            numeric: {
+              ...registration.numeric,
+              oracleEventId: other.event_id,
+              slot: 'w202703261500',
+              generation: 1,
+              lower: other.lo_bound,
+              upper: other.hi_bound,
+            },
+          })
+        return Response.json(registration)
+      }
+      const id = path.split('/').at(-1)!
+      if (behavior.offline) throw Error('status unavailable')
+      if (init?.method !== 'POST') {
+        const old = credited.get(id)
+        return old
+          ? Response.json(recipientStatus(old, 'credited'))
+          : new Response(null, { status: 404 })
+      }
+      const body = JSON.parse(String(init.body))
+      posts.push(body)
+      if (behavior.mode === 'hang') {
+        behavior.offline = true
+        posted.resolve()
+        return new Promise<Response>((_, reject) =>
+          init.signal!.addEventListener('abort', () => reject(Error('timeout'))),
+        )
+      }
+      if (behavior.mode === 'reject')
+        return Response.json({ code: 'market-funding-rejected' }, { status: 409 })
+      if (behavior.mode === 'conflict') return Response.json({ code: 'busy' }, { status: 409 })
+      credited.set(id, body)
+      if (behavior.mode === 'lost') throw Error('lost answer')
+      return Response.json(recipientStatus(body, 'credited'))
+    },
+  })
+  const deps = {
+    getCustodyFence: () => fence,
+    isCustodyReady: () => behavior.ready,
+    createEngineClient: () => client,
+    injectSendFault(phase: string) {
+      if (phase === behavior.sendFault) throw Error(phase)
+    },
+    injectReclaimFault(phase: string) {
+      if (phase === behavior.reclaimFault) throw Error(phase)
+    },
+    restoreOutputGroups: async (_url, groups) =>
+      Object.fromEntries(
+        Object.entries(groups).map(([name, outputs]) => [
+          name,
+          outputs.flatMap((o) => paid.get(o.blindedMessage.B_) ?? []),
+        ]),
+      ),
+    createCashuWallet(_mint, _unit, source) {
+      const amounts = (value: number) =>
+        Array.from({ length: 25 }, (_, i) => 2 ** i).filter((n) => value & n)
+      async function plan(inputs: Proof[], amount: number, fees: number, config, receive = false) {
+        const send = receive ? [] : amounts(amount)
+        const keep = amounts(receive ? amount : 2 ** 24 - amount)
+        const range = config
+          ? await source.reserve(keysetId, send.length + keep.length)
+          : { start: 0 }
+        config?.onCountersReserved({ keysetId, ...range })
+        let counter = range.start
+        const output = (n: number) =>
+          OutputData.createSingleDeterministicData(Amount.from(n), TEST_SEED, counter++, keysetId)
+        return {
+          amount: Amount.from(amount),
+          fees: Amount.from(fees),
+          keysetId,
+          inputs,
+          sendOutputs: send.map(output),
+          keepOutputs: keep.map(output),
+          unselectedProofs: [],
+        }
+      }
+      return {
+        loadMint: async () => {},
+        mint: { restore: async () => ({ outputs: [] }) },
+        getKeyset: () => ({ id: keysetId, unit: 'msat', keys, fee: 0, verify: () => true }),
+        prepareSwapToSend: (amount, proofs, config) =>
+          plan(
+            proofs.filter((p) => amountToNumber(p.amount) === 2 ** 24).slice(0, 1),
+            amount,
+            0,
+            config,
+          ),
+        prepareSwapToReceive: (token, config) => {
+          const inputs = getDecodedToken(token, [keysetId]).proofs
+          return plan(
+            inputs,
+            inputs.reduce((sum, p) => sum + amountToNumber(p.amount), 0) - 1,
+            1,
+            config,
+            true,
+          )
+        },
+        checkProofsStates: async (proofs) =>
+          proofs.map((p) => ({
+            Y: hashToCurve(new TextEncoder().encode(p.secret)).toHex(true),
+            state: spent.has(p.secret) ? CheckStateEnum.SPENT : CheckStateEnum.UNSPENT,
+            witness: null,
+          })),
+        completeSwap: async (preview: SwapPreview) => {
+          if (behavior.rejectReclaim) {
+            if (behavior.rejectReclaim === 'partial') spent.add(preview.inputs[0]!.secret)
+            throw new MintOperationError(
+              behavior.rejectReclaim === 'partial' ? 11001 : 12002,
+              'refused',
+            )
+          }
+          swaps.push(preview.inputs.map((p) => p.secret))
+          for (const p of preview.inputs) {
+            assert.ok(!spent.has(p.secret))
+            spent.add(p.secret)
+          }
+          const sign = (o: OutputData) => {
+            const proof = signedProof(o, keys)
+            paid.set(o.blindedMessage.B_, proof)
+            return proof
+          }
+          const result = {
+            keep: (preview.keepOutputs ?? []).map(sign),
+            send: (preview.sendOutputs ?? []).map(sign),
+          }
+          if (behavior.loseSwap) throw Error('lost swap')
+          return result
+        },
+      }
+    },
+  }
+  const fund = (
+    conditionId = numericId,
+    newAttemptId = firstPayment,
+    maxWalletDebitMsat = allocation,
+    requestedAmount = String(allocation),
+    expectedPreviousTransferId: string | null = null,
+  ) =>
+    dispatch(
+      {
+        method: 'market.fund',
+        params: {
+          conditionId,
+          maxWalletDebitMsat,
+          attempt: {
+            kind: 'begin',
+            expectedPreviousTransferId,
+            newAttemptId,
+            requestedAmount,
+          },
+        },
+      },
+      deps,
+    )
+  const resume = () =>
+    dispatch(
+      {
+        method: 'market.fund',
+        params: { conditionId: numericId, attempt: { kind: 'resume', transferId: firstPayment } },
+      },
+      deps,
+    )
+  const head = async () => {
+    const response = await dispatch(
+      { method: 'market.funding.head', params: { conditionId: numericId } },
+      deps,
+    )
+    assert.ok(response.ok, JSON.stringify(response))
+    return response.result
+  }
+  const reclaim = async (feeMsat?: number) =>
+    (
+      await dispatch(
+        { method: 'wallet.reclaim', params: { transferId: firstPayment, feeMsat } },
+        deps,
+      )
+    ).result
+  const recover = async () =>
+    recoverDurableOutgoingCashuTransfers({ walletSeedHex: TEST_SEED_HEX }, deps, {
+      client,
+      accountSubject: (await readSelectedDaemonSigner()).publicKeyHex,
+    })
+  return {
+    f,
+    deps,
+    behavior,
+    add,
+    fund,
+    resume,
+    head,
+    reclaim,
+    recover,
+    restart,
+    swaps,
+    spent,
+    posts,
+    posted,
+  }
+}
+
+test('OtherSlotAfterRestart: lost delivery retains its ID and independent proofs remain usable', async (t) => {
+  const { behavior, add, fund, resume, head, recover, restart, swaps, posts, posted } =
+    await numericPayments(t)
+  behavior.mode = 'hang'
+  const pending = fund()
+  await Promise.race([posted.promise, pending.then((value) => assert.fail(JSON.stringify(value)))])
+  t.mock.timers.tick(101)
+  assert.equal((await pending).code, 'market-funding-unconfirmed')
+  const before = await head()
+  assert.deepEqual(before, {
+    transferId: firstPayment,
+    revision: 1,
+    deliveryState: 'delivery-pending',
+    createdAtMs: Date.now() - 101,
+  })
+  await restart()
+  const status = outgoingCashuRecoveryStatus(await recover())
+  assert.deepEqual(status, { blockingPending: false, retryPending: true })
+  behavior.ready = !status.blockingPending
+  behavior.mode = 'lost'
+  behavior.offline = false
+  await add('second-input')
+  const second = await fund(otherId, secondPayment)
+  assert.equal(second.result?.state, 'credited', JSON.stringify(second))
+  assert.deepEqual(await head(), before)
+  assert.equal((await resume()).result?.state, 'credited')
+  assert.deepEqual(swaps, [['first-input'], ['second-input']])
+  assert.deepEqual(
+    posts.map((p) => p.deliveryId),
+    [firstPayment, secondPayment, firstPayment],
+  )
+  assert.deepEqual(posts[0], posts[2])
+  assert.equal((await head()).deliveryState, 'recipient-acknowledged')
+})
+
+test('NumericSendStops: numeric limits, atomic stops, one lost swap and one credit', async (t) => {
+  const { f, behavior, fund, head, restart, swaps, posts, resume } = await numericPayments(t)
+  behavior.invalid = true
+  assert.equal((await fund()).code, 'invalid-market')
+  behavior.invalid = false
+  assert.equal((await fund(numericId, firstPayment, allocation - 1)).ok, false)
+  for (const amount of [9_000_000, allocation - 1, allocation + 1])
+    assert.equal((await fund(numericId, firstPayment, 2 * allocation, String(amount))).ok, false)
+  for (behavior.sendFault of [
+    'counter-written',
+    'inputs-reserved',
+    'journal-bound',
+    'transfer-bound',
+  ]) {
+    assert.equal((await fund()).ok, false)
+    assert.equal(await head(), null)
+    assert.equal(await f.count('target_keyset_counters'), 0)
+    assert.equal(await f.count('custody_operations'), 0)
+  }
+  assert.equal(swaps.length, 0)
+  behavior.sendFault = ''
+  behavior.loseSwap = true
+  await f.installOutgoingTransferAbort('update')
+  try {
+    assert.equal((await fund()).ok, false)
+  } finally {
+    await f.removeOutgoingTransferAbort('update')
+  }
+  assert.equal((await head()).deliveryState, 'prepared')
+  assert.equal(
+    (await fund(numericId, firstPayment, 2 * allocation, String(2 * allocation))).code,
+    'market-funding-refused',
+  )
+  assert.equal(posts.length, 0)
+  await restart()
+  behavior.loseSwap = false
+  behavior.offline = true
+  assert.equal((await resume()).ok, false)
+  assert.equal((await head()).deliveryState, 'delivery-pending')
+  assert.equal(posts.length, 0)
+  behavior.offline = false
+  await f.installOutgoingTransferAbort('update', 'recipient-acknowledged')
+  try {
+    assert.equal((await resume()).ok, false)
+  } finally {
+    await f.removeOutgoingTransferAbort('update')
+  }
+  await restart()
+  assert.equal((await head()).deliveryState, 'delivery-pending')
+  assert.equal((await resume()).result?.state, 'credited')
+  assert.equal(swaps.length, 1)
+  assert.equal(posts.length, 1)
+})
+
+test('TwoStartsOnePayment', async (t) => {
+  const { fund, head, swaps, posts } = await numericPayments(t)
+  const results = await Promise.all([fund(), fund(numericId, secondPayment)])
+  const saved = await head()
+  for (const r of results)
+    assert.deepEqual(r.result, {
+      state: 'credited',
+      transferId: saved.transferId,
+      deliveryId: saved.transferId,
+    })
+  assert.equal(swaps.length, 1)
+  assert.equal(posts.length, 1)
+})
+
+test('RestartAfterRefusal: only exact consent reclaims a refused numeric payment', async (t) => {
+  const { f, behavior, swaps, fund, head, restart, reclaim, resume, add, posts } =
+    await numericPayments(t)
+  behavior.mode = 'conflict'
+  assert.equal((await fund()).ok, false)
+  assert.equal((await head()).deliveryState, 'delivery-pending')
+  await assert.rejects(reclaim(1))
+  behavior.mode = 'reject'
+  await f.installOutgoingTransferAbort('update', 'recipient-rejected')
+  try {
+    assert.equal((await resume()).ok, false)
+  } finally {
+    await f.removeOutgoingTransferAbort('update')
+  }
+  await restart()
+  assert.equal((await head()).deliveryState, 'delivery-pending')
+  assert.equal((await resume()).result?.state, 'rejected')
+  await restart()
+  assert.equal((await head()).deliveryState, 'recipient-rejected')
+  for (const fee of [undefined, 0, 2]) {
+    const quote = await reclaim(fee)
+    assert.equal(quote.deliveryState, 'reclaim-quote')
+    assert.equal(quote.receiveFee, '1')
+    assert.equal(quote.returnedAmount, '9999999')
+  }
+  for (behavior.reclaimFault of ['counter-written', 'journal-bound', 'transfer-bound']) {
+    await assert.rejects(reclaim(1))
+    assert.equal((await head()).deliveryState, 'recipient-rejected')
+  }
+  assert.equal(swaps.length, 1)
+  behavior.loseSwap = true
+  behavior.reclaimFault = 'result-staged'
+  await assert.rejects(reclaim(1))
+  assert.equal((await head()).deliveryState, 'reclaim-prepared')
+  await restart()
+  behavior.loseSwap = false
+  behavior.reclaimFault = 'proofs-admitted'
+  await assert.rejects(reclaim(1))
+  behavior.reclaimFault = ''
+  const done = await reclaim(1)
+  assert.equal(done.deliveryState, 'reclaimed')
+  assert.equal(done.returnedAmount, '9999999')
+  assert.equal((await head()).deliveryState, 'reclaimed')
+  assert.deepEqual(await reclaim(), done)
+  assert.equal(swaps.length, 2)
+  await add('successor-input')
+  behavior.mode = 'credit'
+  const next = await fund(numericId, secondPayment, allocation, String(allocation), firstPayment)
+  assert.deepEqual(next.result, {
+    state: 'credited',
+    transferId: secondPayment,
+    deliveryId: secondPayment,
+  })
+  assert.deepEqual(await head(), {
+    transferId: secondPayment,
+    revision: 2,
+    deliveryState: 'recipient-acknowledged',
+    createdAtMs: Date.now(),
+  })
+  assert.equal(posts[0].deliveryId, firstPayment)
+  assert.equal(posts.at(-1)?.deliveryId, secondPayment)
+  assert.ok(posts.at(-1)?.token)
+  assert.notEqual(posts.at(-1)?.token, posts[0].token)
+  assert.equal((await f.transfer(firstPayment))?.deliveryState, 'reclaimed')
+})
+
+for (const rotated of [false, true])
+  test('saved reclaim ends on ' + (rotated ? 'inactive outputs' : 'mixed states'), async (t) => {
+    const f = await createFixture({ restoreOutputGroups: async () => ({ send: [], keep: [] }) })
+    t.after(f.close)
+    const transferId = 'end-reclaim'
+    await f.coordinator.execute({
+      transferId,
+      amountMsat: 5,
+      mintUrl: MINT_URL,
+      wallet: f.wallet(async () => ({ keep: f.keepProofs, send: f.sendProofs })),
+    })
+    const successorOutputs = [
+      OutputData.createSingleData(4, KEYSET_ID, 'end-four', 22n),
+      OutputData.createSingleData(1, KEYSET_ID, 'end-one', 23n),
+    ]
+    await f.advanceCounter(24)
+    const wallet = f.reclaimWallet({
+      successorOutputs,
+      successors: successorOutputs.map((o) => signedProof(o)),
+      proofState: () => CheckStateEnum.UNSPENT,
+    })
+    const states = wallet.checkProofsStates
+    let checks = 0
+    wallet.checkProofsStates = async (proofs) => {
+      const rows = await states(proofs)
+      if (++checks > 1 && !rotated) rows[0]!.state = CheckStateEnum.SPENT
+      return rows
+    }
+    wallet.completeSwap = async () => {
+      throw new MintOperationError(12002, 'inactive')
+    }
+    const result = await f.coordinator.reclaim({ transferId, wallet })
+    assert.equal(result.deliveryState, rotated ? 'delivery-pending' : 'bearer-partial')
+    assert.equal(result.token?.unspentProofs?.length, rotated ? 2 : 1)
+    assert.equal(result.reclaim, null)
+    assert.equal(await f.activeReclaimWorkCount(), 0)
+  })
+
+for (const reason of ['partial', 'keys'])
+  test('funding return releases saved reclaim on ' + reason, async (t) => {
+    const { f, behavior, fund, head, reclaim, restart, recover, swaps } = await numericPayments(t)
+    behavior.mode = 'reject'
+    await fund()
+    assert.equal((await head()).deliveryState, 'recipient-rejected')
+    behavior.rejectReclaim = reason
+    await reclaim(1)
+    assert.equal((await head()).deliveryState, 'recipient-rejected')
+    assert.equal(await f.activeReclaimWorkCount(), 0)
+    await restart()
+    behavior.rejectReclaim = ''
+    assert.equal((await recover()).hasBlockingPending, false)
+    const quote = await reclaim()
+    assert.equal(quote.deliveryState, 'reclaim-quote')
+    assert.equal(Number(quote.returnedAmount) < 9999999, reason === 'partial')
+    assert.equal((await reclaim(1)).deliveryState, 'reclaimed')
+    assert.equal(swaps.length, 2)
+  })
+
+test('Treasury fee return survives a lost answer and counts the receive fee against consent', async (t) => {
+  const { deps, behavior, swaps, restart, f, add } = await numericPayments(t)
+  const original = globalThis.fetch
+  t.after(() => {
+    globalThis.fetch = original
+  })
+  const id = deriveNativeConditionRegistrationFeeTransferId(numericId)
+  let amount = 5
+  const paid: number[] = []
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname
+    if (path === '/v1/info')
+      return Response.json({
+        name: 'Fixture',
+        pubkey: 'ab'.repeat(32),
+        version: 'test',
+        nuts: {
+          '4': { methods: [], disabled: false },
+          '5': { methods: [], disabled: false },
+          CTF: {
+            default_keyset_creation: 'none',
+            registration_fees: [
+              { unit: 'msat', registration_fee_base: amount, registration_fee_per_keyset: 0 },
+            ],
+          },
+        },
+      })
+    if (path.startsWith('/v1/key')) return Response.json({ keysets: [] })
+    if (path === '/v1/conditions') {
+      paid.push(JSON.parse(String(init?.body)).fee.reduce((sum, p) => sum + p.amount, 0))
+      behavior.loseSwap = paid.length === 1
+      return Response.json({ code: 13044 }, { status: 400 })
+    }
+    return Response.json({ code: 13021 }, { status: 400 })
+  }
+  const run = (maxWalletDebitMsat: number) =>
+    dispatch(
+      {
+        method: 'market.create-numeric',
+        params: { ...numericInput, step: 'mint', maxWalletDebitMsat },
+      },
+      deps,
+    )
+  const response = await run(5)
+  assert.deepEqual(paid, [5], JSON.stringify(response))
+  assert.equal(swaps.length, 2)
+  assert.deepEqual(
+    swaps[1],
+    (await f.transfer(id))!.token!.proofs.map((p) => p.secret),
+  )
+  behavior.loseSwap = false
+  await restart()
+  amount = 9
+  if ((await f.transfer(id))?.deliveryState === 'reclaim-prepared') await run(5)
+  assert.equal((await f.transfer(id))?.deliveryState, 'reclaimed')
+  await add('new-input')
+  for (const limit of [5, 9])
+    assert.equal((await run(limit)).code, 'market-creation-debit-exceeded')
+  assert.deepEqual(paid, [5])
+  assert.equal(swaps.length, 2)
+  const retry = await run(10)
+  assert.deepEqual(paid, [5, 9], JSON.stringify(retry))
+  assert.equal(swaps.length, 4)
 })

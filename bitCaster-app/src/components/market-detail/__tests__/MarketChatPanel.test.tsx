@@ -17,6 +17,7 @@ import { DEFAULT_MINT_URL, useWalletStore } from "@/stores/wallet";
 import { ToastContainer } from "@/components/ui/Toast";
 import type { Comment } from "@/types/market-detail";
 import { MarketChatPanel } from "../MarketChatPanel";
+import { ChatShown } from "../chatShown";
 import type { SuperChatOutcomes } from "../commentTradePresentation";
 
 const mocks = vi.hoisted(() => ({
@@ -324,7 +325,7 @@ const composer = () => screen.getByRole("textbox", { name: "Chat message" });
 const scoreRequired = () =>
   problem(402, "market-chat-score-required", { minimumScore: 10, balance: 3 });
 // The order form's Score shortfall dialog opens before the wallet top-up.
-const SCORE_TITLE = "Top up for the first-trade fee";
+const SCORE_TITLE = "Top up the prepaid fee";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -762,7 +763,7 @@ describe("MarketChatPanel composer", () => {
       await expect(mocks.sends[1]).rejects.toBeInstanceOf(MarketChatSendFailed);
     });
     expect(screen.getByTestId("market-chat-send-error")).toHaveTextContent(
-      "Your first-trade fee balance is below the chat minimum. The message was not sent.",
+      "Your prepaid fee balance is below the chat minimum. The message was not sent.",
     );
     expect(mocks.executeDelivery).toHaveBeenCalledOnce();
     expect(sentBodies).toHaveLength(3);
@@ -781,7 +782,7 @@ describe("MarketChatPanel composer", () => {
       await expect(mocks.sends[0]).rejects.toBeInstanceOf(MarketChatSendFailed);
     });
     expect(screen.getByTestId("market-chat-send-error")).toHaveTextContent(
-      "The first-trade fee payment did not finish.",
+      "The prepaid fee payment did not finish.",
     );
     const paymentId = mocks.pointer?.deliveryId;
 
@@ -856,6 +857,57 @@ describe("MarketChatPanel composer", () => {
     expect(mocks.executeDelivery).toHaveBeenCalledOnce();
   });
 
+  it("opens the Score shortfall of a hidden chat only when the chat shows again", async () => {
+    const delivery = deferred<never>();
+    const deliveryStarted = deferred();
+    mocks.executeDelivery.mockImplementationOnce(() => {
+      deliveryStarted.resolve();
+      return delivery.promise;
+    });
+    const panel = (shown: boolean) => (
+      <I18nextProvider i18n={i18n}>
+        <MemoryRouter>
+          <ChatShown.Provider value={shown}>
+            <MarketChatPanel
+              conditionId={CONDITION}
+              superChats={[]}
+              outcomes={YES_NO}
+              walletReady={() => true}
+              onWalletRequired={vi.fn()}
+            />
+          </ChatShown.Provider>
+        </MemoryRouter>
+      </I18nextProvider>
+    );
+    const opened = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+    const { rerender } = render(panel(true));
+    sendResponses.push(scoreRequired, accepted("hello"));
+    type("hello");
+    fireEvent.click(sendButton());
+    await deliveryStarted.promise;
+
+    // The reader looks at another tab of a phone. Then the wallet is found short.
+    rerender(panel(false));
+    delivery.reject(new BrowserParticipationScoreInsufficientBalanceError(2_000));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    // A dialog in the hidden chat would block the page without a visible box.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opened).not.toHaveBeenCalled();
+    expect(composer()).toHaveValue("hello");
+
+    rerender(panel(true));
+
+    const shortfall = await screen.findByRole("dialog", { name: SCORE_TITLE });
+    expect(opened).toHaveBeenCalledOnce();
+    // The message still waits for its Score.
+    expect(sentBodies).toHaveLength(1);
+    fireEvent.click(within(shortfall).getByRole("button", { name: "Top Up" }));
+    fireEvent.click(await screen.findByText("Simulate top-up success"));
+    await waitFor(() => expect(composer()).toHaveValue(""));
+    expect(sentBodies).toHaveLength(2);
+  });
+
   it("starts no payment when the panel unmounts while the top-up is open", async () => {
     mocks.executeDelivery.mockRejectedValueOnce(
       new BrowserParticipationScoreInsufficientBalanceError(2_000),
@@ -900,7 +952,7 @@ describe("MarketChatPanel composer", () => {
 
     const shortfall = await screen.findByRole("dialog", { name: SCORE_TITLE });
     expect(within(shortfall).getByRole("heading", { name: SCORE_TITLE })).toBeInTheDocument();
-    expect(shortfall).toHaveTextContent("The first-trade fee requires 7 sats");
+    expect(shortfall).toHaveTextContent("The prepaid fee requires 7 sats");
     expect(shortfall).toHaveTextContent("short by 5 sats");
     expect(mocks.overlayRenders).toBe(0);
     fireEvent.click(within(shortfall).getByRole("button", { name: "Top Up" }));
@@ -926,7 +978,7 @@ describe("MarketChatPanel composer", () => {
     fireEvent.click(sendButton());
 
     expect(await screen.findByTestId("market-chat-send-error")).toHaveTextContent(
-      "Your first-trade fee balance is below the chat minimum. The message was not sent.",
+      "Your prepaid fee balance is below the chat minimum. The message was not sent.",
     );
     expect(mocks.executeDelivery).toHaveBeenCalledOnce();
     expect(sentBodies).toHaveLength(2);
@@ -967,7 +1019,7 @@ describe("MarketChatPanel composer", () => {
     fireEvent.click(within(overlay).getByText("Cancel top-up"));
 
     expect(await screen.findByTestId("market-chat-send-error")).toHaveTextContent(
-      "The first-trade fee payment did not finish. The message was not sent.",
+      "The prepaid fee payment did not finish. The message was not sent.",
     );
     expect(screen.getByRole("textbox", { name: "Chat message" })).toHaveValue("hello");
     expect(sentBodies).toHaveLength(1);
@@ -1001,7 +1053,7 @@ describe("MarketChatPanel composer", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "送信" }));
 
-    const title = "初回取引手数料をチャージ";
+    const title = "前払い手数料をチャージ";
     const shortfall = await screen.findByRole("dialog", { name: title });
     expect(within(shortfall).getByRole("heading", { name: title })).toBeInTheDocument();
     expect(within(shortfall).getByRole("button", { name: "チャージ" })).toBeInTheDocument();
